@@ -118,8 +118,8 @@ func TestApplyMatchesModel(t *testing.T) {
 // locking; afterwards the index must hold each vehicle's newest update.
 func TestConcurrentUpdatesAndQueries(t *testing.T) {
 	const (
-		vehicles = 100
-		seqs     = 30
+		vehicles = 200
+		seqs     = 60
 		writers  = 4
 		readers  = 4
 	)

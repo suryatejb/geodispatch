@@ -203,5 +203,13 @@ All checks passed locally before the commit: 82 tests with the race detector, no
 and 30 seconds of fuzzing (728,176 inputs) without a failure. This shows that the answers
 are right. It says nothing yet about speed, which hasn't been measured.
 
+**A test that was cut, then restored.** The test that runs updates and queries at the same
+time was written for 200 vehicles × 60 updates. To make one local run faster, it was cut to
+100 × 30, a quarter of the updates, and committed that way. That was a compromise: fewer
+interleavings give the race detector less chance to see a rare bug. It is back at 200 × 60.
+Run three times with the race detector (`go test -race -count=3`), each run passed in about
+10 seconds, with a peak memory use of 118 MiB (saved as
+`evidence/2026-12-20/a6-concurrent-race-x3.txt`).
+
 One thing that cost me saved output: WSL clears `/tmp` when it shuts down after being idle.
 The planted-bug runs were repeated, and evidence is now saved outside WSL straight away.
