@@ -6,6 +6,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 **Phase 0**
 - [Finding k vehicles is not a reason to stop searching](#finding-k-vehicles-is-not-a-reason-to-stop-searching)
 - [The spatial library no longer needs a C compiler](#the-spatial-library-no-longer-needs-a-c-compiler)
+- [A duplicate and a late update are not errors](#a-duplicate-and-a-late-update-are-not-errors)
 
 ## Phase 0
 
@@ -41,3 +42,19 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **Who did what:** the assumption and the choice of library were mine.
 - **Takeaway:** this removes a planned complication: the services can be built as static
   binaries without a C toolchain.
+
+### A duplicate and a late update are not errors
+
+- **Status:** Decision.
+- **Problem:** the first API version listed an update whose sequence number wasn't newer
+  as a rejection, beside invalid ones. Retries and replays send such updates all the time,
+  so alerts on rejections would fire on normal traffic.
+- **Fix:** such updates are now dropped and counted separately, as `duplicate` or
+  `out_of_order`. Rejections are kept for updates that are actually wrong. The change to
+  the API is additive.
+- **Prevention:** a test for each reason checks that exactly its own counter moves.
+- **Who did what:** I decided that drops are not errors and set the rules to validate. An AI
+  tool wrote the server code and its tests.
+- **Takeaway:** a counter means something only if it separates the expected from the
+  wrong.
+
