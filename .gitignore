@@ -1,2 +1,12 @@
 # Local working notes: never commit.
 *.local.md
+
+# Pinned developer tools, installed by tools/install-tools.sh.
+/.tools/
+
+# Local settings and raw output.
+.env
+/.local/
+*.test
+*.out
+*.prof
