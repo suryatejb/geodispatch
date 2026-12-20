@@ -10,7 +10,7 @@ produced. Output is copied from saved runs and shortened only where it says so.
 | Item | Value |
 |---|---|
 | Build and test | WSL2, Ubuntu 24.04, with the repository on the Windows drive (`/mnt/c`) |
-| Go | 1.26.0, pinned in `go.mod` |
+| Go | 1.26.12, pinned in `go.mod` (1.26.0 at first; see below) |
 | C compiler (needed by the race detector) | gcc 13.3.0 |
 | Tools | pinned with checksums in [install-tools.sh](../tools/install-tools.sh) |
 
@@ -19,8 +19,8 @@ nodes, and because Windows has no C compiler here. I expected H3 to need one too
 outline lists `h3-go` as a cgo binding. From v4.6.0 it is written in pure Go, so only the
 race detector needs a compiler.
 
-`go.mod` has a `go 1.26.0` line and no `toolchain` line. I wanted both, but `go mod tidy`
-removes a `toolchain` line that names the same version as the `go` line.
+`go.mod` has a `go` line and no `toolchain` line. I wanted both, but `go mod tidy` removes a
+`toolchain` line that names the same version as the `go` line.
 
 ### Which breaking-change rules, and why
 
@@ -51,6 +51,10 @@ api/geodispatch/v1/location.proto:29:1:Previously present field "5" with name "s
 exit status 100
 ```
 
+This was repeated on the same day after the move to Go 1.26.12, with the same result. The raw
+output of that run, including the edit and the clean check after reverting it, is saved
+outside the repository as `evidence/2026-12-20/a3-breaking.txt`.
+
 The same deletion with the number and the name reserved is allowed, as intended:
 
 ```text
@@ -68,9 +72,29 @@ When the API is first added, `main` has no earlier version to compare with.
 3. If the base has none, that is accepted only if none ever existed in its history, and CI
    shows a warning. If there used to be one, the check fails.
 
-### Go 1.26.0 has known vulnerabilities
+### Known vulnerabilities
 
-`govulncheck` reports 25 vulnerabilities that the code can reach, all in Go's own standard
-library. All of them are fixed by Go 1.26.12. Nothing is deployed, so they are accepted by
-ID in `.vulnaccept` until 2027-01-19. CI fails on anything that isn't listed, and on every
-entry once its date has passed. Moving the Go version is the real fix.
+With Go 1.26.0, `govulncheck` reported 25 vulnerabilities that the code can reach, all in
+Go's own standard library and all fixed by Go 1.26.12. They were accepted by ID in
+`.vulnaccept` for a short time, and then I moved to Go 1.26.12 and removed the entries.
+
+With the standard library clean, one more showed up: GO-2026-7052 in `golang.org/x/net`
+v0.60.0, which gRPC pulls in. Version 0.64.0 fixes it. After both upgrades `govulncheck`
+finds nothing reachable, and `.vulnaccept` lists nothing.
+
+`tools/vulngate` fails CI on any reachable vulnerability not listed in `.vulnaccept`, and
+on a listed one once its expiry date has passed.
+
+### Nothing needs cgo
+
+`h3-go` used to need cgo, and a dependency like that would make cross-compiling and static
+builds harder. [check-nocgo.sh](../tools/check-nocgo.sh) fails CI if one comes back. A
+build with `CGO_ENABLED=0` alone is not enough: a package can carry a cgo version and a
+pure Go version of the same code, and the build then quietly picks the pure Go one. So the
+script first lists every dependency outside the standard library that has cgo files, and
+fails if there is one. Then it builds and vets everything without cgo.
+
+Proof that it can fail: with a file importing `"C"` planted in a throwaway copy, it reports
+the package and exits 1 (saved as `evidence/2026-12-20/a1-nocgo-planted.txt`). A first
+attempt planted the file in a package that doesn't exist on this branch; the check passed,
+correctly, and that attempt proves nothing.

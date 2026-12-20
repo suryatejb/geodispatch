@@ -3,7 +3,8 @@
 #   test      every test with the race detector; a failed or skipped test fails the job
 #   proto     lint the API, check it for breaking changes, and check that the committed
 #             Go code is what buf generates from it
-#   lint      golangci-lint, and go.mod and go.sum are tidy
+#   lint      golangci-lint, go.mod and go.sum are tidy, and nothing needs cgo (the
+#             race detector in the test job still uses it)
 #   security  secret scan of the whole history (gitleaks), and known vulnerabilities the
 #             code can reach (govulncheck); accepted ones are in .vulnaccept
 #   docs      Markdown links, and a lint of this workflow (actionlint)
@@ -98,6 +99,9 @@ jobs:
       - name: go.mod and go.sum are tidy
         if: ${{ !cancelled() }}
         run: go mod tidy -diff
+      - name: Nothing needs cgo
+        if: ${{ !cancelled() }}
+        run: bash tools/check-nocgo.sh
 
   security:
     name: Secrets and vulnerabilities

@@ -108,7 +108,11 @@ func run(in io.Reader, list string, today time.Time, out io.Writer) error {
 	if blocking > 0 {
 		return fmt.Errorf("%d reachable vulnerabilities are not accepted", blocking)
 	}
-	_, err = fmt.Fprintf(out, "vulngate: %d reachable, all accepted\n", len(ids))
+	if len(ids) == 0 {
+		_, err = fmt.Fprintln(out, "vulngate: no reachable vulnerabilities")
+	} else {
+		_, err = fmt.Fprintf(out, "vulngate: %d reachable, all accepted\n", len(ids))
+	}
 	return err
 }
 
