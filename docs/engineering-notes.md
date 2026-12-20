@@ -11,11 +11,13 @@ produced. Output is copied from saved runs and shortened only where it says so.
 |---|---|
 | Build and test | WSL2, Ubuntu 24.04, with the repository on the Windows drive (`/mnt/c`) |
 | Go | 1.26.0, pinned in `go.mod` |
-| C compiler (needed by H3 and the race detector) | gcc 13.3.0 |
+| C compiler (needed by the race detector) | gcc 13.3.0 |
 | Tools | pinned with checksums in [install-tools.sh](../tools/install-tools.sh) |
 
 I build in WSL rather than on Windows because it is Linux, like CI and the later Kubernetes
-nodes, and because Windows has no C compiler here.
+nodes, and because Windows has no C compiler here. I expected H3 to need one too, since the
+outline lists `h3-go` as a cgo binding. From v4.6.0 it is written in pure Go, so only the
+race detector needs a compiler.
 
 `go.mod` has a `go 1.26.0` line and no `toolchain` line. I wanted both, but `go mod tidy`
 removes a `toolchain` line that names the same version as the `go` line.
