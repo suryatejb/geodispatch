@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package geodispatch.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/suryatejb/geodispatch/api/geodispatch/v1;geodispatchv1";
+
+// QueryService is the read path over the spatial index.
+service QueryService {
+  // FindNearest returns the available vehicles closest to a point, nearest first. The
+  // index can be slightly behind reality, so a result is a candidate, not a promise
+  // that the vehicle is still free.
+  rpc FindNearest(FindNearestRequest) returns (FindNearestResponse);
+}
+
+message FindNearestRequest {
+  // Degrees, -90 to 90.
+  double lat = 1;
+  // Degrees, -180 to 180.
+  double lng = 2;
+  // How many vehicles to return, at least 1. Fewer come back if fewer exist.
+  uint32 k = 3;
+}
+
+message NearbyVehicle {
+  string vehicle_id = 1;
+  double lat = 2;
+  double lng = 3;
+  // Straight-line (great-circle) distance from the query point.
+  double distance_meters = 4;
+  // The sequence number of the update this position came from.
+  int64 seq = 5;
+  // The event time of that update, so a caller can judge how fresh the position is.
+  google.protobuf.Timestamp updated_at = 6;
+}
+
+message FindNearestResponse {
+  // Ordered by distance, then by vehicle_id when distances are equal.
+  repeated NearbyVehicle vehicles = 1;
+}

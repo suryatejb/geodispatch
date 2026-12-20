@@ -1,0 +1,74 @@
+syntax = "proto3";
+
+package geodispatch.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/suryatejb/geodispatch/api/geodispatch/v1;geodispatchv1";
+
+// LocationService is the write path: it feeds vehicle positions to the spatial index.
+service LocationService {
+  // UpdateLocations applies a batch of updates. Updates are independent: a bad one is
+  // reported in the response and does not affect the others. Sending a batch again is
+  // safe, because an update whose seq is not newer than the stored one changes nothing.
+  rpc UpdateLocations(UpdateLocationsRequest) returns (UpdateLocationsResponse);
+}
+
+// VehicleStatus is what a vehicle reports about itself. In the index it is only a hint:
+// the assignment tier decides whether a vehicle is really free.
+enum VehicleStatus {
+  // No status was sent. GeoPulse pings have none, so this counts as available.
+  VEHICLE_STATUS_UNSPECIFIED = 0;
+  VEHICLE_STATUS_AVAILABLE = 1;
+  VEHICLE_STATUS_ASSIGNED = 2;
+  VEHICLE_STATUS_OFFLINE = 3;
+}
+
+// LocationUpdate is one position report. It carries everything in a GeoPulse ping; where
+// the JSON name in GeoPulse differs, it is given beside the field.
+message LocationUpdate {
+  // 1 to 100 characters, as in GeoPulse.
+  string vehicle_id = 1;
+  // GeoPulse: sequence_number. Starts at 1 and increases for each vehicle. GeoPulse
+  // allows it to be missing; here it is required, because it decides which update wins.
+  int64 seq = 2;
+  // GeoPulse: latitude. Degrees, -90 to 90.
+  double lat = 3;
+  // GeoPulse: longitude. Degrees, -180 to 180.
+  double lng = 4;
+  // 0 to 300, as in GeoPulse.
+  double speed_kmh = 5;
+  VehicleStatus status_hint = 6;
+  // GeoPulse: recorded_at. When the vehicle measured the position.
+  google.protobuf.Timestamp event_time = 7;
+}
+
+message UpdateLocationsRequest {
+  repeated LocationUpdate updates = 1;
+}
+
+// RejectReason says why an update was not applied.
+enum RejectReason {
+  REJECT_REASON_UNSPECIFIED = 0;
+  // seq is not newer than the stored one: a duplicate or an out-of-order update.
+  REJECT_REASON_STALE_SEQ = 1;
+  REJECT_REASON_INVALID_VEHICLE_ID = 2;
+  // seq is missing or below 1.
+  REJECT_REASON_INVALID_SEQ = 3;
+  // Latitude or longitude is out of range or not a number.
+  REJECT_REASON_INVALID_POSITION = 4;
+  REJECT_REASON_INVALID_SPEED = 5;
+  REJECT_REASON_INVALID_EVENT_TIME = 6;
+}
+
+message RejectedUpdate {
+  // Position of the update in the request, starting at 0.
+  uint32 index = 1;
+  RejectReason reason = 2;
+}
+
+message UpdateLocationsResponse {
+  // How many updates were applied. applied + len(rejected) equals the batch size.
+  uint32 applied = 1;
+  repeated RejectedUpdate rejected = 2;
+}
