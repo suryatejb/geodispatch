@@ -1,0 +1,30 @@
+# Vulnerabilities accepted on purpose, read by tools/vulngate: ID, expiry date, reason.
+# An entry stops working on its expiry date; anything not listed fails CI.
+#
+# These are all in the standard library of Go 1.26.0, the version go.mod pins. Nothing is
+# deployed yet. Go 1.26.12 fixes all of them, and this list should go when the pin moves.
+GO-2026-4599 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-4600 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-4601 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-4865 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-4866 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-4870 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-4946 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-4947 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-4971 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-5037 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-5039 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-5856 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-5972 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-6090 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-6603 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-6607 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-6608 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-6611 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-6612 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-6613 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-6617 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-6809 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-6859 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-7051 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release
+GO-2026-7052 2027-01-19 Go 1.26.0 standard library, fixed by a Go patch release

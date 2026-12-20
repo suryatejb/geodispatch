@@ -1,0 +1,138 @@
+# GeoDispatch CI: no AWS access and no secrets. The jobs run in parallel.
+#
+#   test      every test with the race detector; a failed or skipped test fails the job
+#   proto     lint the API, check it for breaking changes, and check that the committed
+#             Go code is what buf generates from it
+#   lint      golangci-lint, and go.mod and go.sum are tidy
+#   security  secret scan of the whole history (gitleaks), and known vulnerabilities the
+#             code can reach (govulncheck); accepted ones are in .vulnaccept
+#   docs      Markdown links, and a lint of this workflow (actionlint)
+#
+# Actions are pinned to commit SHAs. Tools come from tools/install-tools.sh, which pins
+# their versions and checksums.
+name: CI
+
+# Every pull request, whatever its base: stacked pull requests don't target main.
+on:
+  pull_request:
+  push:
+    branches: [main, "phase0/**"]
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC: vulnerabilities appear without code changes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # with pipefail, so a failure on the left of a pipe counts
+
+jobs:
+  test:
+    name: Tests (race detector)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Test, and fail on any skipped test
+        run: go test -race -json ./... | go run ./tools/testgate
+
+  proto:
+    name: API (buf)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the breaking check reads the base branch
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install tools
+        run: |
+          bash tools/install-tools.sh buf protoc-gen-go protoc-gen-go-grpc
+          echo "$PWD/.tools/bin" >> "$GITHUB_PATH"
+      - name: Lint
+        run: buf lint
+      - name: Breaking changes
+        env:
+          # Pull request: its base branch. Push to main: what main was before the push.
+          # Anything else: main.
+          BASE: >-
+            ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref)
+            || (github.event_name == 'push' && github.ref == 'refs/heads/main') && github.event.before
+            || 'origin/main' }}
+        run: bash tools/check-breaking.sh "$BASE"
+      - name: Generated code is up to date
+        run: |
+          buf generate
+          git add -A api
+          git diff --cached --exit-code
+
+  lint:
+    name: Go lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: golangci-lint
+        run: |
+          bash tools/install-tools.sh golangci-lint
+          .tools/bin/golangci-lint run
+      - name: go.mod and go.sum are tidy
+        if: ${{ !cancelled() }}
+        run: go mod tidy -diff
+
+  security:
+    name: Secrets and vulnerabilities
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the whole history, for the secret scan
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install tools
+        run: |
+          bash tools/install-tools.sh gitleaks govulncheck
+          echo "$PWD/.tools/bin" >> "$GITHUB_PATH"
+      - name: Secret scan of every commit (gitleaks)
+        run: gitleaks git --redact --no-banner --verbose --exit-code 1 .
+      - name: Reachable vulnerabilities (govulncheck)
+        if: ${{ !cancelled() }} # also when the secret scan has failed
+        run: govulncheck -format json ./... | go run ./tools/vulngate .vulnaccept
+
+  docs:
+    name: Docs links and workflow lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Markdown links and anchors
+        run: python3 tools/check_links.py
+      - name: Lint this workflow (actionlint)
+        if: ${{ !cancelled() }}
+        run: |
+          bash tools/install-tools.sh actionlint
+          .tools/bin/actionlint -color
