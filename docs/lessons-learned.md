@@ -1,0 +1,43 @@
+# Lessons learned
+
+Each problem or decision has a status: **Encountered**, **Caught before it happened**,
+**Anticipated** (not yet encountered) or **Decision**.
+
+**Phase 0**
+- [Finding k vehicles is not a reason to stop searching](#finding-k-vehicles-is-not-a-reason-to-stop-searching)
+- [The spatial library no longer needs a C compiler](#the-spatial-library-no-longer-needs-a-c-compiler)
+
+## Phase 0
+
+### Finding k vehicles is not a reason to stop searching
+
+- **Status:** Caught before it happened.
+- **Problem:** a nearest-k search over H3 cells that stops as soon as it has k vehicles
+  returns wrong answers. With that bug planted on purpose, a search in New York returned a
+  vehicle 1,337 m away although one was 1,140 m away.
+- **Why it happens:** cells are visited in rings, but rings are not distances. A point near
+  the edge of its cell is closer to much of the next cell than to the far side of its own.
+- **How it was found:** it was expected from the geometry, so the tests were built to catch
+  it: they compare the index with a brute-force search on random and crowded fleets, with
+  query points on the corners and edges of cells.
+- **Fix:** the search stops only when no unsearched cell can hold a closer vehicle. The
+  bound is derived in the [engineering notes](engineering-notes.md#when-a-nearest-k-search-may-stop).
+- **Prevention:** the brute-force comparison runs in CI on every push.
+- **Who did what:** I chose H3, required a conservative bound with a safety margin, and
+  required the planted-bug proof. An AI tool wrote the nearest-k search and its tests.
+- **Takeaway:** "found enough" and "found the nearest" are different conditions. A simple,
+  slow version of the same function is the best test for a clever, fast one.
+
+### The spatial library no longer needs a C compiler
+
+- **Status:** Encountered.
+- **Problem:** the outline assumes that `h3-go` uses cgo, so that cross-compiling and CI
+  need a C compiler. I set up the build around that.
+- **Why it happened:** it was true for earlier versions. Version 4.6.0 is written in pure Go.
+- **How it was found:** the module contains no C code for cgo, its changelog says so, and
+  it builds with `CGO_ENABLED=0`.
+- **Fix:** none needed. gcc stays, because Go's race detector uses it.
+- **Prevention:** check an assumption about a dependency against the version being pinned.
+- **Who did what:** the assumption and the choice of library were mine.
+- **Takeaway:** this removes a planned complication: the services can be built as static
+  binaries without a C toolchain.

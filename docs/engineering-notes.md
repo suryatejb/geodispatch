@@ -98,3 +98,110 @@ Proof that it can fail: with a file importing `"C"` planted in a throwaway copy,
 the package and exits 1 (saved as `evidence/2026-12-20/a1-nocgo-planted.txt`). A first
 attempt planted the file in a package that doesn't exist on this branch; the check passed,
 correctly, and that attempt proves nothing.
+
+## 2026-12-20: Phase 0, the spatial index
+
+### How the index is built
+
+`internal/index` keeps, for each vehicle, its newest position, sequence number, event time
+and H3 cell, and for each occupied cell the set of available vehicles in it. The resolution
+is 8, 9 or 10. An update counts only if its sequence number is higher than the stored one.
+One read-write lock guards everything. Vehicles that report themselves unavailable are
+remembered, so that an old update can't bring them back, but they are in no cell.
+
+### When a nearest-k search may stop
+
+The search looks at the cell containing the query point, then at the ring of cells around
+it, then at the next ring. Stopping as soon as k vehicles are found gives wrong answers: the
+point can be near the edge of its cell, with a closer vehicle just across it. The search may
+stop only when no unsearched cell can hold a closer vehicle.
+
+**The bound.** Call the next ring n, and let R be a distance that no point of any cell
+exceeds, measured from that cell's center.
+
+1. Neighboring cells are at most one ring apart, so the shortest path from the query point
+   to anything outside the searched rings enters some cell c of ring n, at a point x.
+2. That path is at least as long as the distance to x. By the triangle inequality, this is
+   at least the distance to the center of c, minus R.
+3. So nothing unsearched is closer than the smallest (distance to center) - R in ring n.
+   When the k-th best vehicle is closer than that, the search stops.
+
+**R.** H3 draws its hexagons on the flat faces of an icosahedron. There, the centers of
+neighboring cells are 0.38196601125 / √7^resolution apart (in Earth radii; the constant is
+in the H3 source), and a hexagon's corner is that spacing / √3 from its center. Projecting a
+face onto the sphere only shortens distances, so this flat value is an upper limit
+everywhere. A cell that crosses an edge of the icosahedron is covered too: the projections
+of two neighboring faces agree along their shared edge, so the limit holds for each part of
+the path.
+
+**Checked against H3 itself.** The longest center-to-corner distance in 20,384 cells per
+resolution (random cells worldwide, the 12 pentagons, and the cells around them):
+
+| Resolution | Longest seen | Derived limit | R used, with the margin |
+|---|---|---|---|
+| 8 | 585.157 m | 585.167 m | 591.0 m |
+| 9 | 221.170 m | 221.172 m | 223.4 m |
+| 10 | 83.594 m | 83.595 m | 84.4 m |
+
+**The margin** is 1% of R, so at least 0.8 m. It covers floating-point rounding, which is
+far smaller. It can cost an extra ring now and then, but never a wrong answer.
+
+**Full scan.** Once the rings would cover more cells than are occupied, the search looks at
+every occupied cell instead. Without this, a query far from the fleet, or one asking for
+more vehicles than exist, would walk through millions of empty cells.
+
+### Proof that the tests can fail
+
+Each bug was planted in a throwaway copy of the code, and the same tests were run on it.
+
+| Planted bug | Result |
+|---|---|
+| Stop as soon as k vehicles are found | 15 subtests fail |
+| R at half its value | 14 subtests fail |
+| Accept an update with an equal sequence number | 3 subtests fail |
+
+The early stop, as planted:
+
+```diff
+-		if s.ruledOut(nearest) {
++		if len(s.best) == s.k { // PLANTED BUG: stop as soon as k are found
+```
+
+One of its failures, shortened to the first lines. The wrong answer is 198 m further away:
+
+```text
+    --- FAIL: TestNearestMatchesBruteForce/resolution_9/New_York (10.96s)
+        nearest_test.go:25: [rapid] failed after 0 tests: Nearest(40.8, -73.89999999999999, 1) at resolution 9, result 1 of 1:
+              index       vehicle-781849 at 1337.339 m
+              brute force vehicle-690987 at 1139.694 m
+```
+
+The early stop was caught in New York, around a pentagon, at the date line and at the north
+pole, at all three resolutions. It was not caught by the fleets spread over the whole world.
+Those are so sparse that the full scan answers them, so they test that path and not the stop
+rule.
+
+### Vehicles per cell
+
+GeoPulse's simulator places vehicles evenly between latitude 40.700 and 40.800 and between
+longitude -74.020 and -73.900. That is 112.40 km². For 10,000 vehicles, from
+`go run ./tools/celldensity`:
+
+| Resolution | Mean cell area there | Cells covering the area | Vehicles per cell |
+|---|---|---|---|
+| 8 | 0.74121 km² | 151.6 | 65.94 |
+| 9 | 0.10589 km² | 1,061.5 | 9.42 |
+| 10 | 0.01513 km² | 7,430.7 | 1.35 |
+
+These are averages for an evenly spread fleet. Real demand has hot spots, where a cell holds
+many more. They don't decide the resolution: the latency measurements later in this phase
+do.
+
+### Test run
+
+All checks passed locally before the commit: 82 tests with the race detector, none skipped,
+and 30 seconds of fuzzing (728,176 inputs) without a failure. This shows that the answers
+are right. It says nothing yet about speed, which hasn't been measured.
+
+One thing that cost me saved output: WSL clears `/tmp` when it shuts down after being idle.
+The planted-bug runs were repeated, and evidence is now saved outside WSL straight away.
