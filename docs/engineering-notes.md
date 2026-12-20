@@ -98,3 +98,25 @@ Proof that it can fail: with a file importing `"C"` planted in a throwaway copy,
 the package and exits 1 (saved as `evidence/2026-12-20/a1-nocgo-planted.txt`). A first
 attempt planted the file in a package that doesn't exist on this branch; the check passed,
 correctly, and that attempt proves nothing.
+
+### How CI gets Go
+
+Every CI job installs Go through one shared step (`.github/actions/go`, which runs
+`tools/install-go.sh`). It reads the version from the `go` line of `go.mod`, downloads that
+archive from go.dev, and installs it only if its SHA-256 matches the one in
+`tools/go.sha256`, copied from Go's official release list. `GOTOOLCHAIN=local` stops Go
+from downloading a different toolchain on its own.
+
+With one digit group of the checksum changed, the step fails and installs nothing (saved
+as `evidence/2026-12-20/c1-go-checksum.txt`):
+
+```text
+/tmp/tmp.P883zBak6x/go1.26.12.linux-amd64.tar.gz: FAILED
+sha256sum: WARNING: 1 computed checksum did NOT match
+checksum mismatch for go1.26.12.linux-amd64.tar.gz: not installing it
+exit status 1
+```
+
+`actions/setup-go` also cached Go's downloaded modules and build output between runs. The
+shared step doesn't, so jobs may take a little longer.
+
