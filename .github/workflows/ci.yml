@@ -1,6 +1,7 @@
 # GeoDispatch CI: no AWS access and no secrets. The jobs run in parallel.
 #
 #   test      every test with the race detector; a failed or skipped test fails the job
+#   fuzz      every fuzz target for 30 seconds; fails if there is none to run
 #   proto     lint the API, check it for breaking changes, and check that the committed
 #             Go code is what buf generates from it
 #   lint      golangci-lint, go.mod and go.sum are tidy, and nothing needs cgo (the
@@ -47,6 +48,20 @@ jobs:
           go-version-file: go.mod
       - name: Test, and fail on any skipped test
         run: go test -race -json ./... | go run ./tools/testgate
+
+  fuzz:
+    name: Fuzzing (30 s per target)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Fuzz
+        run: bash tools/fuzz.sh 30s
 
   proto:
     name: API (buf)
