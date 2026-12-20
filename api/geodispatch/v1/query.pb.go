@@ -28,7 +28,7 @@ type FindNearestRequest struct {
 	Lat float64 `protobuf:"fixed64,1,opt,name=lat,proto3" json:"lat,omitempty"`
 	// Degrees, -180 to 180.
 	Lng float64 `protobuf:"fixed64,2,opt,name=lng,proto3" json:"lng,omitempty"`
-	// How many vehicles to return, at least 1. Fewer come back if fewer exist.
+	// How many vehicles to return, 1 to 100. Fewer come back if fewer exist.
 	K             uint32 `protobuf:"varint,3,opt,name=k,proto3" json:"k,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

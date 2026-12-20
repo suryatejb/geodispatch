@@ -19,7 +19,7 @@ message FindNearestRequest {
   double lat = 1;
   // Degrees, -180 to 180.
   double lng = 2;
-  // How many vehicles to return, at least 1. Fewer come back if fewer exist.
+  // How many vehicles to return, 1 to 100. Fewer come back if fewer exist.
   uint32 k = 3;
 }
 

@@ -82,15 +82,21 @@ type RejectReason int32
 
 const (
 	RejectReason_REJECT_REASON_UNSPECIFIED RejectReason = 0
-	// seq is not newer than the stored one: a duplicate or an out-of-order update.
+	// Never sent. An update whose seq is not newer is dropped, not rejected: see DropReason.
+	//
+	// Deprecated: Marked as deprecated in geodispatch/v1/location.proto.
 	RejectReason_REJECT_REASON_STALE_SEQ          RejectReason = 1
 	RejectReason_REJECT_REASON_INVALID_VEHICLE_ID RejectReason = 2
-	// seq is missing or below 1.
+	// seq is missing (GeoPulse allows that) or below 1.
 	RejectReason_REJECT_REASON_INVALID_SEQ RejectReason = 3
 	// Latitude or longitude is out of range or not a number.
-	RejectReason_REJECT_REASON_INVALID_POSITION   RejectReason = 4
-	RejectReason_REJECT_REASON_INVALID_SPEED      RejectReason = 5
+	RejectReason_REJECT_REASON_INVALID_POSITION RejectReason = 4
+	// speed_kmh is out of the range 0 to 300, or not a number.
+	RejectReason_REJECT_REASON_INVALID_SPEED RejectReason = 5
+	// event_time is missing or not a valid time.
 	RejectReason_REJECT_REASON_INVALID_EVENT_TIME RejectReason = 6
+	// event_time is further in the future than clock differences can explain.
+	RejectReason_REJECT_REASON_EVENT_TIME_IN_FUTURE RejectReason = 7
 )
 
 // Enum value maps for RejectReason.
@@ -103,15 +109,17 @@ var (
 		4: "REJECT_REASON_INVALID_POSITION",
 		5: "REJECT_REASON_INVALID_SPEED",
 		6: "REJECT_REASON_INVALID_EVENT_TIME",
+		7: "REJECT_REASON_EVENT_TIME_IN_FUTURE",
 	}
 	RejectReason_value = map[string]int32{
-		"REJECT_REASON_UNSPECIFIED":        0,
-		"REJECT_REASON_STALE_SEQ":          1,
-		"REJECT_REASON_INVALID_VEHICLE_ID": 2,
-		"REJECT_REASON_INVALID_SEQ":        3,
-		"REJECT_REASON_INVALID_POSITION":   4,
-		"REJECT_REASON_INVALID_SPEED":      5,
-		"REJECT_REASON_INVALID_EVENT_TIME": 6,
+		"REJECT_REASON_UNSPECIFIED":          0,
+		"REJECT_REASON_STALE_SEQ":            1,
+		"REJECT_REASON_INVALID_VEHICLE_ID":   2,
+		"REJECT_REASON_INVALID_SEQ":          3,
+		"REJECT_REASON_INVALID_POSITION":     4,
+		"REJECT_REASON_INVALID_SPEED":        5,
+		"REJECT_REASON_INVALID_EVENT_TIME":   6,
+		"REJECT_REASON_EVENT_TIME_IN_FUTURE": 7,
 	}
 )
 
@@ -140,6 +148,59 @@ func (x RejectReason) Number() protoreflect.EnumNumber {
 // Deprecated: Use RejectReason.Descriptor instead.
 func (RejectReason) EnumDescriptor() ([]byte, []int) {
 	return file_geodispatch_v1_location_proto_rawDescGZIP(), []int{1}
+}
+
+// DropReason says why a valid update changed nothing. Dropping is normal: retries and
+// replays send updates again, and networks reorder them.
+type DropReason int32
+
+const (
+	DropReason_DROP_REASON_UNSPECIFIED DropReason = 0
+	// seq equals the stored one: the same update again.
+	DropReason_DROP_REASON_DUPLICATE DropReason = 1
+	// seq is lower than the stored one: an older update that arrived late.
+	DropReason_DROP_REASON_OUT_OF_ORDER DropReason = 2
+)
+
+// Enum value maps for DropReason.
+var (
+	DropReason_name = map[int32]string{
+		0: "DROP_REASON_UNSPECIFIED",
+		1: "DROP_REASON_DUPLICATE",
+		2: "DROP_REASON_OUT_OF_ORDER",
+	}
+	DropReason_value = map[string]int32{
+		"DROP_REASON_UNSPECIFIED":  0,
+		"DROP_REASON_DUPLICATE":    1,
+		"DROP_REASON_OUT_OF_ORDER": 2,
+	}
+)
+
+func (x DropReason) Enum() *DropReason {
+	p := new(DropReason)
+	*p = x
+	return p
+}
+
+func (x DropReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DropReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_geodispatch_v1_location_proto_enumTypes[2].Descriptor()
+}
+
+func (DropReason) Type() protoreflect.EnumType {
+	return &file_geodispatch_v1_location_proto_enumTypes[2]
+}
+
+func (x DropReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DropReason.Descriptor instead.
+func (DropReason) EnumDescriptor() ([]byte, []int) {
+	return file_geodispatch_v1_location_proto_rawDescGZIP(), []int{2}
 }
 
 // LocationUpdate is one position report. It carries everything in a GeoPulse ping; where
@@ -287,6 +348,59 @@ func (x *UpdateLocationsRequest) GetUpdates() []*LocationUpdate {
 	return nil
 }
 
+type DroppedUpdate struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Position of the update in the request, starting at 0.
+	Index         uint32     `protobuf:"varint,1,opt,name=index,proto3" json:"index,omitempty"`
+	Reason        DropReason `protobuf:"varint,2,opt,name=reason,proto3,enum=geodispatch.v1.DropReason" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DroppedUpdate) Reset() {
+	*x = DroppedUpdate{}
+	mi := &file_geodispatch_v1_location_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DroppedUpdate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DroppedUpdate) ProtoMessage() {}
+
+func (x *DroppedUpdate) ProtoReflect() protoreflect.Message {
+	mi := &file_geodispatch_v1_location_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DroppedUpdate.ProtoReflect.Descriptor instead.
+func (*DroppedUpdate) Descriptor() ([]byte, []int) {
+	return file_geodispatch_v1_location_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *DroppedUpdate) GetIndex() uint32 {
+	if x != nil {
+		return x.Index
+	}
+	return 0
+}
+
+func (x *DroppedUpdate) GetReason() DropReason {
+	if x != nil {
+		return x.Reason
+	}
+	return DropReason_DROP_REASON_UNSPECIFIED
+}
+
 type RejectedUpdate struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Position of the update in the request, starting at 0.
@@ -298,7 +412,7 @@ type RejectedUpdate struct {
 
 func (x *RejectedUpdate) Reset() {
 	*x = RejectedUpdate{}
-	mi := &file_geodispatch_v1_location_proto_msgTypes[2]
+	mi := &file_geodispatch_v1_location_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -310,7 +424,7 @@ func (x *RejectedUpdate) String() string {
 func (*RejectedUpdate) ProtoMessage() {}
 
 func (x *RejectedUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_geodispatch_v1_location_proto_msgTypes[2]
+	mi := &file_geodispatch_v1_location_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -323,7 +437,7 @@ func (x *RejectedUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RejectedUpdate.ProtoReflect.Descriptor instead.
 func (*RejectedUpdate) Descriptor() ([]byte, []int) {
-	return file_geodispatch_v1_location_proto_rawDescGZIP(), []int{2}
+	return file_geodispatch_v1_location_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *RejectedUpdate) GetIndex() uint32 {
@@ -342,16 +456,20 @@ func (x *RejectedUpdate) GetReason() RejectReason {
 
 type UpdateLocationsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// How many updates were applied. applied + len(rejected) equals the batch size.
-	Applied       uint32            `protobuf:"varint,1,opt,name=applied,proto3" json:"applied,omitempty"`
-	Rejected      []*RejectedUpdate `protobuf:"bytes,2,rep,name=rejected,proto3" json:"rejected,omitempty"`
+	// How many updates were applied. applied + len(rejected) + len(dropped) equals the
+	// batch size.
+	Applied uint32 `protobuf:"varint,1,opt,name=applied,proto3" json:"applied,omitempty"`
+	// Invalid updates.
+	Rejected []*RejectedUpdate `protobuf:"bytes,2,rep,name=rejected,proto3" json:"rejected,omitempty"`
+	// Valid updates that were not newer than what the index holds.
+	Dropped       []*DroppedUpdate `protobuf:"bytes,3,rep,name=dropped,proto3" json:"dropped,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpdateLocationsResponse) Reset() {
 	*x = UpdateLocationsResponse{}
-	mi := &file_geodispatch_v1_location_proto_msgTypes[3]
+	mi := &file_geodispatch_v1_location_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -363,7 +481,7 @@ func (x *UpdateLocationsResponse) String() string {
 func (*UpdateLocationsResponse) ProtoMessage() {}
 
 func (x *UpdateLocationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_geodispatch_v1_location_proto_msgTypes[3]
+	mi := &file_geodispatch_v1_location_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -376,7 +494,7 @@ func (x *UpdateLocationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateLocationsResponse.ProtoReflect.Descriptor instead.
 func (*UpdateLocationsResponse) Descriptor() ([]byte, []int) {
-	return file_geodispatch_v1_location_proto_rawDescGZIP(), []int{3}
+	return file_geodispatch_v1_location_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *UpdateLocationsResponse) GetApplied() uint32 {
@@ -389,6 +507,13 @@ func (x *UpdateLocationsResponse) GetApplied() uint32 {
 func (x *UpdateLocationsResponse) GetRejected() []*RejectedUpdate {
 	if x != nil {
 		return x.Rejected
+	}
+	return nil
+}
+
+func (x *UpdateLocationsResponse) GetDropped() []*DroppedUpdate {
+	if x != nil {
+		return x.Dropped
 	}
 	return nil
 }
@@ -410,26 +535,36 @@ const file_geodispatch_v1_location_proto_rawDesc = "" +
 	"\n" +
 	"event_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\teventTime\"R\n" +
 	"\x16UpdateLocationsRequest\x128\n" +
-	"\aupdates\x18\x01 \x03(\v2\x1e.geodispatch.v1.LocationUpdateR\aupdates\"\\\n" +
+	"\aupdates\x18\x01 \x03(\v2\x1e.geodispatch.v1.LocationUpdateR\aupdates\"Y\n" +
+	"\rDroppedUpdate\x12\x14\n" +
+	"\x05index\x18\x01 \x01(\rR\x05index\x122\n" +
+	"\x06reason\x18\x02 \x01(\x0e2\x1a.geodispatch.v1.DropReasonR\x06reason\"\\\n" +
 	"\x0eRejectedUpdate\x12\x14\n" +
 	"\x05index\x18\x01 \x01(\rR\x05index\x124\n" +
-	"\x06reason\x18\x02 \x01(\x0e2\x1c.geodispatch.v1.RejectReasonR\x06reason\"o\n" +
+	"\x06reason\x18\x02 \x01(\x0e2\x1c.geodispatch.v1.RejectReasonR\x06reason\"\xa8\x01\n" +
 	"\x17UpdateLocationsResponse\x12\x18\n" +
 	"\aapplied\x18\x01 \x01(\rR\aapplied\x12:\n" +
-	"\brejected\x18\x02 \x03(\v2\x1e.geodispatch.v1.RejectedUpdateR\brejected*\x86\x01\n" +
+	"\brejected\x18\x02 \x03(\v2\x1e.geodispatch.v1.RejectedUpdateR\brejected\x127\n" +
+	"\adropped\x18\x03 \x03(\v2\x1d.geodispatch.v1.DroppedUpdateR\adropped*\x86\x01\n" +
 	"\rVehicleStatus\x12\x1e\n" +
 	"\x1aVEHICLE_STATUS_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18VEHICLE_STATUS_AVAILABLE\x10\x01\x12\x1b\n" +
 	"\x17VEHICLE_STATUS_ASSIGNED\x10\x02\x12\x1a\n" +
-	"\x16VEHICLE_STATUS_OFFLINE\x10\x03*\xfa\x01\n" +
+	"\x16VEHICLE_STATUS_OFFLINE\x10\x03*\xa6\x02\n" +
 	"\fRejectReason\x12\x1d\n" +
-	"\x19REJECT_REASON_UNSPECIFIED\x10\x00\x12\x1b\n" +
-	"\x17REJECT_REASON_STALE_SEQ\x10\x01\x12$\n" +
+	"\x19REJECT_REASON_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x17REJECT_REASON_STALE_SEQ\x10\x01\x1a\x02\b\x01\x12$\n" +
 	" REJECT_REASON_INVALID_VEHICLE_ID\x10\x02\x12\x1d\n" +
 	"\x19REJECT_REASON_INVALID_SEQ\x10\x03\x12\"\n" +
 	"\x1eREJECT_REASON_INVALID_POSITION\x10\x04\x12\x1f\n" +
 	"\x1bREJECT_REASON_INVALID_SPEED\x10\x05\x12$\n" +
-	" REJECT_REASON_INVALID_EVENT_TIME\x10\x062u\n" +
+	" REJECT_REASON_INVALID_EVENT_TIME\x10\x06\x12&\n" +
+	"\"REJECT_REASON_EVENT_TIME_IN_FUTURE\x10\a*b\n" +
+	"\n" +
+	"DropReason\x12\x1b\n" +
+	"\x17DROP_REASON_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15DROP_REASON_DUPLICATE\x10\x01\x12\x1c\n" +
+	"\x18DROP_REASON_OUT_OF_ORDER\x10\x022u\n" +
 	"\x0fLocationService\x12b\n" +
 	"\x0fUpdateLocations\x12&.geodispatch.v1.UpdateLocationsRequest\x1a'.geodispatch.v1.UpdateLocationsResponseBCZAgithub.com/suryatejb/geodispatch/api/geodispatch/v1;geodispatchv1b\x06proto3"
 
@@ -445,30 +580,34 @@ func file_geodispatch_v1_location_proto_rawDescGZIP() []byte {
 	return file_geodispatch_v1_location_proto_rawDescData
 }
 
-var file_geodispatch_v1_location_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_geodispatch_v1_location_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_geodispatch_v1_location_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_geodispatch_v1_location_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_geodispatch_v1_location_proto_goTypes = []any{
 	(VehicleStatus)(0),              // 0: geodispatch.v1.VehicleStatus
 	(RejectReason)(0),               // 1: geodispatch.v1.RejectReason
-	(*LocationUpdate)(nil),          // 2: geodispatch.v1.LocationUpdate
-	(*UpdateLocationsRequest)(nil),  // 3: geodispatch.v1.UpdateLocationsRequest
-	(*RejectedUpdate)(nil),          // 4: geodispatch.v1.RejectedUpdate
-	(*UpdateLocationsResponse)(nil), // 5: geodispatch.v1.UpdateLocationsResponse
-	(*timestamppb.Timestamp)(nil),   // 6: google.protobuf.Timestamp
+	(DropReason)(0),                 // 2: geodispatch.v1.DropReason
+	(*LocationUpdate)(nil),          // 3: geodispatch.v1.LocationUpdate
+	(*UpdateLocationsRequest)(nil),  // 4: geodispatch.v1.UpdateLocationsRequest
+	(*DroppedUpdate)(nil),           // 5: geodispatch.v1.DroppedUpdate
+	(*RejectedUpdate)(nil),          // 6: geodispatch.v1.RejectedUpdate
+	(*UpdateLocationsResponse)(nil), // 7: geodispatch.v1.UpdateLocationsResponse
+	(*timestamppb.Timestamp)(nil),   // 8: google.protobuf.Timestamp
 }
 var file_geodispatch_v1_location_proto_depIdxs = []int32{
 	0, // 0: geodispatch.v1.LocationUpdate.status_hint:type_name -> geodispatch.v1.VehicleStatus
-	6, // 1: geodispatch.v1.LocationUpdate.event_time:type_name -> google.protobuf.Timestamp
-	2, // 2: geodispatch.v1.UpdateLocationsRequest.updates:type_name -> geodispatch.v1.LocationUpdate
-	1, // 3: geodispatch.v1.RejectedUpdate.reason:type_name -> geodispatch.v1.RejectReason
-	4, // 4: geodispatch.v1.UpdateLocationsResponse.rejected:type_name -> geodispatch.v1.RejectedUpdate
-	3, // 5: geodispatch.v1.LocationService.UpdateLocations:input_type -> geodispatch.v1.UpdateLocationsRequest
-	5, // 6: geodispatch.v1.LocationService.UpdateLocations:output_type -> geodispatch.v1.UpdateLocationsResponse
-	6, // [6:7] is the sub-list for method output_type
-	5, // [5:6] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	8, // 1: geodispatch.v1.LocationUpdate.event_time:type_name -> google.protobuf.Timestamp
+	3, // 2: geodispatch.v1.UpdateLocationsRequest.updates:type_name -> geodispatch.v1.LocationUpdate
+	2, // 3: geodispatch.v1.DroppedUpdate.reason:type_name -> geodispatch.v1.DropReason
+	1, // 4: geodispatch.v1.RejectedUpdate.reason:type_name -> geodispatch.v1.RejectReason
+	6, // 5: geodispatch.v1.UpdateLocationsResponse.rejected:type_name -> geodispatch.v1.RejectedUpdate
+	5, // 6: geodispatch.v1.UpdateLocationsResponse.dropped:type_name -> geodispatch.v1.DroppedUpdate
+	4, // 7: geodispatch.v1.LocationService.UpdateLocations:input_type -> geodispatch.v1.UpdateLocationsRequest
+	7, // 8: geodispatch.v1.LocationService.UpdateLocations:output_type -> geodispatch.v1.UpdateLocationsResponse
+	8, // [8:9] is the sub-list for method output_type
+	7, // [7:8] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_geodispatch_v1_location_proto_init() }
@@ -481,8 +620,8 @@ func file_geodispatch_v1_location_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_geodispatch_v1_location_proto_rawDesc), len(file_geodispatch_v1_location_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   4,
+			NumEnums:      3,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
