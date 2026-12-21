@@ -7,6 +7,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - [Finding k vehicles is not a reason to stop searching](#finding-k-vehicles-is-not-a-reason-to-stop-searching)
 - [The spatial library no longer needs a C compiler](#the-spatial-library-no-longer-needs-a-c-compiler)
 - [A duplicate and a late update are not errors](#a-duplicate-and-a-late-update-are-not-errors)
+- [Latency must be measured from when a request was due](#latency-must-be-measured-from-when-a-request-was-due)
 
 ## Phase 0
 
@@ -58,3 +59,20 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **Takeaway:** a counter means something only if it separates the expected from the
   wrong.
 
+### Latency must be measured from when a request was due
+
+- **Status:** Caught before it happened.
+- **Problem:** a load generator that measures from the moment it sends hides server stalls.
+  In a run with a planted 200 ms pause every 5 seconds, p99 from the send time was 5.5 ms;
+  from the scheduled time it was 156 ms.
+- **Why it happens:** when the server stalls, requests in flight pile up to the generator's
+  limit and it stops sending. The waiting requests leave late and come back quickly, so
+  their own round trip looks fine.
+- **How it was found:** it is a known trap (coordinated omission), so the generator was
+  built to record both measures, and the planted pause shows the difference.
+- **Fix:** every request has a scheduled time, and latency starts there.
+- **Prevention:** a run is valid only if the generator kept to at least 99% of its
+  schedule; a starved run is marked invalid.
+- **Who did what:** I set the requirements: open loop, the 99% rule, and the pause proof. An
+  AI tool wrote the load generator and its tests.
+- **Takeaway:** a latency number is only as honest as the clock it starts from.

@@ -346,3 +346,65 @@ whole run. I haven't changed the test, its size or the time limit.
   263 MB, and the restored concurrency test at 118 MB. Peaks were read from
   `/usr/bin/time -v` and are saved with the evidence.
 - **Not yet done:** the load generator (PR 4) and the baseline measurements (PR 5).
+
+## 2026-12-20: Phase 0, the load generator
+
+### What it does
+
+`cmd/loadgen` sends open-loop load to `indexd`: every request has a time fixed in advance,
+and goes out then whatever the server does. Latency is measured from that scheduled time.
+The time from the actual send is recorded too, only to show what it would hide.
+
+- **Fleet:** N vehicles in GeoPulse's area (112.40 km²), each with a heading and a speed
+  up to a top speed (flag), changing a little at each update. A vehicle reaching an edge
+  turns back. Every update has the next sequence number and the real time it was made.
+- **Hot spots:** a share of vehicles, and a share of query points, are placed around a few
+  hot spots whose popularity falls with rank (Zipf); the rest are spread evenly. Count,
+  exponent, shares and spread are flags. The seed fixes the fleet and the query points.
+- **Rates:** updates per second (sent in batches of a fixed size, a flag) and queries per
+  second, evenly spaced. An optional rush hour ramps both up to a peak and down again.
+- **Validity:** a run counts only if each stream sent at least 99% of what it scheduled
+  after the warm-up. The result says `"valid": false` otherwise, and the command exits 3.
+  The number of requests in flight per stream is bounded; every time the bound is hit is
+  counted, and the request waits, with the wait included in its latency.
+- **Output:** one JSON file per run (the whole configuration, seed, git commit, Go version,
+  CPUs, rates, p50/p90/p99/p99.9/max per call) and an HDR histogram log, written to the
+  evidence folder outside the repository by default.
+- [loadtest.sh](../tools/loadtest.sh) starts a fresh `indexd` and the generator, each
+  pinned to its own CPUs with `taskset`, stops both within 2 minutes, and writes the
+  pinning into the result.
+
+Evenly spaced arrivals were chosen over random ones, so that the generator adds no noise of
+its own to the measured latency. Random arrivals can be added for the baseline if wanted.
+
+### Proof that it sees a stalled server
+
+`indexd` built with `-tags faultinject` can pause all request handling, here for 200 ms
+every 5 seconds. A normal build doesn't contain this code; a test checks the symbol table of
+both builds. Two 30-second runs, 5 s warm-up, 10,000 vehicles, 2,000 updates per second in
+batches of 100, 500 queries per second with k = 10, at most 16 requests in flight per
+stream, `indexd` on CPUs 0 to 3 and the generator on CPUs 4 to 7 of 16:
+
+| Run | FindNearest p99 from scheduled time | p99.9 | p99 from send time | In-flight bound hits | Valid |
+|---|---|---|---|---|---|
+| No pause | 1.5 ms | 1.8 ms | 0.5 ms | 0 | yes |
+| Pause 200 ms every 5 s | 156 ms | 198 ms | 5.5 ms | 498 | yes |
+
+Measured from the scheduled time, p99 rose by about 155 ms and p99.9 by about 196 ms. Measured
+from the send time, p99 rose by only 5 ms: during a pause the bound of 16 fills within
+about 32 ms, the generator waits, and requests leave late, after the pause, so their own
+round trip looks fast. That is why latency is measured from the scheduled time.
+
+The update stream, at 20 batches per second, never hit its bound. There, both measures rose
+to about 142 ms at p99: the understatement comes from the generator waiting, not from the
+measurement itself. These runs were made from the working tree before the commit, so the
+results record the commit as having uncommitted changes.
+
+### Proof that a starved generator is caught
+
+The generator alone on one CPU, asked for 400,000 queries per second for 15 seconds, sent
+5.35% of its schedule. The run is marked invalid and the command exits 3. Its numbers
+(a p99 lag of 11.3 s) are the generator's, not the server's.
+
+The three results are saved in `evidence/2026-12-20` as `loadgen-*.json` and `.hlog`.
+These are proof runs only. The baseline comes in the next pull request.
