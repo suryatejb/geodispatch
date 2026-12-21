@@ -43,6 +43,7 @@ type Config struct {
 	Duration       string  `json:"duration"`
 	Warmup         string  `json:"warmup"`
 	MaxInFlight    int     `json:"max_in_flight_per_stream"`
+	Arrivals       string  `json:"arrivals"`
 	RushHour       bool    `json:"rush_hour"`
 	RushPeakFactor float64 `json:"rush_peak_factor"`
 	HotSpots       int     `json:"hot_spots"`
@@ -61,6 +62,7 @@ type StreamResult struct {
 	FromSent      loadgen.Percentiles `json:"latency_from_sent"`
 	GeneratorLag  loadgen.Percentiles `json:"generator_lag"`
 	MaxLatenessMs float64             `json:"max_send_lateness_ms"`
+	ServerSide    *loadgen.ServerSide `json:"server_side,omitempty"`
 	SlotWaits     int                 `json:"in_flight_bound_hits"`
 	Unsent        int                 `json:"unsent_at_end"`
 	Errors        map[string]int64    `json:"errors"`
@@ -83,7 +85,7 @@ type Output struct {
 func main() {
 	var c Config
 	var duration, warmup time.Duration
-	var out string
+	var out, metricsURL string
 	flag.StringVar(&c.Target, "target", "127.0.0.1:50051", "indexd gRPC address")
 	flag.Uint64Var(&c.Seed, "seed", 1, "random seed; the same seed gives the same fleet and query points")
 	flag.IntVar(&c.Vehicles, "vehicles", 10_000, "fleet size")
@@ -95,6 +97,8 @@ func main() {
 	flag.DurationVar(&duration, "duration", 0, "run length, warm-up included (required)")
 	flag.DurationVar(&warmup, "warmup", 10*time.Second, "start of the run left out of the results")
 	flag.IntVar(&c.MaxInFlight, "max-in-flight", 256, "most requests in flight per stream")
+	flag.StringVar(&c.Arrivals, "arrivals", "even", "request timing: even (evenly spaced) or poisson (random, from the seed)")
+	flag.StringVar(&metricsURL, "metrics", "", "indexd metrics URL; if set, the server's own call times go into the result")
 	flag.BoolVar(&c.RushHour, "rush-hour", false, "ramp up to a peak and down again over the run")
 	flag.Float64Var(&c.RushPeakFactor, "rush-peak", 2, "peak rate as a multiple of the base rates")
 	flag.IntVar(&c.HotSpots, "hot-spots", 12, "number of hot spots")
@@ -110,12 +114,15 @@ func main() {
 	if duration <= 0 || warmup < 0 || warmup >= duration || *k < 1 || *k > 100 || c.BatchSize < 1 || c.Vehicles < 1 || c.MaxInFlight < 1 {
 		log.Fatal("need -duration > -warmup >= 0, 1 <= -k <= 100, and positive -batch, -vehicles, -max-in-flight")
 	}
+	if c.Arrivals != "even" && c.Arrivals != "poisson" {
+		log.Fatalf("-arrivals must be even or poisson, not %q", c.Arrivals)
+	}
 	c.Duration, c.Warmup = duration.String(), warmup.String()
 	dir, err := outputDir(out)
 	if err != nil {
 		log.Fatal(err)
 	}
-	valid, path, err := run(c, duration, warmup, dir)
+	valid, path, err := run(c, duration, warmup, dir, metricsURL)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -143,7 +150,7 @@ func outputDir(flagValue string) (string, error) {
 	return dir, os.MkdirAll(dir, 0o750) //nolint:gosec // G703: whoever runs this chooses the directory
 }
 
-func run(c Config, duration, warmup time.Duration, dir string) (bool, string, error) {
+func run(c Config, duration, warmup time.Duration, dir, metricsURL string) (bool, string, error) {
 	conn, err := grpc.NewClient(c.Target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return false, "", err
@@ -164,21 +171,36 @@ func run(c Config, duration, warmup time.Duration, dir string) (bool, string, er
 	profile := func(rate float64) loadgen.Profile {
 		return loadgen.Profile{Base: rate, Peak: rate * c.RushPeakFactor, RushHour: c.RushHour, Length: duration}
 	}
+	// Each stream has its own random source, so changing one rate leaves the other alone.
+	schedule := func(rate float64, stream uint64) []time.Duration {
+		if c.Arrivals == "poisson" {
+			return loadgen.PoissonSchedule(profile(rate), rand.New(rand.NewPCG(c.Seed, stream)))
+		}
+		return loadgen.Schedule(profile(rate))
+	}
 	streams := []*loadgen.Stream{
 		{
 			Name:     "UpdateLocations",
-			Offsets:  loadgen.Schedule(profile(c.UpdateRate / float64(c.BatchSize))),
+			Offsets:  schedule(c.UpdateRate/float64(c.BatchSize), 3),
 			Send:     loadgen.UpdateSender(pb.NewLocationServiceClient(conn), fleet, c.BatchSize),
 			Recorder: loadgen.NewRecorder(),
 		},
 		{
 			Name:     "FindNearest",
-			Offsets:  loadgen.Schedule(profile(c.QueryRate)),
+			Offsets:  schedule(c.QueryRate, 4),
 			Send:     loadgen.QuerySender(pb.NewQueryServiceClient(conn), &querySpots, rand.New(rand.NewPCG(c.Seed, 2)), c.K),
 			Recorder: loadgen.NewRecorder(),
 		},
 	}
+	serverTimes := func() (map[string]loadgen.ServerSide, error) { return nil, nil }
+	if metricsURL != "" {
+		serverTimes = loadgen.WatchServer(metricsURL, start.Add(warmup))
+	}
 	loadgen.Run(context.Background(), start, duration, warmup, 10*time.Second, c.MaxInFlight, streams)
+	server, err := serverTimes()
+	if err != nil {
+		return false, "", err
+	}
 
 	o := Output{
 		Config: c, Valid: true, Started: start.UTC(), GitCommit: gitCommit(), GoVersion: runtime.Version(),
@@ -203,6 +225,11 @@ func run(c Config, duration, warmup time.Duration, dir string) (bool, string, er
 			Rates: rates, FromScheduled: loadgen.Summarize(rec.FromScheduled), FromSent: loadgen.Summarize(rec.FromSent),
 			GeneratorLag: loadgen.Summarize(rec.Lag), MaxLatenessMs: float64(res.MaxLateness.Microseconds()) / 1000,
 			SlotWaits: res.SlotWaits, Unsent: res.Unsent, Errors: rec.Errors, Clamped: rec.Clamped,
+		}
+		if t, ok := server[s.Name]; ok {
+			r := o.Streams[s.Name]
+			r.ServerSide = &t
+			o.Streams[s.Name] = r
 		}
 		o.Valid = o.Valid && rates.Valid
 		for tag, h := range map[string]*hdrhistogram.Histogram{"from_scheduled": rec.FromScheduled, "from_sent": rec.FromSent, "generator_lag": rec.Lag} {

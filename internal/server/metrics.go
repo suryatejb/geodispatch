@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -43,8 +44,10 @@ func NewMetrics(reg prometheus.Registerer, vehicles func() int) *Metrics {
 		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "geodispatch_rpc_duration_seconds",
 			Help: "Time to handle a gRPC call, by method and status code.",
-			// 50 microseconds to 2.6 seconds.
-			Buckets: prometheus.ExponentialBuckets(50e-6, 2, 16),
+			// 50 microseconds to 2.8 seconds, each bucket 19% wider than the one before.
+			// Percentiles read from the buckets decide whether the index lock has to
+			// change, by a factor of 3; buckets that double could be off by a factor of 2.
+			Buckets: prometheus.ExponentialBuckets(50e-6, math.Pow(2, 0.25), 64),
 		}, []string{"method", "code"}),
 	}
 	vehicleCount := prometheus.NewGaugeFunc(prometheus.GaugeOpts{

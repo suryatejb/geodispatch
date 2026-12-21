@@ -42,13 +42,14 @@ for _ in $(seq 50); do
   grep -q 'grpc=' "$bin/server.out" && break
   sleep 0.1
 done
-target="$(grep -o 'grpc=[0-9.:]*' "$bin/server.out" | cut -d= -f2)"
-[ -n "$target" ] || { cat "$bin/server.out" >&2; exit 1; }
+target="$(grep -o 'grpc=[0-9.:]*' "$bin/server.out" | cut -d= -f2 || true)"
+metrics="$(grep -o 'metrics=[0-9.:]*' "$bin/server.out" | cut -d= -f2 || true)"
+[ -n "$target" ] && [ -n "$metrics" ] || { cat "$bin/server.out" >&2; exit 1; }
 cat "$bin/server.out"
 
 note="indexd on CPUs $server_cpus, loadgen on CPUs $loadgen_cpus (taskset); $(nproc --all) CPUs on the machine"
 status=0
-timeout 120 taskset -c "$loadgen_cpus" "$bin/loadgen" -target "$target" -label "$label" -note "$note" "$@" || status=$?
+timeout 120 taskset -c "$loadgen_cpus" "$bin/loadgen" -target "$target" -metrics "http://$metrics/metrics" -label "$label" -note "$note" "$@" || status=$?
 kill "$server"
 wait "$server" 2>/dev/null || true
 server=""

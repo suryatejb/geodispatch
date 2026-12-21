@@ -9,6 +9,7 @@ package loadgen
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"time"
 )
 
@@ -66,6 +67,34 @@ func Schedule(p Profile) []time.Duration {
 		t += time.Duration(float64(time.Second) / p.Rate(t))
 	}
 	return out
+}
+
+// PoissonSchedule returns random request times whose average rate follows the profile:
+// the gaps between requests are independent and exponentially distributed, as they are
+// when many people act on their own. The same rng seed gives the same schedule.
+//
+// It draws requests at the profile's highest rate and keeps each with probability
+// rate/highest, which gives the right distribution when the rate changes over the run too.
+// At a steady rate every request is kept.
+func PoissonSchedule(p Profile, rng *rand.Rand) []time.Duration {
+	highest := p.Base
+	if p.RushHour {
+		highest = p.Peak
+	}
+	if highest <= 0 {
+		return nil
+	}
+	var out []time.Duration
+	for t := 0.0; ; {
+		t += rng.ExpFloat64() / highest // seconds; summed as a float, so gaps aren't rounded
+		due := time.Duration(t * float64(time.Second))
+		if due >= p.Length {
+			return out
+		}
+		if rng.Float64()*highest < p.Rate(due) {
+			out = append(out, due)
+		}
+	}
 }
 
 // Clock is the time source, replaceable in tests.
