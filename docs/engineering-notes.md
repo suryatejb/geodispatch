@@ -232,5 +232,32 @@ Run three times with the race detector (`go test -race -count=3`), each run pass
 10 seconds, with a peak memory use of 118 MiB (saved as
 `evidence/2026-12-20/a6-concurrent-race-x3.txt`).
 
+**Why it is fast on one machine and very slow on another.** The test was investigated in a
+throwaway copy with counters added; the test itself was not changed. Both runs used the race
+detector and only this test, so `-p` and other tests running at the same time made no
+difference. The difference is the number of cores: 16 (`GOMAXPROCS=16`) against 2
+(`taskset -c 0,1`, `GOMAXPROCS=2`).
+
+| Cores | Writes per second | Reads per second | Mean write call | Mean read | Result |
+|---|---|---|---|---|---|
+| 16 | about 4,500 | about 18,000 | 0.9 ms | 0.22 ms | passed in 10.2 s |
+| 2 | 130 to 220 | 11,000 to 25,000 | 18 to 26 ms | 0.16 to 0.25 ms | 45,710 of 48,000 writes after the 5-minute cap |
+
+On 2 cores, reads barely slowed down, but writes fell about 30 times and each write call
+took about 100 times as long as a read. So this is not simply a lack of CPU: **writers wait
+behind a steady stream of readers.** A likely explanation, not proven: 8 busy goroutines
+share 2 cores, and a writer woken when the lock frees up waits for a turn on a core while
+readers keep running. The mean write call is about two of Go's 10 ms scheduling slices.
+(Saved as `evidence/2026-12-20/c2-probe-16cpu-race.txt` and `c2-probe-2cpu-race.txt`.)
+
+**What changed:** the test moved, unchanged and at full size, to a file built only with the
+`long` tag, and CI runs it in its own job with a 40-minute limit. Both test jobs still fail
+on a skipped test (`evidence/2026-12-20/c3-skip-gates.txt`). The index's locking is not
+changed yet.
+
+**Input for the load generator and the baseline:** update latency may suffer badly while
+queries are running, on machines with few cores. Measure update latency under query load,
+and at a small core count, before deciding whether the single lock needs to change.
+
 One thing that cost me saved output: WSL clears `/tmp` when it shuts down after being idle.
 The planted-bug runs were repeated, and evidence is now saved outside WSL straight away.
