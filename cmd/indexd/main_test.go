@@ -109,3 +109,28 @@ func TestSmoke(t *testing.T) {
 		t.Errorf("no clean shutdown: %q", rest)
 	}
 }
+
+// TestFaultInjectionOnlyWithItsTag checks that the pause exists in a build with the
+// faultinject tag and in no other build.
+func TestFaultInjectionOnlyWithItsTag(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	symbols := func(tags ...string) string {
+		bin := filepath.Join(t.TempDir(), "indexd")
+		args := append([]string{"build", "-o", bin}, tags...)
+		if out, err := exec.CommandContext(ctx, "go", append(args, ".")...).CombinedOutput(); err != nil {
+			t.Fatalf("build %v: %v\n%s", tags, err, out)
+		}
+		out, err := exec.CommandContext(ctx, "go", "tool", "nm", bin).CombinedOutput()
+		if err != nil {
+			t.Fatalf("nm: %v", err)
+		}
+		return string(out)
+	}
+	if strings.Contains(symbols(), "main.pauseRequests") {
+		t.Error("a normal build contains the fault injection")
+	}
+	if !strings.Contains(symbols("-tags", "faultinject"), "main.pauseRequests") {
+		t.Error("the faultinject build lacks the fault injection, so the check above proves nothing")
+	}
+}

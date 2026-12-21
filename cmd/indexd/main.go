@@ -61,7 +61,9 @@ func run(ctx context.Context, listen, metricsAddr string, resolution int) error 
 	if err != nil {
 		return err
 	}
-	g := grpc.NewServer(grpc.UnaryInterceptor(metrics.Interceptor))
+	// The metrics interceptor is outermost, so the time it measures includes everything.
+	interceptors := append([]grpc.UnaryServerInterceptor{metrics.Interceptor}, faultInterceptors(ctx)...)
+	g := grpc.NewServer(grpc.ChainUnaryInterceptor(interceptors...))
 	server.New(ix, metrics, nil).Register(g)
 	// The health service keeps its own status and never touches the index, so a server
 	// that is busy answering queries still answers health checks.
