@@ -385,29 +385,46 @@ both builds. Two 30-second runs, 5 s warm-up, 10,000 vehicles, 2,000 updates per
 batches of 100, 500 queries per second with k = 10, at most 16 requests in flight per
 stream, `indexd` on CPUs 0 to 3 and the generator on CPUs 4 to 7 of 16:
 
-| Run | FindNearest p99 from scheduled time | p99.9 | p99 from send time | In-flight bound hits | Valid |
-|---|---|---|---|---|---|
-| No pause | 1.5 ms | 1.8 ms | 0.5 ms | 0 | yes |
-| Pause 200 ms every 5 s | 156 ms | 198 ms | 5.5 ms | 498 | yes |
+| Run | p99 from scheduled time | p99.9 from scheduled time | p99 from send time | p99.9 from send time | In-flight limit hits | Valid |
+|---|---|---|---|---|---|---|
+| No pause | 1.7 ms | 2.5 ms | 0.9 ms | 1.7 ms | 0 | yes |
+| Pause 200 ms every 5 s | 155 ms | 198 ms | 3.5 ms | 198 ms | 511 | yes |
 
-Measured from the scheduled time, p99 rose by about 155 ms and p99.9 by about 196 ms. Measured
-from the send time, p99 rose by only 5 ms: during a pause the bound of 16 fills within
-about 32 ms, the generator waits, and requests leave late, after the pause, so their own
-round trip looks fast. That is why latency is measured from the scheduled time.
+These are FindNearest numbers from runs on 2026-12-21, built from commit `7e447fd` with no
+uncommitted changes. A first pair of runs, before the code was committed, gave 156 ms and
+198 ms from the scheduled time.
 
-The update stream, at 20 batches per second, never hit its bound. There, both measures rose
-to about 142 ms at p99: the understatement comes from the generator waiting, not from the
-measurement itself. These runs were made from the working tree before the commit, so the
-results record the commit as having uncommitted changes.
+**What to expect.** Requests are evenly spaced, so a pause of D = 200 ms every T = 5 s
+catches D / T = 4% of them. One that is due u after the pause begins waits D - u. The share
+of all requests that wait longer than x is therefore (D - x) / T, and the latency at
+quantile q is the x for which that share is 1 - q:
+
+    x = D - (1 - q) * T
+    p99:    200 ms - 0.01  * 5,000 ms = 150 ms
+    p99.9:  200 ms - 0.001 * 5,000 ms = 195 ms
+
+The measured 155 ms and 198 ms are 5 ms and 3 ms above that. The formula leaves out the
+normal latency, the generator's own lag (1.1 ms at p99 without the pause), and the time to
+work off the queue after a pause, which likely explain the difference.
+
+**The contrast with send time appears only when the in-flight limit is hit.** At 500
+queries per second, the limit of 16 fills about 32 ms into a pause. The generator then
+waits, and the later requests leave after the pause, so their own round trip looks fast.
+Only the requests already in flight see the pause in full: 16 in each of 5 pauses, 80 of
+12,500 or 0.64%. That is less than 1%, so the send-time p99 misses the pause, and more than
+0.1%, so the send-time p99.9 still shows it. The update stream, at 20 batches per second,
+never hit the limit, and both of its measures rose together, to 143 ms and 142 ms at p99.
+With a limit too large to be hit, the queries would behave the same way.
 
 ### Proof that a starved generator is caught
 
-The generator alone on one CPU, asked for 400,000 queries per second for 15 seconds, sent
-5.35% of its schedule. The run is marked invalid and the command exits 3. Its numbers
-(a p99 lag of 11.3 s) are the generator's, not the server's.
+The generator on one CPU, asked for 400,000 queries per second for 15 seconds, sent 4.89%
+of its schedule (from the same commit, 2026-12-21). The run is marked invalid and the
+command exits 3. Its numbers (a p99 lag of 11.4 s) are the generator's, not the server's.
 
-The three results are saved in `evidence/2026-12-20` as `loadgen-*.json` and `.hlog`.
-These are proof runs only. The baseline comes in the next pull request.
+The three results are saved in `evidence/2026-12-21` as `loadgen-*.json` and `.hlog`, and
+the first, uncommitted runs in `evidence/2026-12-20`. These are proof runs only. The
+baseline comes in the next pull request.
 
 ## 2026-12-20: end of the load-generator session
 
@@ -420,3 +437,31 @@ These are proof runs only. The baseline comes in the next pull request.
 - **Next:** the baseline. Before it, decide whether update latency under query load needs
   a change to the index's single lock: the concurrency test showed writers waiting behind
   readers on 2 cores.
+
+## 2026-12-21: decided before the baseline
+
+Written down before any baseline run, so the results can't influence the rules.
+
+### What would justify changing the index lock
+
+The index has one read-write lock, and on 2 cores a test showed writers waiting behind
+readers. I measure first, and change the lock only if the baseline shows one of these:
+
+1. **Updates don't keep up:** with queries running, less than 99% of the scheduled updates
+   are sent, although the same update rate without queries reaches 99%.
+2. **Updates get much slower:** the p99 update latency with queries running is more than 3
+   times the p99 without them, at the same update rate, comparing the medians of three runs.
+
+If neither happens, the single lock stays, and the numbers are recorded as the reason.
+
+The baseline therefore reports update latency twice at the same update rate: with the query
+load and without it. The problem showed up on 2 cores, so this pair is also measured with
+`indexd` limited to 2 CPUs. The generator's own lag, about 1 ms at p99, is part of both
+numbers and makes their ratio look smaller than it is, so the server's own call times
+(`geodispatch_rpc_duration_seconds`) are compared as well.
+
+### Arrival timing
+
+The baseline uses evenly spaced requests. In addition, three runs at k = 10 use random
+arrivals (Poisson, with a fixed seed), because real requests come in bursts and even
+spacing never does. The generator can't do this yet; it is added with the baseline.

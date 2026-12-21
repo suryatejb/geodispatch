@@ -8,6 +8,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - [The spatial library no longer needs a C compiler](#the-spatial-library-no-longer-needs-a-c-compiler)
 - [A duplicate and a late update are not errors](#a-duplicate-and-a-late-update-are-not-errors)
 - [Latency must be measured from when a request was due](#latency-must-be-measured-from-when-a-request-was-due)
+- [A wait loop that waited for itself](#a-wait-loop-that-waited-for-itself)
 
 ## Phase 0
 
@@ -63,11 +64,12 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 
 - **Status:** Caught before it happened.
 - **Problem:** a load generator that measures from the moment it sends hides server stalls.
-  In a run with a planted 200 ms pause every 5 seconds, p99 from the send time was 5.5 ms;
-  from the scheduled time it was 156 ms.
+  In a run with a planted 200 ms pause every 5 seconds, p99 from the send time was 3.5 ms;
+  from the scheduled time it was 155 ms, close to the 150 ms that arithmetic predicts.
 - **Why it happens:** when the server stalls, requests in flight pile up to the generator's
   limit and it stops sending. The waiting requests leave late and come back quickly, so
-  their own round trip looks fine.
+  their own round trip looks fine. This happens only when that limit is hit; below it, both
+  measures show the stall.
 - **How it was found:** it is a known trap (coordinated omission), so the generator was
   built to record both measures, and the planted pause shows the difference.
 - **Fix:** every request has a scheduled time, and latency starts there.
@@ -76,3 +78,22 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **Who did what:** I set the requirements: open loop, the 99% rule, and the pause proof. An
   AI tool wrote the load generator and its tests.
 - **Takeaway:** a latency number is only as honest as the clock it starts from.
+
+### A wait loop that waited for itself
+
+- **Status:** Encountered.
+- **Problem:** a local command started a test in the background and then waited for it with
+  `while pgrep -f "tags long"; do sleep 2; done`. The test finished in about 21 seconds. The
+  loop never ended, and about 8 minutes were lost before it was stopped.
+- **Why it happened:** `pgrep -f` searches whole command lines. The loop ran inside
+  `bash -c '...'`, whose own command line contains the text `tags long`, so the search
+  always found the shell doing the waiting.
+- **How it was found:** the command ran into its time limit, while the test's saved output
+  showed that it had passed long before.
+- **Fix:** the loop was stopped, and later commands use the shell's own `wait`, which waits
+  for the processes that shell started.
+- **Prevention:** wait for a process by its ID, never by searching for its name, and give
+  every wait a time limit.
+- **Who did what:** an AI tool wrote the loop, found the cause and stopped it. I asked for
+  the lesson to be recorded.
+- **Takeaway:** a check that can match itself always finds something.
