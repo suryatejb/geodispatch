@@ -24,6 +24,10 @@ linters:
     rules:
       - path: _test\.go
         linters: [gosec]
+      # The load generator must be reproducible from a seed, so it uses math/rand on purpose.
+      - path: (cmd|internal)/loadgen/
+        linters: [gosec]
+        text: G404
 formatters:
   enable:
     - gofmt
