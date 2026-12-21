@@ -1,6 +1,8 @@
 # GeoDispatch CI: no AWS access and no secrets. The jobs run in parallel.
 #
 #   test      every test with the race detector; a failed or skipped test fails the job
+#   long      tests built with the "long" tag (slow on small machines), race detector on,
+#             through the same gate
 #   fuzz      every fuzz target for 30 seconds; fails if there is none to run
 #   proto     lint the API, check it for breaking changes, and check that the committed
 #             Go code is what buf generates from it
@@ -10,8 +12,9 @@
 #             code can reach (govulncheck); accepted ones are in .vulnaccept
 #   docs      Markdown links, and a lint of this workflow (actionlint)
 #
-# Actions are pinned to commit SHAs. Tools come from tools/install-tools.sh, which pins
-# their versions and checksums.
+# Actions are pinned to commit SHAs. Go comes from .github/actions/go, at the version in
+# go.mod, checked against tools/go.sha256. Other tools come from tools/install-tools.sh,
+# which pins their versions and checksums.
 name: CI
 
 # Every pull request, whatever its base: stacked pull requests don't target main.
@@ -30,6 +33,9 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GOTOOLCHAIN: local # use the Go installed here; never download another one
+
 defaults:
   run:
     shell: bash # with pipefail, so a failure on the left of a pipe counts
@@ -43,11 +49,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/go
       - name: Test, and fail on any skipped test
         run: go test -race -json ./... | go run ./tools/testgate
+
+  long:
+    name: Long tests (race detector)
+    runs-on: ubuntu-24.04
+    # Locally, on 2 cores, the concurrency test needs about 5.3 minutes. CI took about 10
+    # minutes for the whole test job while it was part of it. 40 minutes leaves room.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - name: Long tests, and fail on any skipped test
+        run: go test -race -tags long -timeout 35m -run '^TestConcurrent' -json ./... | go run ./tools/testgate
 
   fuzz:
     name: Fuzzing (30 s per target)
@@ -57,9 +75,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/go
       - name: Fuzz
         run: bash tools/fuzz.sh 30s
 
@@ -72,9 +88,7 @@ jobs:
         with:
           fetch-depth: 0 # the breaking check reads the base branch
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/go
       - name: Install tools
         run: |
           bash tools/install-tools.sh buf protoc-gen-go protoc-gen-go-grpc
@@ -104,9 +118,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/go
       - name: golangci-lint
         run: |
           bash tools/install-tools.sh golangci-lint
@@ -127,9 +139,7 @@ jobs:
         with:
           fetch-depth: 0 # the whole history, for the secret scan
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+      - uses: ./.github/actions/go
       - name: Install tools
         run: |
           bash tools/install-tools.sh gitleaks govulncheck
