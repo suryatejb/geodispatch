@@ -11,6 +11,9 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - [A wait loop that waited for itself](#a-wait-loop-that-waited-for-itself)
 - [A mutex profile blames whoever ends the wait](#a-mutex-profile-blames-whoever-ends-the-wait)
 - [A wait for a free slot that outlived the run](#a-wait-for-a-free-slot-that-outlived-the-run)
+- [Result files made every build look uncommitted](#result-files-made-every-build-look-uncommitted)
+
+[Who did what](#who-did-what) · [What I'd do next](#what-id-do-next)
 
 ## Phase 0
 
@@ -99,6 +102,8 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   every wait a time limit.
 - **Who did what:** an AI tool wrote the loop, found the cause and stopped it. I asked for
   the lesson to be recorded.
+- **Seen again (2026-12-22):** a `pkill -f "bench/baseline.sh"`, run from a shell whose own
+  command line held that text, stopped that shell too. Later stops used the process IDs.
 - **Takeaway:** a check that can match itself always finds something.
 
 ### A mutex profile blames whoever ends the wait
@@ -138,3 +143,45 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **Who did what:** an automated review asked for tests of the run with a stalled server.
   An AI tool wrote the test, found the cause and fixed it.
 - **Takeaway:** test against a server that never answers, not only a slow one.
+
+### Result files made every build look uncommitted
+
+- **Status:** Encountered.
+- **Problem:** the baseline writes one result file per run into `bench/results/phase0`, and
+  builds `indexd` again from the current commit before each run. From the second run on,
+  every result recorded the server's commit as "with uncommitted changes". 21 of the first
+  22 results carried that label, so none of them could show which code produced it.
+- **Why it happens:** Go stamps a build with the commit and marks it modified when
+  `git status` is not clean, and untracked files count. The run's own output made the tree
+  dirty for the next build.
+- **How it was found:** the summary script printed each run's commit next to its numbers,
+  and all but the first carried the label.
+- **Fix:** the results are written to a staging folder outside the repo while the runs go
+  on, and copied in only after a full run. The script refuses to start on a tree that is
+  not clean. Building from a fresh copy of the commit was tried first and dropped: that
+  copy had no git history, so the build carried no commit at all. The 21 runs are kept in
+  my evidence folder and used for nothing.
+- **Prevention:** a measurement that records its commit must not write into the tree it
+  measures, and the summary refuses a result whose commit is not clean.
+- **Who did what:** an AI tool wrote the baseline script, noticed the labels, and changed
+  where the results go.
+- **Takeaway:** if a program writes into the repo it measures, the next build stops
+  matching the commit it names.
+
+## Who did what
+
+An AI tool wrote the code, tests and scripts of every pull request so far, and the first
+drafts of these documents. From the first pull request of Phase 0 on, each was merged
+after an automated review and a fixed merge gate (CI green, a check of the outline's
+requirements, a planted fault for every new check, and an independent automated review),
+without review by me. The outline says that the core distributed-systems code is written
+by hand; the code that falls under that so far is listed in each pull request.
+
+## What I'd do next
+
+- **Find out where the millisecond goes at light load.** The baseline suggests CPUs waking
+  from idle, but that is not reproduced. Measuring wake-up times, or running once with
+  the CPUs kept busy, would show how much of the 1.47 ms p99 belongs to the machine rather
+  than the service.
+- **Measure the garbage collector's pauses against p99.9,** as decision D8 says, once the
+  services hold more state.

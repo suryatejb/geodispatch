@@ -29,6 +29,7 @@ func TestCallTimeIncludesLockWait(t *testing.T) {
 	// At least half of the wait left when the call was issued. The rest allows for the
 	// time between issuing the call and the server starting its clock.
 	want := got.Add(hold).Sub(issued) / 2
+	f.timedCalls(t, pb.LocationService_UpdateLocations_FullMethodName, "OK", 1) // timed just after the reply
 	families, err := f.reg.Gather()
 	if err != nil {
 		t.Fatal(err)

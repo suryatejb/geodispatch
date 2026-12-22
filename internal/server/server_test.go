@@ -104,6 +104,21 @@ func (f fixture) callCount(t *testing.T, method, code string) uint64 {
 	return 0
 }
 
+// timedCalls waits for want calls of a method with this code to be timed, and returns how
+// many were. gRPC times a call in the stats handler after the response is sent, so the
+// client can see the response first; a test that reads the count at once can miss the call.
+// It waits up to 5 s, and returns the count it reached, which the caller compares with want.
+func (f fixture) timedCalls(t *testing.T, method, code string, want uint64) uint64 {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	n := f.callCount(t, method, code)
+	for n < want && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		n = f.callCount(t, method, code)
+	}
+	return n
+}
+
 // expectOnly fails unless exactly the named counter went up, by exactly one.
 func expectOnly(t *testing.T, before, after map[string]float64, key string) {
 	t.Helper()
@@ -301,7 +316,7 @@ func TestBadRequestsAreRefusedAndCounted(t *testing.T) {
 			expectOnly(t, before, f.counters(t), "geodispatch_requests_rejected_total "+tt.metric)
 			// The call is timed with the status code it got.
 			method := strings.Fields(tt.metric)[0][len("method="):]
-			if n := f.callCount(t, method, "InvalidArgument"); n != 1 {
+			if n := f.timedCalls(t, method, "InvalidArgument", 1); n != 1 {
 				t.Errorf("%d calls of %s timed with code InvalidArgument, want 1", n, method)
 			}
 			if f.index.Len() != 0 {
@@ -367,7 +382,7 @@ func TestUndecodableRequestIsCounted(t *testing.T) {
 	if code == codes.OK {
 		t.Fatal("the server accepted invalid UTF-8")
 	}
-	if n := f.callCount(t, pb.LocationService_UpdateLocations_FullMethodName, code.String()); n != 1 {
+	if n := f.timedCalls(t, pb.LocationService_UpdateLocations_FullMethodName, code.String(), 1); n != 1 {
 		t.Errorf("%d undecodable calls timed with code %v, want 1", n, code)
 	}
 	if f.index.Len() != 0 {
