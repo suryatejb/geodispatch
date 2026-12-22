@@ -75,8 +75,11 @@ exit status 0
 `buf breaking` takes its rules from the `buf.yaml` of the code being checked. A change
 could therefore add an exception to the rules and break the API in the same commit, and the
 check would pass. So when `buf.yaml` differs from the base, the check runs a second time
-with the base's rules. Proof: with an `ignore` for `location.proto` added to `buf.yaml` and
-a field deleted, the check fails (`evidence/2026-12-22/proofs-pr1b/breaking-weakened-rules.txt`).
+with the base's rules. Proof: with an `ignore` for `query.proto` added to `buf.yaml` and a
+field deleted from it, `buf breaking` alone accepts the change, and the check fails on the
+second run (`evidence/2026-12-22/proofs-pr1c/breaking-weakened-rules.txt`). Two earlier
+attempts proved nothing and are kept beside it: one had the wrong path in `ignore`, and one
+ignored `location.proto`, which also switched off the self-test.
 
 ### A check with nothing to compare must not look like a pass
 
