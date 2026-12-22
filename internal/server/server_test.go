@@ -413,3 +413,14 @@ func FuzzCheckAgreesWithIndex(f *testing.F) {
 		}
 	})
 }
+
+// A valid update counts once as applied, and nothing else moves.
+func TestValidUpdateCountsOnce(t *testing.T) {
+	f := start(t)
+	before := f.counters(t)
+	resp, err := f.location.UpdateLocations(t.Context(), &pb.UpdateLocationsRequest{Updates: []*pb.LocationUpdate{valid()}})
+	if err != nil || resp.GetApplied() != 1 {
+		t.Fatalf("got %v, %v; want 1 applied", resp, err)
+	}
+	expectOnly(t, before, f.counters(t), "geodispatch_updates_applied_total")
+}
