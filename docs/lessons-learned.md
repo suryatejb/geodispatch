@@ -201,11 +201,18 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **Why it happens:** validation checked the fields each kind uses, and nothing else. An
   unused field went into the log unchecked.
 - **How it was found:** `FuzzApply` checks that every command that is not refused survives
-  encoding and decoding. It found this in its first run.
+  encoding and decoding, and it found this input. The second automated review then found
+  the other half: the encoder wrote such a command without complaint, and the decoder,
+  which accepts only the encoder's exact bytes, refused it. Once in the log, that entry
+  would have stopped every replica that read it, again after every restart.
 - **Fix:** each kind of command carries only its own fields; any other field set makes it
-  invalid. Assignment IDs are now checked for UTF-8 and length too. The failing input is
-  kept in `internal/assign/testdata/fuzz` as a regression case.
-- **Prevention:** what goes into a replicated log is validated whole, not field by field.
+  invalid. Assignment IDs are now checked for UTF-8 and length too. The encoder refuses
+  invalid UTF-8 in any field, so such a command is turned away before it is proposed, and
+  `FuzzApply` now requires every command, refused or not, to be refused by the encoder or
+  to survive the round trip. The failing input is kept in `internal/assign/testdata/fuzz`
+  as a regression case.
+- **Prevention:** what goes into a replicated log is validated whole, not field by field,
+  and the encoder refuses whatever the decoder would.
 - **Who did what:** an AI tool wrote the state machine and the fuzz target, and fixed it.
 - **Takeaway:** a log entry must decode to exactly what was applied, so check every field
   it carries.

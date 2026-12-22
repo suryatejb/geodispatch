@@ -1229,11 +1229,18 @@ simulation can replay it. Each kind of command carries only its own fields.
   the machine with a model: a second, plain statement of the rules in the test, sharing no
   code with the machine, that says what the command's code must be and what every record
   and the time must be after it. A snapshot taken at a random step must restore to a
-  machine that gives the same results from there on.
-- **Fuzzing:** `FuzzApply` (any command, on a machine with an assignment; one that is not
-  refused must survive encoding), `FuzzDecodeCommand` (any bytes as a log entry) and
-  `FuzzRestore` (any bytes as a snapshot; a snapshot accepted must then take commands on
-  every record it holds without breaking its rules).
+  machine that gives the same results from there on. Every test run tries rapid's default
+  100 sequences; CI's long job tries 10,000 (77 s with the race detector on my 2-core
+  WSL machine).
+  The model states the same rules as the machine, written apart from it, so it catches
+  slips in the code, not a rule that is wrong; checking the rules themselves is the job of
+  the TLA+ model in the outline's section 7, which is not built yet.
+- **Fuzzing:** `FuzzApply` (any command, on a machine with an assignment; the encoder must
+  refuse it, and then the machine too, or it must survive encoding), `FuzzDecodeCommand`
+  (any bytes as a log entry) and `FuzzRestore` (any bytes as a snapshot; a snapshot
+  accepted must then take an update and an assign on every vehicle, a renewal and a
+  completion of every assignment, a retry of every key and Expires far ahead, without
+  breaking its rules).
 - **Bad snapshots:** one test per damage (a dropped record or key, a freed vehicle, a
   counter or the time set back, a key that names another rider, other timing rules,
   values out of range, and so on), each refused with the expected error.
