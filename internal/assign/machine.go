@@ -85,6 +85,10 @@ type Vehicle struct {
 	FencingToken uint64 `json:"fencing_token"`
 	LeaseExpiry  int64  `json:"lease_expiry_unix_nano,omitempty"` // while Assigned
 	LastSeq      uint64 `json:"last_seq"`                         // the highest location seq applied
+	// Reported is the status the vehicle last reported, available or offline. While it is
+	// assigned, a report does not change its status, but is kept: when the assignment
+	// ends, the vehicle takes the status it last reported.
+	Reported VehicleStatus `json:"reported_status"`
 }
 
 // Assignment is one vehicle given to one rider.
@@ -190,14 +194,20 @@ const (
 	MaxIDLength = 64 // vehicle, rider and idempotency key IDs, in code points
 )
 
-// Config sets the timing rules. Every replica must use the same.
+// Config sets the timing rules. Every replica must use the same: a snapshot records them,
+// and Restore refuses a snapshot made with others.
 type Config struct {
 	Lease        time.Duration // how long an assignment holds its vehicle without a renewal
 	KeyRetention time.Duration // how long an idempotency key is remembered
+	// MaxClockSkew is the most that a replica's clock may be ahead of another's. A lease
+	// lapses only once the machine's time is past its expiry by this much, so a leader
+	// whose clock is fast by up to this much does not end a lease early. If the skew is
+	// larger, a lease can end early, but fencing tokens still refuse the old holder.
+	MaxClockSkew time.Duration
 }
 
-// DefaultConfig is a 30 s lease and a day of idempotency keys.
-var DefaultConfig = Config{Lease: 30 * time.Second, KeyRetention: 24 * time.Hour}
+// DefaultConfig is a 30 s lease, a day of idempotency keys and 1 s of clock skew.
+var DefaultConfig = Config{Lease: 30 * time.Second, KeyRetention: 24 * time.Hour, MaxClockSkew: time.Second}
 
 // keyed is the first result of a command with an idempotency key.
 type keyed struct {
@@ -222,16 +232,36 @@ type Machine struct {
 	keys         map[string]keyed
 	created      uint64 // assignments made so far; the next ID is derived from it
 	appliedIndex uint64
+	// now is the latest time of a command that succeeded. Every rule about time uses it,
+	// never a command's own time if that is earlier, so the machine's time never goes
+	// back, whichever replica proposed a command.
+	now int64
 }
 
 // New returns an empty machine.
 func New(cfg Config) (*Machine, error) {
-	if cfg.Lease <= 0 || cfg.KeyRetention <= 0 {
-		return nil, fmt.Errorf("assign: lease %v and key retention %v must be positive", cfg.Lease, cfg.KeyRetention)
+	switch {
+	case cfg.Lease <= 0 || cfg.KeyRetention <= 0 || cfg.MaxClockSkew <= 0:
+		return nil, fmt.Errorf("assign: lease %v, key retention %v and clock skew %v must be positive",
+			cfg.Lease, cfg.KeyRetention, cfg.MaxClockSkew)
+	case cfg.MaxClockSkew >= cfg.Lease:
+		return nil, fmt.Errorf("assign: clock skew %v must be shorter than the lease %v", cfg.MaxClockSkew, cfg.Lease)
+	case max(cfg.Lease, cfg.KeyRetention) > math.MaxInt64/2:
+		return nil, errors.New("assign: lease or key retention too long")
 	}
 	return &Machine{
 		cfg: cfg, vehicles: map[string]*Vehicle{}, assignments: map[string]*Assignment{}, keys: map[string]keyed{},
 	}, nil
+}
+
+// horizon is the furthest past a command's time that the machine computes a time.
+func (m *Machine) horizon() int64 {
+	return int64(max(m.cfg.Lease, m.cfg.KeyRetention) + m.cfg.MaxClockSkew)
+}
+
+// lapsed says whether an assignment's lease has run out by time t, allowing for skew.
+func (m *Machine) lapsed(a *Assignment, t int64) bool {
+	return t >= a.LeaseExpiry+int64(m.cfg.MaxClockSkew)
 }
 
 // AppliedIndex is the log index of the last command applied.
@@ -267,12 +297,13 @@ func (m *Machine) Apply(index uint64, c Command) (Result, error) {
 	if reason := m.validate(c); reason != "" {
 		return Result{Code: Invalid, Reason: reason}, nil
 	}
+	t := max(m.now, c.At) // a command proposed by a replica whose clock is behind
 	if c.IdempotencyKey != "" {
 		if k, ok := m.keys[c.IdempotencyKey]; ok {
 			if reason := sameRequest(k, c); reason != "" {
 				return Result{Code: Invalid, Reason: reason}, nil
 			}
-			return k.Result, nil
+			return m.retry(k, t), nil
 		}
 	}
 	var r Result
@@ -280,21 +311,59 @@ func (m *Machine) Apply(index uint64, c Command) (Result, error) {
 	case UpdateVehicle:
 		r = m.updateVehicle(c)
 	case Assign:
-		r = m.assign(c)
+		r = m.assign(c, t)
 	case Complete:
-		r = m.complete(c)
+		r = m.complete(c, t)
 	case Renew:
-		r = m.renew(c)
+		r = m.renew(c, t)
 	case Expire:
-		r = m.expire(c)
+		r = m.expire(t)
 	}
+	if r.Code != OK {
+		return r, nil
+	}
+	m.now = t
 	// Only a success is remembered. A ride request keeps its key while it tries one
 	// candidate after another, so a conflict on one vehicle must not block the next; once
 	// one succeeds, every retry gets that same assignment back.
-	if c.IdempotencyKey != "" && r.Code == OK {
-		m.keys[c.IdempotencyKey] = keyed{At: c.At, Kind: c.Kind, Result: r}
+	if c.IdempotencyKey != "" {
+		m.keys[c.IdempotencyKey] = keyed{At: t, Kind: c.Kind, Result: r.clone()}
 	}
 	return r, nil
+}
+
+// retry answers a command whose idempotency key already succeeded. A retried assign gets
+// its assignment as it is now: OK while it is active, NotActive once it has ended (or its
+// lease has lapsed), so a late retry never reports a ride that is over as current. A
+// retried complete gets its first result again.
+func (m *Machine) retry(k keyed, t int64) Result {
+	if k.Kind != Assign {
+		return k.Result.clone()
+	}
+	a, ok := m.assignments[k.Result.Assignment.ID]
+	if !ok { // can't happen: a key and its assignment are forgotten together
+		return Result{Code: NotActive, Reason: "the assignment of this key has ended and been forgotten"}
+	}
+	r := Result{Code: OK, Vehicle: copyOf(m.vehicles[a.VehicleID]), Assignment: copyOfAssignment(a)}
+	switch {
+	case a.State != Active:
+		r.Code, r.Reason = NotActive, "the assignment of this key is "+a.State.String()
+	case m.lapsed(a, t):
+		r.Code, r.Reason = NotActive, "the lease of the assignment of this key has lapsed"
+	}
+	return r
+}
+
+// clone copies the records a result points to, so that neither the caller nor the stored
+// result of an idempotency key can change the other.
+func (r Result) clone() Result {
+	if r.Vehicle != nil {
+		r.Vehicle = copyOf(r.Vehicle)
+	}
+	if r.Assignment != nil {
+		r.Assignment = copyOfAssignment(r.Assignment)
+	}
+	return r
 }
 
 // sameRequest says why a command can't be a retry of the one that first used its key, or
@@ -323,7 +392,7 @@ func (m *Machine) validate(c Command) string {
 	switch {
 	case c.At <= 0:
 		return "no time"
-	case c.At > math.MaxInt64-int64(max(m.cfg.Lease, m.cfg.KeyRetention)):
+	case c.At > math.MaxInt64-m.horizon():
 		return "time too far ahead" // a lease or retention added to it would overflow
 	case !idOK(c.IdempotencyKey, c.Kind == Assign):
 		return "idempotency key missing, too long or not UTF-8"
@@ -376,7 +445,7 @@ func (m *Machine) validate(c Command) string {
 func (m *Machine) updateVehicle(c Command) Result {
 	v, ok := m.vehicles[c.VehicleID]
 	if !ok {
-		v = &Vehicle{ID: c.VehicleID, Status: c.Status, Version: 1, LastSeq: c.Seq}
+		v = &Vehicle{ID: c.VehicleID, Status: c.Status, Version: 1, LastSeq: c.Seq, Reported: c.Status}
 		m.vehicles[c.VehicleID] = v
 		return Result{Code: OK, Vehicle: copyOf(v)}
 	}
@@ -384,6 +453,7 @@ func (m *Machine) updateVehicle(c Command) Result {
 		return Result{Code: StaleSeq, Reason: fmt.Sprintf("seq %d is not above %d", c.Seq, v.LastSeq), Vehicle: copyOf(v)}
 	}
 	v.LastSeq = c.Seq
+	v.Reported = c.Status
 	if v.Status != Assigned && v.Status != c.Status {
 		v.Status = c.Status
 		v.Version++
@@ -391,7 +461,7 @@ func (m *Machine) updateVehicle(c Command) Result {
 	return Result{Code: OK, Vehicle: copyOf(v)}
 }
 
-func (m *Machine) assign(c Command) Result {
+func (m *Machine) assign(c Command, t int64) Result {
 	v, ok := m.vehicles[c.VehicleID]
 	if !ok {
 		return Result{Code: NotFound, Reason: "no such vehicle"}
@@ -403,8 +473,8 @@ func (m *Machine) assign(c Command) Result {
 	m.created++
 	a := &Assignment{
 		ID: fmt.Sprintf("a%d", m.created), IdempotencyKey: c.IdempotencyKey, RiderID: c.RiderID,
-		VehicleID: v.ID, FencingToken: v.FencingToken + 1, CreatedAt: c.At,
-		LeaseExpiry: c.At + int64(m.cfg.Lease), State: Active,
+		VehicleID: v.ID, FencingToken: v.FencingToken + 1, CreatedAt: t,
+		LeaseExpiry: t + int64(m.cfg.Lease), State: Active,
 	}
 	m.assignments[a.ID] = a
 	v.Status, v.AssignmentID, v.FencingToken, v.LeaseExpiry = Assigned, a.ID, a.FencingToken, a.LeaseExpiry
@@ -412,8 +482,10 @@ func (m *Machine) assign(c Command) Result {
 	return Result{Code: OK, Vehicle: copyOf(v), Assignment: copyOfAssignment(a)}
 }
 
-// current finds an assignment and checks the caller's fencing token against its vehicle.
-func (m *Machine) current(c Command) (*Assignment, *Vehicle, Result, bool) {
+// current finds an assignment and checks the caller's fencing token against its vehicle,
+// and that the assignment is active, with a lease that has not lapsed by time t. A lapsed
+// lease is not revived by a renewal that comes before the Expire that would end it.
+func (m *Machine) current(c Command, t int64) (*Assignment, *Vehicle, Result, bool) {
 	a, ok := m.assignments[c.AssignmentID]
 	if !ok {
 		return nil, nil, Result{Code: NotFound, Reason: "no such assignment"}, false
@@ -427,11 +499,15 @@ func (m *Machine) current(c Command) (*Assignment, *Vehicle, Result, bool) {
 		return nil, nil, Result{Code: NotActive, Reason: "assignment is " + a.State.String(),
 			Vehicle: copyOf(v), Assignment: copyOfAssignment(a)}, false
 	}
+	if m.lapsed(a, t) {
+		return nil, nil, Result{Code: NotActive, Reason: fmt.Sprintf("lease ran out at %d", a.LeaseExpiry),
+			Vehicle: copyOf(v), Assignment: copyOfAssignment(a)}, false
+	}
 	return a, v, Result{}, true
 }
 
-func (m *Machine) complete(c Command) Result {
-	a, v, r, ok := m.current(c)
+func (m *Machine) complete(c Command, t int64) Result {
+	a, v, r, ok := m.current(c, t)
 	if !ok {
 		return r
 	}
@@ -440,28 +516,32 @@ func (m *Machine) complete(c Command) Result {
 	return Result{Code: OK, Vehicle: copyOf(v), Assignment: copyOfAssignment(a)}
 }
 
-func (m *Machine) renew(c Command) Result {
-	a, v, r, ok := m.current(c)
+func (m *Machine) renew(c Command, t int64) Result {
+	a, v, r, ok := m.current(c, t)
 	if !ok {
 		return r
 	}
-	a.LeaseExpiry = c.At + int64(m.cfg.Lease)
+	// t never goes back, so a renewal never shortens a lease; max says so here too.
+	a.LeaseExpiry = max(a.LeaseExpiry, t+int64(m.cfg.Lease))
 	v.LeaseExpiry = a.LeaseExpiry
 	return Result{Code: OK, Vehicle: copyOf(v), Assignment: copyOfAssignment(a)}
 }
 
-// release frees a vehicle whose assignment ended. It becomes available: the next
-// location update can still make it offline.
+// release frees a vehicle whose assignment ended. It takes the status it last reported:
+// available, or offline if the driver went offline during the ride.
 func (m *Machine) release(v *Vehicle) {
-	v.Status, v.AssignmentID, v.LeaseExpiry = Available, "", 0
+	v.Status, v.AssignmentID, v.LeaseExpiry = v.Reported, "", 0
 	v.Version++
 }
 
-func (m *Machine) expire(c Command) Result {
+// expire ends lapsed leases and forgets old keys and ended assignments. The loops visit
+// the maps in Go's random order, and that is safe: each step changes only its own record
+// (a vehicle has at most one active assignment), so any order gives the same state and
+// the same count. (A full scan per Expire is measured with assignments/s in Phase 1.)
+func (m *Machine) expire(t int64) Result {
 	n := 0
-	for _, id := range sortedKeys(m.assignments) {
-		a := m.assignments[id]
-		if a.State == Active && a.LeaseExpiry <= c.At {
+	for _, a := range m.assignments {
+		if a.State == Active && m.lapsed(a, t) {
 			a.State = Expired
 			m.release(m.vehicles[a.VehicleID])
 			n++
@@ -469,14 +549,15 @@ func (m *Machine) expire(c Command) Result {
 	}
 	// Keys and ended assignments are kept for the retention, then forgotten. A retry
 	// later than that is no longer recognised: the retention must be longer than any
-	// client retries.
-	for _, k := range sortedKeys(m.keys) {
-		if m.keys[k].At+int64(m.cfg.KeyRetention) <= c.At && !m.holds(m.keys[k]) {
-			delete(m.keys, k)
+	// client retries. The skew is added, as for leases.
+	keep := int64(m.cfg.KeyRetention + m.cfg.MaxClockSkew)
+	for key, k := range m.keys {
+		if k.At+keep <= t && !m.holds(k) {
+			delete(m.keys, key)
 		}
 	}
-	for _, id := range sortedKeys(m.assignments) {
-		if a := m.assignments[id]; a.State != Active && a.CreatedAt+int64(m.cfg.KeyRetention) <= c.At {
+	for id, a := range m.assignments {
+		if a.State != Active && a.CreatedAt+keep <= t {
 			delete(m.assignments, id)
 		}
 	}
@@ -509,20 +590,30 @@ func sortedKeys[V any](m map[string]V) []string {
 // Check verifies the state's own consistency, invariant 1 of the outline among it: every
 // assigned vehicle has exactly one active assignment, which names it and holds its current
 // token, and every active assignment's vehicle is assigned to it. It also checks what a
-// snapshot could get wrong: values out of range, and assignment IDs that a later assign
-// would reuse. It returns the first problem found.
+// snapshot could get wrong: IDs and values out of range, times a command could not have
+// produced, assignment IDs that a later assign would reuse, and idempotency keys that
+// don't match their assignments (a missing key would let a retry assign twice). It
+// returns the first problem found.
 func (m *Machine) Check() error {
+	idOK := func(s string) bool { return s != "" && utf8.ValidString(s) && utf8.RuneCountInString(s) <= MaxIDLength }
+	if m.now < 0 || m.now > math.MaxInt64-m.horizon() {
+		return fmt.Errorf("time %d is out of range", m.now)
+	}
 	for _, id := range sortedKeys(m.vehicles) {
 		v := m.vehicles[id]
 		switch {
-		case v.ID != id:
-			return fmt.Errorf("vehicle %s is filed under %s", v.ID, id)
+		case v.ID != id || !idOK(id):
+			return fmt.Errorf("vehicle %q is filed under %q", v.ID, id)
 		case v.Status < Available || v.Status > Offline:
 			return fmt.Errorf("vehicle %s has %v", id, v.Status)
+		case v.Reported != Available && v.Reported != Offline:
+			return fmt.Errorf("vehicle %s last reported %v", id, v.Reported)
 		case v.Version == 0 || v.LastSeq == 0:
 			return fmt.Errorf("vehicle %s has version %d and seq %d; both start at 1", id, v.Version, v.LastSeq)
 		case v.Status != Assigned && (v.AssignmentID != "" || v.LeaseExpiry != 0):
 			return fmt.Errorf("vehicle %s is %v but holds assignment %q", id, v.Status, v.AssignmentID)
+		case v.Status != Assigned && v.Status != v.Reported:
+			return fmt.Errorf("vehicle %s is %v but last reported %v", id, v.Status, v.Reported)
 		}
 	}
 	active := map[string]string{}
@@ -537,20 +628,27 @@ func (m *Machine) Check() error {
 			return fmt.Errorf("assignment ID %s is not one of a1 to a%d", id, m.created)
 		case a.State < Active || a.State > Expired:
 			return fmt.Errorf("assignment %s has %v", id, a.State)
+		case !idOK(a.RiderID) || !idOK(a.IdempotencyKey):
+			return fmt.Errorf("assignment %s has rider %q and key %q", id, a.RiderID, a.IdempotencyKey)
 		case !ok:
 			return fmt.Errorf("assignment %s names unknown vehicle %s", id, a.VehicleID)
 		case a.FencingToken == 0 || a.FencingToken > v.FencingToken:
 			return fmt.Errorf("assignment %s has token %d; its vehicle's is %d", id, a.FencingToken, v.FencingToken)
+		case a.CreatedAt <= 0 || a.CreatedAt > m.now ||
+			a.LeaseExpiry < a.CreatedAt+int64(m.cfg.Lease) || a.LeaseExpiry > m.now+int64(m.cfg.Lease):
+			return fmt.Errorf("assignment %s was made at %d with a lease to %d; the time is %d", id, a.CreatedAt, a.LeaseExpiry, m.now)
 		case a.State != Active:
 			continue
 		case active[a.VehicleID] != "":
 			return fmt.Errorf("vehicle %s has two active assignments, %s and %s", a.VehicleID, active[a.VehicleID], id)
 		}
 		active[a.VehicleID] = id
-		if v.Status != Assigned || v.AssignmentID != id || v.FencingToken != a.FencingToken ||
-			v.LeaseExpiry != a.LeaseExpiry || a.LeaseExpiry <= 0 {
+		if v.Status != Assigned || v.AssignmentID != id || v.FencingToken != a.FencingToken || v.LeaseExpiry != a.LeaseExpiry {
 			return fmt.Errorf("active assignment %s (token %d, lease %d), but vehicle %s is %v with assignment %q, token %d, lease %d",
 				id, a.FencingToken, a.LeaseExpiry, v.ID, v.Status, v.AssignmentID, v.FencingToken, v.LeaseExpiry)
+		}
+		if k, ok := m.keys[a.IdempotencyKey]; !ok || k.Kind != Assign || k.Result.Assignment == nil || k.Result.Assignment.ID != id {
+			return fmt.Errorf("active assignment %s has no idempotency key %s naming it", id, a.IdempotencyKey)
 		}
 	}
 	for _, id := range sortedKeys(m.vehicles) {
@@ -559,10 +657,41 @@ func (m *Machine) Check() error {
 		}
 	}
 	for _, key := range sortedKeys(m.keys) {
-		k := m.keys[key]
-		if (k.Kind != Assign && k.Kind != Complete) || k.Result.Code != OK || k.Result.Assignment == nil {
-			return fmt.Errorf("idempotency key %s holds a %v result of a kind-%d command", key, k.Result.Code, k.Kind)
+		if err := m.checkKey(key, m.keys[key]); err != nil {
+			return fmt.Errorf("idempotency key %q: %w", key, err)
 		}
+	}
+	return nil
+}
+
+// checkKey checks an idempotency key's stored result against its assignment. An assign's
+// key is forgotten with its assignment, so its assignment must still be there; a
+// complete's key can outlive it.
+func (m *Machine) checkKey(key string, k keyed) error {
+	r := k.Result
+	switch {
+	case key == "" || !utf8.ValidString(key) || utf8.RuneCountInString(key) > MaxIDLength:
+		return errors.New("not a valid key")
+	case k.At <= 0 || k.At > m.now:
+		return fmt.Errorf("stored at %d; the time is %d", k.At, m.now)
+	case (k.Kind != Assign && k.Kind != Complete) || r.Code != OK || r.Assignment == nil || r.Vehicle == nil:
+		return fmt.Errorf("holds a %v result of a kind-%d command", r.Code, k.Kind)
+	case r.Vehicle.ID != r.Assignment.VehicleID:
+		return fmt.Errorf("its result names vehicle %s and an assignment of %s", r.Vehicle.ID, r.Assignment.VehicleID)
+	}
+	a, ok := m.assignments[r.Assignment.ID]
+	switch {
+	case k.Kind == Assign && !ok:
+		return fmt.Errorf("its assignment %s is gone", r.Assignment.ID)
+	case k.Kind == Assign && (a.IdempotencyKey != key || a.CreatedAt != k.At || r.Assignment.State != Active):
+		return fmt.Errorf("names assignment %s, made with key %q at %d", a.ID, a.IdempotencyKey, a.CreatedAt)
+	case k.Kind == Complete && r.Assignment.State != Completed:
+		return fmt.Errorf("a complete's result is %v", r.Assignment.State)
+	case k.Kind == Complete && ok && a.State != Completed:
+		return fmt.Errorf("its assignment %s is %v", a.ID, a.State)
+	case ok && (a.RiderID != r.Assignment.RiderID || a.VehicleID != r.Assignment.VehicleID ||
+		a.FencingToken != r.Assignment.FencingToken || a.CreatedAt != r.Assignment.CreatedAt):
+		return fmt.Errorf("its result does not match assignment %s", a.ID)
 	}
 	return nil
 }

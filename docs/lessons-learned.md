@@ -183,7 +183,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **How it was found:** CI's race-detector job, on a commit that changed no Go code.
 - **Fix:** the three tests that read the call-time histogram right after a call wait up to
   5 s for the call to appear, and still require the exact count. The two server tests then
-  passed 300 runs in a row.
+  passed 300 runs in a row with the race detector (the output is in my evidence folder).
 - **Prevention:** a test that reads what a server records about a call waits for it, with
   a deadline, instead of reading once.
 - **Who did what:** an AI tool found the cause and wrote the fix.
@@ -201,7 +201,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **Why it happens:** validation checked the fields each kind uses, and nothing else. An
   unused field went into the log unchecked.
 - **How it was found:** `FuzzApply` checks that every command that is not refused survives
-  encoding and decoding. It found this in under a second.
+  encoding and decoding. It found this in its first run.
 - **Fix:** each kind of command carries only its own fields; any other field set makes it
   invalid. Assignment IDs are now checked for UTF-8 and length too. The failing input is
   kept in `internal/assign/testdata/fuzz` as a regression case.
