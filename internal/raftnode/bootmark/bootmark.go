@@ -98,8 +98,9 @@ type FS interface {
 	ReadFile(name string) ([]byte, error)
 	Remove(name string) error
 	// Lock takes an exclusive lock on the file name, created if missing, without
-	// waiting; it fails with ErrInUse if the lock is held. Closing what it returns
-	// releases the lock, and so does the end of the process.
+	// waiting; it fails with ErrInUse if the lock is held, and refuses a symbolic link
+	// at name. Closing what it returns releases the lock, and so does the end of the
+	// process.
 	Lock(name string) (io.Closer, error)
 	// IsTmpfs reports whether dir is on a tmpfs or ramfs.
 	IsTmpfs(dir string) (bool, error)
@@ -301,6 +302,8 @@ func (m Marker) Check(bootID string) (io.Closer, error) {
 	if err := m.FS.MkdirAll(m.StateDir); err != nil {
 		return nil, fmt.Errorf("bootmark: the state directory: %w", err)
 	}
+	// A symbolic link at the lock file refuses every start, after a restart too, until
+	// an operator removes it.
 	lock, err := m.FS.Lock(filepath.Join(m.StateDir, lockName))
 	if err != nil {
 		return nil, err

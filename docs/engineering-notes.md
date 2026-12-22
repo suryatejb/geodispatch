@@ -1978,8 +1978,8 @@ the data in the file, as a real one may. They cover:
   the tmpfs copy is gone;
 - markers from an earlier boot removed, with or without a leftover temporary file;
 - a disk write failing (at the directory, the write, the sync, the rename, or the
-  directory sync): the tmpfs copy refuses the start, and after a restart nothing left
-  on disk does;
+  directory sync): the start is refused by the temporary file the write left, if any,
+  and without it by the tmpfs copy; after a restart nothing left on disk refuses it;
 - a tmpfs write failing, or a tmpfs directory not on a tmpfs: the disk copy refuses
   the start;
 - both writes failing (`ErrNotWritten`, naming both places);
@@ -2046,7 +2046,8 @@ accepted, and any replica ID accepted.
 
 ### After the third review
 
-A third review found no blockers and four should-fix findings, all fixed:
+A third review found no blockers and four should-fix findings, all fixed (the second
+bullet holds two):
 
 - a failed disk write removed its temporary file, which `Check` would have taken as a
   marker of this boot, whatever it held; a failed attempt now keeps what it left;

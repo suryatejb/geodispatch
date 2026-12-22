@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -210,10 +211,17 @@ func TestFailedDiskWriteLeavesTheTmpfsCopy(t *testing.T) {
 			if kept := exists(t, filepath.Join(m.StateDir, tmpName(thisBoot))); kept != wantTmp {
 				t.Errorf("the temporary file kept: %v, want %v", kept, wantTmp)
 			}
-			// The disk works again at the next start: it is refused, by the tmpfs copy
-			// and by whatever the disk write left.
+			// The disk works again at the next start: it is refused, by the temporary
+			// file the disk write left if any, which Check reads first.
 			if err := start(m, thisBoot); !errors.Is(err, ErrSameBoot) {
 				t.Fatalf("Check: %v, want ErrSameBoot", err)
+			}
+			// Without that file, the tmpfs copy alone refuses it.
+			if err := os.Remove(filepath.Join(m.StateDir, tmpName(thisBoot))); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if err := start(m, thisBoot); !errors.Is(err, ErrSameBoot) || !strings.Contains(err.Error(), m.tmpfsName()) {
+				t.Fatalf("Check with the temporary file gone: %v, want ErrSameBoot from %s", err, m.tmpfsName())
 			}
 			// After a restart of the machine, which empties the tmpfs, nothing the
 			// failed write left on disk refuses the start.
@@ -455,25 +463,35 @@ func TestBadConfigIsRefused(t *testing.T) {
 			t.Errorf("Check(%q) accepted", id)
 		}
 	}
-	for _, c := range []Marker{
-		{FS: OS{}, ID: "r1", StateDir: m.StateDir},
-		{FS: OS{}, ID: "r1", TmpfsDir: m.TmpfsDir},
-		{FS: OS{}, ID: "r1", StateDir: m.StateDir, TmpfsDir: m.StateDir + "/"},
-		{FS: OS{}, ID: "r1", StateDir: m.StateDir, TmpfsDir: filepath.Join(m.StateDir, "run")},
-		{FS: OS{}, ID: "r1", StateDir: filepath.Join(m.TmpfsDir, "state"), TmpfsDir: m.TmpfsDir},
-		{FS: OS{}, StateDir: m.StateDir, TmpfsDir: m.TmpfsDir},
-		{FS: OS{}, ID: "R1", StateDir: m.StateDir, TmpfsDir: m.TmpfsDir},
-		{FS: OS{}, ID: "../r1", StateDir: m.StateDir, TmpfsDir: m.TmpfsDir},
-		{FS: OS{}, ID: "r1", StateDir: "state", TmpfsDir: m.TmpfsDir},
+	for _, c := range []struct {
+		m        Marker
+		relative bool
+	}{
+		{m: Marker{FS: OS{}, ID: "r1", StateDir: m.StateDir}},
+		{m: Marker{FS: OS{}, ID: "r1", TmpfsDir: m.TmpfsDir}},
+		{m: Marker{FS: OS{}, ID: "r1", StateDir: m.StateDir, TmpfsDir: m.StateDir + "/"}},
+		{m: Marker{FS: OS{}, ID: "r1", StateDir: m.StateDir, TmpfsDir: filepath.Join(m.StateDir, "run")}},
+		{m: Marker{FS: OS{}, ID: "r1", StateDir: filepath.Join(m.TmpfsDir, "state"), TmpfsDir: m.TmpfsDir}},
+		{m: Marker{FS: OS{}, StateDir: m.StateDir, TmpfsDir: m.TmpfsDir}},
+		{m: Marker{FS: OS{}, ID: "R1", StateDir: m.StateDir, TmpfsDir: m.TmpfsDir}},
+		{m: Marker{FS: OS{}, ID: "../r1", StateDir: m.StateDir, TmpfsDir: m.TmpfsDir}},
+		{m: Marker{FS: OS{}, ID: "r1", StateDir: "state", TmpfsDir: m.TmpfsDir}, relative: true},
+		{m: Marker{FS: OS{}, ID: "r1", StateDir: m.StateDir, TmpfsDir: "run"}, relative: true},
 	} {
-		if err := c.Write(thisBoot); err == nil {
-			t.Errorf("Write with %+v accepted", c)
+		err := c.m.Write(thisBoot)
+		if !errors.Is(err, ErrNotWritten) {
+			t.Errorf("Write with %+v: %v, want ErrNotWritten", c.m, err)
 		}
-		if _, err := c.Check(thisBoot); err == nil {
-			t.Errorf("Check with %+v accepted", c)
+		if c.relative && (err == nil || !strings.Contains(err.Error(), "absolute")) {
+			t.Errorf("Write with %+v: %v, want a relative directory refused", c.m, err)
+		}
+		if _, err := c.m.Check(thisBoot); err == nil {
+			t.Errorf("Check with %+v accepted", c.m)
+		} else if c.relative && !strings.Contains(err.Error(), "absolute") {
+			t.Errorf("Check with %+v: %v, want a relative directory refused", c.m, err)
 		}
 	}
-	if exists(t, m.StateDir) || exists(t, m.TmpfsDir) {
+	if exists(t, m.StateDir) || exists(t, m.TmpfsDir) || exists(t, "state") || exists(t, "run") {
 		t.Error("a refused call made a directory")
 	}
 }
@@ -617,12 +635,22 @@ func TestWriteDoesNotFollowLinks(t *testing.T) {
 
 func TestExitWarnsWhenNothingWasWritten(t *testing.T) {
 	m := places(t)
-	var out bytes.Buffer
-	if code := m.Exit("not a boot ID", errors.New("planted sync failure"), &out); code == 0 {
-		t.Fatal("Exit returned 0")
+	relative := m
+	relative.TmpfsDir = "run"
+	for _, c := range []struct {
+		m      Marker
+		bootID string
+	}{{m, "not a boot ID"}, {relative, thisBoot}} {
+		var out bytes.Buffer
+		if code := c.m.Exit(c.bootID, errors.New("planted sync failure"), &out); code == 0 {
+			t.Fatal("Exit returned 0")
+		}
+		if !strings.Contains(out.String(), "WARNING") {
+			t.Fatalf("Exit with %+v, boot %q said %q, want a warning: nothing was written", c.m, c.bootID, out.String())
+		}
 	}
-	if !strings.Contains(out.String(), "WARNING") {
-		t.Fatalf("Exit said %q, want a warning: nothing was written", out.String())
+	if exists(t, "run") {
+		t.Error("Exit made a relative directory")
 	}
 }
 
@@ -635,8 +663,8 @@ func TestLockFileIsNotALink(t *testing.T) {
 	if err := os.Symlink(elsewhere, filepath.Join(m.StateDir, lockName)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Check(thisBoot); err == nil {
-		t.Fatal("Check took the lock through a link")
+	if _, err := m.Check(thisBoot); !errors.Is(err, syscall.ELOOP) || !strings.Contains(err.Error(), "remove it") {
+		t.Fatalf("Check with a link at the lock file: %v, want ELOOP and what to do", err)
 	}
 	if exists(t, elsewhere) {
 		t.Fatal("the link's target was created")
