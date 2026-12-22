@@ -86,5 +86,6 @@ met it; the two that did not were at the step where the server had stopped keepi
 
 Did not hold. From v4.6.0, `h3-go` is written in pure Go, and every service builds with
 `CGO_ENABLED=0`; CI checks that nothing needs cgo
-([lesson](lessons-learned.md#the-spatial-library-no-longer-needs-a-c-compiler)). The
-outline's wording is unchanged; this records the difference.
+([lesson](lessons-learned.md#the-spatial-library-no-longer-needs-a-c-compiler)). On
+2026-12-22 I had the outline's line on cgo corrected to say so; nothing else in the
+outline changed.

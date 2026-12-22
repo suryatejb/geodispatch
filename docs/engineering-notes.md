@@ -1176,8 +1176,9 @@ simulation can replay it. Each kind of command carries only its own fields.
   reverted.) Once the key's retention has passed and the ride has ended, the key is
   forgotten and the same request is a new one. This holds
   within one assignment shard. Phase 2 shards the tier by vehicle, and then one request
-  trying vehicles in two shards could succeed in both. The gateway must then keep, per
-  key, the shard where it first succeeded; that is part of the Phase 2 work.
+  trying vehicles in two shards could succeed in both. One answer is for the gateway to
+  keep, per key, the shard where it first succeeded; the choice is made at the start of
+  Phase 2, with the options and their trade-offs written down then.
 - **A result is the caller's copy.** What a command returns, and what a key stores, are
   copied, so a caller changing a result can't change the state or a replica's snapshot.
 - **A key reused for another rider, or another assignment, is refused** as `invalid`. That
@@ -1435,9 +1436,11 @@ snapshot.
 ### What the Raft node must do with it
 
 - Open the log with `Options.Create` only when the replica is new (it has no log and is
-  joining for the first time); otherwise treat `ErrNoLog` like `ErrCorrupt`. A new
-  replica whose first `Open` was cut short acknowledged nothing, so it may open again
-  with `Options.Create`.
+  joining for the first time); otherwise treat `ErrNoLog` like `ErrCorrupt`. "New" is
+  said explicitly, by a flag or a bootstrap step, and never inferred from an empty or
+  missing directory (decided on 2026-12-22: see "2026-12-22: my answers to the open
+  questions"). A new replica whose first `Open` was cut short acknowledged nothing, so
+  it may open again with `Options.Create`.
 - In each `Ready`, call `SaveSnapshot` for a snapshot from the leader first, then `Save`
   with the hard state and entries, all before sending its messages. A `Save` of entries
   after a leader's snapshot needs the snapshot in the log first.
@@ -1447,8 +1450,10 @@ snapshot.
 - Stop when `Save`, `SaveSnapshot` or `Compact` returns an error, and when `Open`
   returns `ErrCorrupt` or an unexpected `ErrNoLog`; never carry on. On `ErrUnsafe`, do
   not reopen the log before the machine restarts: a restart of the container is not
-  enough, so the node must stop serving and wait rather than exit and be restarted in
-  the same boot. How it does that is for the Raft node's pull request.
+  enough. The node writes a marker holding the kernel's boot ID and exits non-zero, and
+  refuses to open the log while the marker matches the current boot. (This replaces
+  "stop serving and wait", written here first; decided on 2026-12-22: see "2026-12-22:
+  my answers to the open questions".)
 - Take a snapshot and `Compact` at a size to be measured with the snapshot time (the
   Phase 1 measurements).
 - The log syncs directories, which works on Linux, where the replicas run; the tests run
@@ -1480,16 +1485,17 @@ Not started, in the outline's order:
   three replicas and `cmd/assignd`, including taking the state machine's snapshots,
   sending and installing them, and compacting the log. It must do what the sections
   "What the Raft node must do with it" under "2026-12-22: Phase 1, the assignment state
-  machine" and "2026-12-22: Phase 1, the write-ahead log" say. It also has these open
-  items from the log's reviews:
-  - how it makes sure the log is not reopened after `ErrUnsafe` until the machine
-    restarts;
+  machine" and "2026-12-22: Phase 1, the write-ahead log" say. It also has these items
+  from the log's reviews:
+  - required in its pull request (decided on 2026-12-22: see "2026-12-22: my answers to
+    the open questions"): the boot-ID marker that keeps the log closed after `ErrUnsafe`
+    until the machine restarts, with a test of each path; and tests of the five
+    record-level damage cases the log's tests don't yet cover (a short entry, a
+    snapshot record of the wrong size, a base flag above 1, each framing error, logs of
+    several hand-built segments);
   - that the log's directory is not the root of a volume, where `lost+found` would make
     `Open` refuse it;
-  - the cluster configuration kept inside the snapshot's data;
-  - the record-level damage cases the log's tests don't yet cover (a short entry, a
-    snapshot record of the wrong size, a base flag above 1, each framing error, logs of
-    several hand-built segments).
+  - the cluster configuration kept inside the snapshot's data.
 - **The Phase 1 measurements:** commit latency with and without batching, assignments
   per second, and snapshot time, with the size at which to take a snapshot and compact.
 - **The failure test:** an assign load generator and a history recorder (`check/`); kill
@@ -1502,3 +1508,147 @@ Not started, in the outline's order:
   assign protocol, checked with TLC, with a version without the version check.
 - **The Phase 1 write-ups:** its sections in `docs/results.md`, and its entries in
   `docs/decisions.md` and `docs/lessons-learned.md` once the results exist.
+
+## 2026-12-22: my answers to the open questions
+
+The summary at the end of the 2026-12-22 session left me nine questions. These are my
+answers, and what follows from each. The answers are mine; an AI tool wrote this entry,
+the outline fix and the test below from them, and ran the planted faults.
+
+### The section 2 targets: not approved yet
+
+The targets proposed in "2026-12-22: the baseline, results" stay proposals, and the
+outline's section 2 is unchanged. Before I decide, here are the results they rest on,
+and the update target stated precisely.
+
+**The results the targets rest on.** All from "2026-12-22: the baseline, results" and
+[`bench/results/phase0/summary.md`](../bench/results/phase0/summary.md): one `indexd`
+process on 4 CPUs of WSL's virtual machine (2 where stated), the generator on 4 others,
+over 127.0.0.1; 10,000 vehicles; updates in batches of 100; 70 s runs, the last 60 s
+measured; three runs a setting, and medians of the valid runs. Times in ms, from each
+request's scheduled time, except the server's own p99.
+
+| Result | Setting | Numbers | What it shows |
+|---|---|---|---|
+| Query latency by k | 10,000 updates/s, 2,000 queries/s, even arrivals, resolution 9 | p99 / p99.9 / server p99: k = 1: 1.46 / 1.77 / 0.08; k = 5: 1.47 / 1.74 / 0.10; k = 10: 1.47 / 1.82 / 0.13; k = 50: 1.55 / 1.93 / 0.32 | From k = 1 to 50, the p99 rose by 0.09 ms and the server's own p99 from 0.08 to 0.32 ms |
+| Resolution | k = 10, rates as above | p99 / server p99: 8: 1.49 / 0.20; 9: 1.47 / 0.13; 10: 1.48 / 0.11 | 9 stays the default: 10 was faster on the server by about one histogram bucket and no faster end to end |
+| Update-rate ceiling | 2,000 queries/s at k = 10; the update rate doubled until a step failed | kept up with 1,280,000 updates/s (3 of 3 runs valid, 1,279,987 applied/s); failed at 2,560,000 (1 of 3 valid; the runs sent 98.99%, 96.42% and 99.05% of their schedule) | One process kept up with 128 times the fleet's rate |
+| Lock rule | 10,000 updates/s, mutex profile on, with and without 2,000 queries/s | server update p99 with queries 0.40 on 2 and on 4 CPUs, without 1.27 and 1.28; ratio 0.31; every run sent all its updates | Does not trigger on either CPU setting: the single read-write lock stays |
+| Profiling overhead | the mutex profile on and off, on 2 and 4 CPUs | no server p99 changed by more than 0.012 ms (the limit was 0.1 ms) | Small, so the profiled lock-rule runs stand for unprofiled ones |
+| Queries with and without updates | k = 10, 2,000 queries/s, even arrivals | p50 / p99 / p99.9 / server p99: with 10,000 updates/s 0.71 / 1.47 / 1.82 / 0.13; without 0.64 / 1.39 / 1.60 / 0.05 | Updates added 0.08 ms to the p99, end to end and on the server |
+| Poisson against even arrivals | k = 10, 10,000 updates/s, 2,000 queries/s; Poisson seeds 1, 2 and 3 | p50 / p99 / p99.9 / server p99: even 0.71 / 1.47 / 1.82 / 0.13; Poisson 0.62 / 1.48 / 1.89 / 0.14 | Random arrivals moved the p99 by 0.01 ms and the p99.9 by 0.07 ms |
+
+What these numbers do not cover: one machine, one process and no network. At this light
+load, most of the end-to-end p99 is outside the server (the generator's own lag was
+1.12 ms at p99; the likely cause is CPUs waking from idle, not reproduced). Replication,
+sharding, the gateway and the network between AZs are not measured yet.
+
+**The update target, stated precisely.** The proposal has two parts:
+
+1. **Unchanged from the outline:** the service takes the fleet's 10,000 updates/s
+   (10,000 vehicles, one update each a second), end to end through the gateway, like the
+   proposed query target.
+2. **New, for headroom:** the index tier keeps up with 100,000 updates/s, with updates
+   sent straight to it, not through the gateway. In Phase 0 the index tier is one
+   `indexd` process; once it is sharded, it is all the index shards together, as that
+   phase deploys them.
+
+"Keeps up with R updates/s" means that each of three runs, none retried, meets all of
+these:
+
+- **The load:** R updates/s from 10,000 vehicles (R / 10,000 updates per vehicle a
+  second), in batches of 100 (R / 100 calls a second), evenly spaced, at most 256 calls
+  in flight, with 2,000 nearest-k queries/s at k = 10 alongside.
+- **The run:** 70 s, the first 10 s a warm-up and the last 60 s measured.
+- **Valid by the generator's rules:** each stream sent at least 99% of its schedule in
+  the measured window, every measured request got an OK reply, and the server refused
+  no update as invalid.
+- **Added for this target:** the server applied at least 99% of the updates sent in the
+  measured window. The generator's rules alone would pass a server that answers OK but
+  drops updates as older than the vehicle's last `seq`; at 2,560,000 updates/s about a
+  quarter were dropped this way.
+
+The outline gives no latency bound for updates, and none is proposed. In these terms,
+Phase 0's one process kept up with 1,280,000 updates/s on 4 CPUs: all three runs were
+valid, and the median applied rate was 1,279,987 a second. The applied share was not
+checked run by run then.
+
+### The outline's H3 line
+
+The outline said `h3-go` uses cgo. From v4.6.0 it is pure Go (see "Nothing needs cgo" in
+"2026-12-20: Phase 0, foundations"), so I had that one line corrected. It is the only
+change to the outline.
+
+### Who wrote `internal/assign` and the log
+
+Undecided. Both stay as they are, and the authorship stays recorded as it is, in
+[lessons learned](lessons-learned.md#who-did-what).
+
+### Linting both build tags
+
+Kept: `.golangci.yml` lints the files that only the `long` and `faultinject` tags build.
+
+### A rider may hold several active assignments
+
+This is deliberate, and not an invariant. The outline's invariant 1 limits a vehicle to
+one active assignment; nothing limits a rider. Assignments are sharded by vehicle, so a
+rider's assignments can sit in different shards, and a limit per rider would need those
+shards to agree on every assign. Retries are covered without it: a retried request
+with the same key never makes a second assignment (invariant 3), and a key reused for
+another rider is refused. Two different requests from one rider can each get a vehicle.
+The state machine already behaves this way; no code changed.
+
+### The per-key shard record
+
+When Phase 2 shards the assignment tier, one request trying vehicles in two shards could
+succeed in both. How to stop that is decided at the start of Phase 2, with the options
+and their trade-offs written down then.
+
+### `ErrNoLog` stays, and "new" is never inferred
+
+The Raft node says that a replica is new explicitly, with a flag or a bootstrap step. It
+never takes an empty or missing directory as new: a replica whose disk was lost or
+emptied would otherwise start again from an empty log, and could vote twice in one term.
+
+The log already refused this, but no test covered a directory that exists.
+`TestEmptyDirectoryIsNotNew` opens, without `Options.Create`, an existing empty
+directory, then one holding only the temporary first segment an interrupted first
+`Open` leaves, both on the test disk, and an empty directory on a real disk. Each must
+give `ErrNoLog` and leave the directory as it was. It fails with either of two faults
+planted: an existing empty directory taken as new, and a leftover temporary segment
+taken as a log to finish creating.
+
+### After `ErrUnsafe`: a boot-ID marker, then exit
+
+This replaces "stop serving and wait", written first in "What the Raft node must do with
+it" under "2026-12-22: Phase 1, the write-ahead log". The Raft node's pull request must:
+
+- on `ErrUnsafe` from any call, write a marker holding the kernel's boot ID
+  (`/proc/sys/kernel/random/boot_id`) to its state directory, outside the log's
+  directory (where `Open` refuses unknown files), and sync the marker and the directory;
+- if that write fails, write the marker to a tmpfs instead, which a restart of the
+  machine empties;
+- then exit non-zero rather than block;
+- at start, before opening the log, look for the marker in both places: while one holds
+  the current boot ID, refuse to start and exit non-zero; a marker from an earlier boot
+  is removed, and the log opens as usual;
+- test each path: the marker written on disk and the exit; a matching marker refusing
+  the start; a marker from an earlier boot removed; a failed disk write leaving the
+  marker on the tmpfs, which then refuses the start; both writes failing, still exiting
+  non-zero.
+
+Points for that pull request to settle (anticipated, not yet encountered):
+
+- a marker that can't be read or parsed: refusing to start is the safe reading;
+- if both writes fail, nothing stops a restart in the same boot from opening the log
+  again; the node can only say so loudly before it exits;
+- a container's own `/run` or `/dev/shm` is emptied when the container restarts, which
+  is not enough: the tmpfs must outlive the container but not the machine;
+- that a container reads the host's boot ID from `/proc`.
+
+### Also required in the Raft node's pull request
+
+Tests of the five record-level damage cases the log's tests don't yet cover: a short
+entry, a snapshot record of the wrong size, a base flag above 1, each framing error, and
+logs of several hand-built segments. Each test must be shown to fail with its fault
+planted.

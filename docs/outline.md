@@ -166,8 +166,9 @@ until a conditional write succeeds.
   time. Safety does not depend on clocks: fencing tokens reject stale actors even if a
   lease is wrong.
 - **Failures:** crash-stop and network faults are in scope; Byzantine faults are not.
-- **H3 via cgo:** `h3-go` uses cgo; the spatial maths is pure computation, so it does
-  not affect simulation determinism, but cross-compilation and CI must handle it.
+- **H3 in pure Go:** `h3-go` is pure Go from v4.6.0, so nothing needs cgo, and CI fails
+  if a dependency with cgo comes back. The spatial maths is pure computation, so it does
+  not affect simulation determinism.
 
 ---
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -128,6 +129,42 @@ func TestNoLog(t *testing.T) {
 	_, st, err := Open(fsys, dir, Options{})
 	if err != nil || st.HardState != (HardState{Term: 1, Vote: 2}) {
 		t.Fatalf("after a power cut: %+v, %v; the vote must survive", st, err)
+	}
+}
+
+// A new log is made only when asked for: a directory that exists but holds no log, or
+// only what an interrupted first Open left, is not taken as "new", and Open changes
+// nothing in it.
+func TestEmptyDirectoryIsNotNew(t *testing.T) {
+	fsys := newCrashFS()
+	if err := fsys.MkdirAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, leftover := range []string{"", segName(1) + tmpSuffix} {
+		if leftover != "" {
+			f, err := fsys.Create(path.Join(dir, leftover))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Write([]byte("half a header")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := fsys.dump()
+		if _, _, err := Open(fsys, dir, Options{}); !errors.Is(err, ErrNoLog) {
+			t.Errorf("Open of a directory holding %q, without Create: %v, want ErrNoLog", leftover, err)
+		}
+		if after := fsys.dump(); !reflect.DeepEqual(after, before) {
+			t.Errorf("Open without Create changed the directory holding %q:\n%v\nwas\n%v", leftover, after, before)
+		}
+	}
+
+	d := t.TempDir() // exists, and is empty
+	if _, _, err := Open(OS{}, d, Options{}); !errors.Is(err, ErrNoLog) {
+		t.Errorf("Open of an empty directory on disk, without Create: %v, want ErrNoLog", err)
+	}
+	if names, err := (OS{}).ReadDir(d); err != nil || len(names) != 0 {
+		t.Errorf("Open without Create left %v in an empty directory (%v)", names, err)
 	}
 }
 
