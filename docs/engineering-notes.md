@@ -2668,3 +2668,89 @@ The nits:
 - Snapshots and compaction (and installing a snapshot a replica is sent), the gRPC
   transport, `cmd/assignd`, and the boot-ID marker's use in it.
 - A count of the messages `Step` drops.
+
+## 2026-12-22: the Raft node, part 5: snapshots and compaction
+
+The fifth part keeps the log from growing for ever. Each replica takes snapshots of its
+state machine, saves them in its log and compacts the log; a leader sends a snapshot to
+a follower too far behind; and a restarted replica starts from its latest snapshot. An
+AI tool wrote it (`internal/raftnode/node.go`, `internal/raftnode/storage.go`), and I
+have not reviewed it.
+
+### How it works
+
+- **Taking a snapshot.** After a Ready's committed entries are applied, a replica that
+  has applied `SnapshotEvery` Raft entries (default 10,000) since its last snapshot
+  takes one at the last entry applied.
+  - Its data is a small JSON envelope, with a format version: the group's
+    configuration and the state machine's own snapshot (versioned on its own, see
+    part 1). The configuration is kept in the data, and not only in Raft's metadata,
+    as the outline asks, so that the data alone is the replica's whole state.
+  - `Storage.TakeSnapshot` saves it in the log (`wal.SaveSnapshot`: the file synced
+    and renamed, then the record), compacts the log (`wal.Compact`: a new base segment
+    holding what comes after the snapshot, then the old segments removed), and only
+    then changes the memory Raft reads: the snapshot set, and the entries up to
+    `KeepEntries` (default 5,000) before it dropped, so that a follower a little behind
+    still gets entries rather than a snapshot.
+  - A state whose snapshot would be larger than the log's largest entry (64 MiB) is not
+    snapshotted, and the replica says so: no follower could receive it in one message
+    (`MaxMessage`). The log then keeps growing; it is tried again after
+    `SnapshotEvery` more entries.
+- **Installing a leader's snapshot.** A Ready that carries a snapshot is checked first:
+  its data must decode, in a format this version reads, with the configuration Raft's
+  metadata gives, and the state machine must restore from it with this replica's
+  timing rules. A snapshot that fails stops the replica with `ErrBadSnapshot`, before
+  anything reaches its log. One that passes is saved (`Persist`, as before), then
+  replaces the state machine, the count of commands applied and the configuration.
+- **Reporting a sent snapshot.** After each Ready, a snapshot handed to the transport
+  is reported to Raft as sent. The leader then probes the follower: one that received
+  it takes the entries after it; one it never reached refuses them, and is sent a new
+  snapshot. Without the report, a lost snapshot would leave the leader waiting for
+  ever.
+- **Restarting.** A replica whose log holds a snapshot restores its state machine from
+  it before Raft starts, and tells Raft that the entries up to it are applied.
+
+### Decisions the AI tool made, for me to confirm
+
+- **`SnapshotEvery` 10,000 and `KeepEntries` 5,000**, chosen without a measurement
+  yet; the outline's "snapshot time" measurement is still to come.
+- **A JSON envelope for the snapshot's data**, with its own format version beside the
+  state machine's.
+- **A sent snapshot is reported as finished at once**, rather than when the transport
+  knows it arrived: the probe that follows finds out either way, so the transport
+  needs no report of its own.
+- **A state too large to send is not snapshotted**, rather than sent in parts; a
+  streamed transfer can come if the state ever grows that large.
+- **The log is compacted at each snapshot**, so that the log on disk holds only what
+  follows the latest snapshot.
+
+### How it is checked
+
+- `TestLaggingReplicaCatchesUpFromASnapshot`: with a snapshot every 20 entries and 5
+  kept, a follower is stopped while 100 commands commit. The leader's log no longer
+  starts before entry 50. The follower restarts, catches up by installing a snapshot,
+  and ends with the same state as the others. Then every replica restarts from its
+  own snapshot, with at least 80 commands applied, and the group commits another.
+- `TestLostSnapshotIsSentAgain`: the first snapshot sent is dropped; the follower still
+  catches up from a snapshot.
+- `TestBadSnapshotIsRefused` (it replaces `TestSnapshotIsRefused`, which checked that
+  any snapshot stopped the replica): a snapshot whose data does not decode, one made
+  with other timing rules, and one whose data holds another configuration than its
+  metadata each stop the replica with `ErrBadSnapshot`, and none reaches its log.
+- `TestSnapshotDataFormat`: the envelope's round trip; a later or earlier format, an
+  unknown field, and data that is not JSON are refused.
+- `TestTooLargeStateIsNotSnapshotted`: with the limit lowered, no replica takes a
+  snapshot, and the group goes on.
+- `TestTakeSnapshotCompactsTheLog`: after a snapshot at 45 of 50 entries of 1 KiB, the
+  log's segments hold less than 10 KiB, the memory keeps the entries after 40, and a
+  restart starts from the snapshot with the entries after it.
+- `TestAcknowledgedCommandsSurviveAPowerCut` now runs twice: as before, and with a
+  snapshot and a compaction every 16 entries, so that the power cut can land in a
+  snapshot's writes. Every acknowledged command survives both.
+
+### Not yet
+
+- Measuring snapshot and compaction times, with the failure test.
+- Reporting an unreachable peer to Raft (it would only stop the leader from sending
+  entries to a peer that is down, within Raft's flow control anyway).
+- Sending a snapshot larger than one message.

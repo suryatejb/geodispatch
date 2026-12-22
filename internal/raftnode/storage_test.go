@@ -578,3 +578,59 @@ func TestPersistSplitsWhatOneWriteCannotHold(t *testing.T) {
 		t.Fatalf("after a restart: %s", d)
 	}
 }
+
+// TakeSnapshot saves the snapshot, removes the entries up to it from the log's files,
+// and keeps the last ones before it in memory; a restart starts from the snapshot.
+func TestTakeSnapshotCompactsTheLog(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "wal")
+	st, err := OpenStorage(wal.OS{}, dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	big := strings.Repeat("x", 1024)
+	var ents []*pb.Entry
+	for i := uint64(1); i <= 50; i++ {
+		ents = append(ents, entry(i, 1, big))
+	}
+	if err := st.Persist(raft.Ready{HardState: &pb.HardState{Term: proto.Uint64(1), Commit: proto.Uint64(50)}, Entries: ents}); err != nil {
+		t.Fatal(err)
+	}
+	cs := &pb.ConfState{Voters: []uint64{1}}
+	if err := st.TakeSnapshot(45, cs, []byte("state at 45"), 40); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := st.FirstIndex(); fi != 41 {
+		t.Errorf("in memory, the log starts at %d, want 41 (entries after 40 kept)", fi)
+	}
+	var segBytes int64
+	names, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range names {
+		if strings.HasSuffix(e.Name(), ".wal") {
+			info, err := e.Info()
+			if err != nil {
+				t.Fatal(err)
+			}
+			segBytes += info.Size()
+		}
+	}
+	if segBytes > 10*1024 { // the 5 entries after the snapshot, not the 50
+		t.Errorf("the log's segments hold %d bytes after compaction", segBytes)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = OpenStorage(wal.OS{}, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ := st.Snapshot()
+	if fi, _ := st.FirstIndex(); snap.GetMetadata().GetIndex() != 45 || string(snap.GetData()) != "state at 45" || fi != 46 {
+		t.Errorf("after a restart: snapshot %v, first index %d", snap.GetMetadata(), fi)
+	}
+	if last, _ := st.LastIndex(); last != 50 {
+		t.Errorf("after a restart: last index %d, want 50", last)
+	}
+}

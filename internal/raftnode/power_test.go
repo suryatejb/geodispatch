@@ -226,11 +226,19 @@ func (f *powerFS) restore() (lost int64, removed int, err error) {
 // Every command acknowledged before a power cut that hits all three replicas at once
 // is there after they restart from their logs: an acknowledgement means a majority
 // had synced the command. The cut lands just after a write, before its sync, while
-// commands are in flight.
+// commands are in flight. It runs without snapshots, and with a snapshot and a
+// compaction every 16 entries, so that the cut can also land in a snapshot's writes.
 func TestAcknowledgedCommandsSurviveAPowerCut(t *testing.T) {
+	for name, every := range map[string]uint64{"no snapshots": 0, "snapshots": 16} {
+		t.Run(name, func(t *testing.T) { powerCut(t, every) })
+	}
+}
+
+func powerCut(t *testing.T, snapshotEvery uint64) {
 	sw := &powerSwitch{}
 	power := map[uint64]*powerFS{1: newPowerFS(sw), 2: newPowerFS(sw), 3: newPowerFS(sw)}
-	c := newClusterOn(t, 17, assign.DefaultConfig, never, func(id uint64) wal.FS { return power[id] })
+	c := newClusterOn(t, 17, assign.DefaultConfig, never, func(id uint64) wal.FS { return power[id] },
+		func(c *cluster) { c.snapshotEvery, c.keepEntries = snapshotEvery, 4 })
 	lead := c.leader()
 	n := c.nodes[lead]
 	var (
@@ -299,6 +307,13 @@ func TestAcknowledgedCommandsSurviveAPowerCut(t *testing.T) {
 	c.leader()
 	c.propose(c.leader(), update("after"))
 	c.settle(uint64(len(survivors)) + 1)
+	if snapshotEvery > 0 {
+		for _, id := range c.ids {
+			if s, _ := c.nodes[id].Status(); s.Snapshot == 0 {
+				t.Errorf("replica %d has no snapshot after %d commands", id, s.Applied)
+			}
+		}
+	}
 	for _, m := range c.stopAndCompare() {
 		for _, v := range survivors {
 			if _, ok := m.Vehicle(v); !ok {

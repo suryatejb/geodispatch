@@ -286,7 +286,8 @@ by hand; the code that falls under that so far is listed in each pull request. I
 that is the assignment state machine (`internal/assign`) and the replication code: the
 replica's write-ahead log (`internal/raftnode/wal`), the boot-ID marker that keeps it
 closed after a failed write (`internal/raftnode/bootmark`), and Raft's storage on the
-log and the replica's loop (`internal/raftnode`). An AI tool wrote all of them.
+log, the replica's loop and its snapshots and compaction (`internal/raftnode`). An AI
+tool wrote all of them.
 
 ## What I'd do next
 
