@@ -1,16 +1,22 @@
 package wal
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"pgregory.net/rapid"
 )
@@ -103,10 +109,11 @@ func TestSaveAndOpen(t *testing.T) {
 			}
 			save(t, l, HardState{}, ents(2, 6, 6))
 			closeLog(t, l)
-			_, got, err := Open(fsys, d, Options{})
+			l, got, err := Open(fsys, d, Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
+			closeLog(t, l)
 			want := State{HardState: HardState{Term: 1, Vote: 2, Commit: 3}, Snap: Snap{Index: 3, Term: 1},
 				SnapData: []byte("state up to 3"), Entries: append(ents(1, 4, 5), ents(2, 6, 6)...)}
 			if !sameState(got, want) {
@@ -392,9 +399,13 @@ func TestOpenMakesWhatItReadsDurable(t *testing.T) {
 		fsys := newCrashFS()
 		l, _ := open(t, fsys, Options{})
 		save(t, l, HardState{Term: 1, Vote: 1}, ents(1, 1, 2))
-		fsys.calls = 2 // the write goes through; the power fails at the sync
-		if err := l.Save(HardState{Term: 1, Vote: 1, Commit: 2}, ents(1, 3, 3)); err == nil {
-			t.Fatal("the cut did not come")
+		// The write goes through, and the process is killed at the sync. In the model,
+		// the cut call and every later one fail until the kill, so Save's error stands
+		// for a process that died there and returned nothing: the reopen below is the
+		// restart of a killed replica, not one that saw an error.
+		fsys.calls = 2
+		if err := l.Save(HardState{Term: 1, Vote: 1, Commit: 2}, ents(1, 3, 3)); !errors.Is(err, ErrUnsafe) {
+			t.Fatalf("the cut Save: %v, want ErrUnsafe (its cut back fails too)", err)
 		}
 		fsys.kill()
 		_, st := reopen(t, fsys, Options{})
@@ -414,7 +425,7 @@ func TestOpenMakesWhatItReadsDurable(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The snapshot's file is written, synced and renamed (4 calls and the directory
-		// sync); the record is written; the power fails at its sync.
+		// sync); the record is written; the process is killed at its sync, as above.
 		fsys.calls = 7
 		if err := l.SaveSnapshot(Snap{Index: 3, Term: 1}, []byte("three")); err == nil {
 			t.Fatal("the cut did not come")
@@ -525,6 +536,38 @@ func (m model) withEntry(e Entry) model {
 	}
 	m.es = append(append([]Entry(nil), m.es[:k]...), e)
 	return m
+}
+
+// A power cut with a given seed keeps the same bytes every time, also when several files
+// hold bytes not yet synced, so that the seed of a failing run reproduces it.
+func TestCrashIsReproducible(t *testing.T) {
+	var first map[string]string
+	for run := range 20 {
+		fsys := withFile("/d/a", nil)
+		fsys.rnd = rand.New(rand.NewPCG(1, 2))
+		for _, name := range []string{"/d/a", "/d/b", "/d/c", "/d/e"} {
+			f, err := fsys.OpenAppend(name)
+			if errors.Is(err, fs.ErrNotExist) {
+				f, err = fsys.Create(name)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Write(bytes.Repeat([]byte(name), 1000)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := fsys.SyncDir("/d"); err != nil {
+			t.Fatal(err)
+		}
+		fsys.crash()
+		switch got := fsys.dump(); {
+		case run == 0:
+			first = got
+		case !reflect.DeepEqual(got, first):
+			t.Fatalf("run %d of the same seed kept other bytes", run)
+		}
+	}
 }
 
 // Any sequence of saves, snapshots and compactions, with the power cut or the process
@@ -682,8 +725,8 @@ func TestFailedSyncIsNotTrusted(t *testing.T) {
 			// Entry 5's Save fills the segment past 200 bytes, so a new segment starts
 			// after its own sync.
 			fsys.failSync = c.failSync
-			if err := l.Save(HardState{Term: 1, Vote: 1}, ents(1, 5, 5)); err == nil {
-				t.Fatal("the sync did not fail")
+			if err := l.Save(HardState{Term: 1, Vote: 1}, ents(1, 5, 5)); err == nil || errors.Is(err, ErrUnsafe) {
+				t.Fatalf("Save: %v; want the sync's error, and not ErrUnsafe, since the cut back works", err)
 			}
 			fsys.kill() // the replica stops and restarts, without a reboot
 			l, st := reopen(t, fsys, Options{SegmentSize: 200})
@@ -703,15 +746,181 @@ func TestFailedSyncIsNotTrusted(t *testing.T) {
 	}
 }
 
+// A failed write that can't be cut back, or a failed new segment that can't be removed,
+// leaves bytes a reopen in the same boot would trust: Save returns ErrUnsafe, and so
+// does every later call, with a message that does not say to reopen.
+func TestFailedCutBackIsUnsafe(t *testing.T) {
+	for name, c := range map[string]struct {
+		failSync     int // which sync fails, counted from the failing Save's own
+		failTruncate int
+		failRemove   int
+	}{
+		"Save's sync, and the cut back":       {failSync: 1, failTruncate: 1},
+		"new segment's sync, and its removal": {failSync: 2, failRemove: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fsys := newCrashFS()
+			l, _ := open(t, fsys, Options{SegmentSize: 200})
+			for i := uint64(1); i <= 4; i++ {
+				save(t, l, HardState{Term: 1, Vote: 1}, ents(1, i, i))
+			}
+			if l.size >= 200 || l.size+100 < 200 {
+				t.Fatalf("the segment holds %d bytes; entry 5 must fill it past 200", l.size)
+			}
+			fsys.failSync, fsys.failTruncate, fsys.failRemove = c.failSync, c.failTruncate, c.failRemove
+			err := l.Save(HardState{Term: 1, Vote: 1}, ents(1, 5, 5))
+			if !errors.Is(err, ErrUnsafe) {
+				t.Fatalf("Save: %v, want ErrUnsafe", err)
+			}
+			if fsys.failTruncate != 0 || fsys.failRemove != 0 {
+				t.Fatal("the cut back or the removal was never tried")
+			}
+			err = l.Save(HardState{Term: 1, Vote: 1}, ents(1, 6, 6))
+			// The advice is in the words, so this one check reads them.
+			if !errors.Is(err, ErrUnsafe) || !strings.Contains(err.Error(), "must not be reopened before the machine restarts") {
+				t.Errorf("the next Save: %v, want ErrUnsafe, with the advice not to reopen", err)
+			}
+			_ = l.Close()
+			if err := l.Save(HardState{}, nil); !errors.Is(err, ErrUnsafe) {
+				t.Errorf("after Close: %v; Close must not replace ErrUnsafe", err)
+			}
+		})
+	}
+}
+
+// Open locks the log's directory until Close: a second Open, with or without Create,
+// fails with ErrInUse and changes nothing, even where the running log is in the middle
+// of a write that a second Open would cut off as torn. A killed process holds no lock.
+// (On the test disk; the real one is checked below.)
+func TestLogIsLocked(t *testing.T) {
+	fsys := newCrashFS()
+	l, _ := open(t, fsys, Options{})
+	save(t, l, HardState{Term: 1, Vote: 1}, ents(1, 1, 2))
+	seg := fsys.live[dir+"/"+segName(1)]
+	seg.data = append(seg.data, "half a frame"...) // a write the running log has begun
+	before := fsys.dump()
+	for _, create := range []bool{false, true} {
+		if _, _, err := Open(fsys, dir, Options{Create: create}); !errors.Is(err, ErrInUse) {
+			t.Errorf("a second Open (Create %v): %v, want ErrInUse", create, err)
+		}
+	}
+	if !reflect.DeepEqual(fsys.dump(), before) {
+		t.Error("a second Open changed the files of a running log")
+	}
+	seg.data = seg.data[:len(seg.data)-len("half a frame")]
+	closeLog(t, l)
+	old, _ := reopen(t, fsys, Options{}) // left open: the kill ends its process, and its lock
+	fsys.kill()
+	reopen(t, fsys, Options{})
+	// The killed process's Log, closed late, must not release the new holder's lock.
+	_ = old.Close()
+	if _, _, err := Open(fsys, dir, Options{}); !errors.Is(err, ErrInUse) {
+		t.Errorf("Open after a killed process's Log was closed: %v, want ErrInUse", err)
+	}
+
+	// A Log whose write failed still releases its lock at Close.
+	fsys = newCrashFS()
+	l, _ = open(t, fsys, Options{})
+	fsys.failSync = 1
+	if err := l.Save(HardState{Term: 1}, nil); err == nil {
+		t.Fatal("the sync did not fail")
+	}
+	_ = l.Close()
+	l, _ = reopen(t, fsys, Options{})
+	closeLog(t, l)
+}
+
+// On disk, a second Open in the same process is refused too: the lock belongs to the
+// open directory, not to the process, as a classic POSIX fcntl lock would. Close
+// releases it.
+func TestSecondOpenInTheSameProcessFails(t *testing.T) {
+	d := t.TempDir()
+	l, _, err := Open(OS{}, d, Options{Create: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Open(OS{}, d, Options{}); !errors.Is(err, ErrInUse) {
+		t.Errorf("a second Open in the same process: %v, want ErrInUse", err)
+	}
+	closeLog(t, l)
+	l, _, err = Open(OS{}, d, Options{})
+	if err != nil {
+		t.Fatalf("Open after Close: %v", err)
+	}
+	closeLog(t, l)
+}
+
+// holderEnv, when set to a directory, makes TestLockIsHeldByAnotherProcess the other
+// process: it opens the log there, says so, and waits to be killed.
+const holderEnv = "WAL_TEST_LOCK_HOLDER"
+
+// A log open in another process can't be opened here, and once that process is killed,
+// without closing anything, the kernel has released its lock.
+func TestLockIsHeldByAnotherProcess(t *testing.T) {
+	if d := os.Getenv(holderEnv); d != "" {
+		if _, _, err := Open(OS{}, d, Options{}); err != nil {
+			fmt.Println("holder:", err)
+			os.Exit(1)
+		}
+		fmt.Println("locked")
+		_, _ = io.Copy(io.Discard, os.Stdin) // until the parent kills it
+		os.Exit(0)
+	}
+	d := t.TempDir()
+	l, _, err := Open(OS{}, d, Options{Create: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeLog(t, l)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLockIsHeldByAnotherProcess$", "-test.count=1")
+	cmd.Env = append(os.Environ(), holderEnv+"="+d)
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close() }()
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil || line != "locked\n" {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("the other process: %q, %v", line, err)
+	}
+	if _, _, err := Open(OS{}, d, Options{}); !errors.Is(err, ErrInUse) {
+		t.Errorf("Open while another process holds the log: %v, want ErrInUse", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait() // killed: its error is expected
+	l, _, err = Open(OS{}, d, Options{})
+	if err != nil {
+		t.Fatalf("Open after the other process was killed: %v", err)
+	}
+	closeLog(t, l)
+}
+
 // A sync that fails in Open's repair can't be trusted either: Open returns ErrUnsafe,
 // so that the replica does not reopen the log before the machine restarts.
 func TestFailedSyncInOpenIsUnsafe(t *testing.T) {
 	fsys := newCrashFS()
 	l, _ := open(t, fsys, Options{})
 	save(t, l, HardState{Term: 1, Vote: 1}, ents(1, 1, 2))
-	fsys.calls = 2 // the write goes through; the power fails at the sync
-	if err := l.Save(HardState{Term: 1, Vote: 1}, ents(1, 3, 3)); err == nil {
-		t.Fatal("the cut did not come")
+	// The write goes through, and the process is killed at the sync: its Save's error
+	// stands for a process that returned nothing (see TestOpenMakesWhatItReadsDurable).
+	fsys.calls = 2
+	if err := l.Save(HardState{Term: 1, Vote: 1}, ents(1, 3, 3)); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("the cut Save: %v, want ErrUnsafe (its cut back fails too)", err)
 	}
 	fsys.kill()
 	fsys.failSync = 1 // Open's sync of what the killed process left
@@ -748,7 +957,10 @@ func TestCreateIsAtomic(t *testing.T) {
 				} else {
 					fsys.crash()
 				}
-				_, st, err2 := Open(fsys, d, Options{})
+				l2, st, err2 := Open(fsys, d, Options{})
+				if err2 == nil {
+					closeLog(t, l2)
+				}
 				switch {
 				case err == nil && (err2 != nil || voted && st.HardState.Vote != 1):
 					t.Errorf("%s, cut at call %d (%d) after Open returned: %+v, %v; the log, and a granted vote, must survive", d, calls, how, st, err2)
@@ -795,8 +1007,8 @@ func TestCreateIsAtomic(t *testing.T) {
 }
 
 // A frame is valid only at its own place: bytes inside a torn write that form a valid
-// frame for another place (a client's data, or a stale block of another segment) don't
-// make the torn write look like damage. The first inner frame below sits at the very
+// frame for another place (in a client's data, or in a stale block of a segment with
+// another number) don't make the torn write look like damage. The first inner frame below sits at the very
 // offset it was built for, so only its segment number can reject it.
 func TestFrameIsBoundToItsPlace(t *testing.T) {
 	for _, c := range []struct {
@@ -902,7 +1114,10 @@ func TestCompactIsAtomic(t *testing.T) {
 }
 
 // A segment Save did not write must still be checked by Open: each segment below is
-// built by hand with valid frames, and breaks one rule.
+// built by hand with valid frames, and breaks one rule that Save or SaveSnapshot keeps.
+// Replay checks record by record, so it does not check the order of the entries inside
+// one frame; but any log it accepts is one a series of Saves of one entry each could
+// have written.
 func TestReplayRefusesWhatSaveRefuses(t *testing.T) {
 	type rec struct {
 		typ     byte
@@ -939,6 +1154,10 @@ func TestReplayRefusesWhatSaveRefuses(t *testing.T) {
 		"committed entry changed":   {[]rec{head(1, true), en(1, 1), st(1, 0, 1), en(1, 2)}, "committed"},
 		"entry in the snapshot":     {[]rec{head(1, true), sn(2, 1), en(2, 1)}, "in the snapshot"},
 		"snapshot goes back":        {[]rec{head(1, true), sn(3, 1), sn(2, 1)}, "after one at 3"},
+		"snapshot at index 0":       {[]rec{head(1, true), sn(0, 1)}, "snapshot at index 0"},
+		"snapshot of term 0":        {[]rec{head(1, true), sn(1, 0)}, "snapshot at index 1, term 0"},
+		"snapshot of another term":  {[]rec{head(1, true), sn(2, 1), sn(2, 2)}, "after one at 2"},
+		"snapshot against a commit": {[]rec{head(1, true), en(1, 1), en(2, 1), st(1, 0, 2), sn(2, 2)}, "the committed entry there has 1"},
 		"header of another segment": {[]rec{head(2, true)}, "bad header"},
 		"other format":              {[]rec{{recHeader, badFormat}}, "bad header"},
 		"no header":                 {[]rec{st(1, 0, 0)}, "bad header"},
@@ -1024,10 +1243,11 @@ func TestOSTornTail(t *testing.T) {
 	if err := os.Truncate(name, fi.Size()-3); err != nil {
 		t.Fatal(err)
 	}
-	_, st, err := Open(OS{}, d, Options{})
+	l, st, err := Open(OS{}, d, Options{})
 	if err != nil || !reflect.DeepEqual(st.Entries, ents(1, 1, 2)) {
 		t.Fatalf("%+v, %v", st, err)
 	}
+	closeLog(t, l)
 	// A directory in the log's directory is not passed over.
 	if err := os.Mkdir(filepath.Join(d, "extra"), 0o750); err != nil {
 		t.Fatal(err)
