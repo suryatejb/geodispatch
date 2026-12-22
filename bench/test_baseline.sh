@@ -67,9 +67,12 @@ run() { # run <name> [prefix...]: the script, output in $work/<name>.txt; prints
   BASELINE_EVIDENCE=$ev timeout 300 bash bench/baseline.sh "$@" > "$work/$name.txt" 2>&1
   echo $?
 }
+verdict() { # verdict <description> <status>: after the expectations, as in `test ... && has ...; verdict "..." $?`
+  if [ "$2" = 0 ]; then echo "ok: $1"; else echo "FAILED: $1"; fails=$((fails + 1)); fi
+}
 check() { # check <description> <command...>
   local what=$1; shift
-  if "$@"; then echo "ok: $what"; else echo "FAILED: $what"; fails=$((fails + 1)); fi
+  "$@"; verdict "$what" $?
 }
 has() { grep -q -- "$2" "$work/$1.txt"; }
 count() { grep -c -- "$2" "$work/$1.txt"; }
@@ -82,7 +85,7 @@ s=$(run resume k5)
 check "resumed: all 3 skipped (exit $s)" test "$s" = 0 -a "$(count resume '^skip k5 run')" = 3
 
 touch stray; s=$(run dirty-start k5); rm stray
-check "an untracked file at the start: refused (exit $s)" eval 'test "$s" = 1 && has dirty-start "the tree is not clean"'
+test "$s" = 1 && has dirty-start "the tree is not clean"; verdict "an untracked file at the start: refused (exit $s)" $?
 
 python3 - "$res/k5/run1.json" <<'PY'
 import json, sys
@@ -90,7 +93,7 @@ d = json.load(open(sys.argv[1])); d["server"]["info"]["git_commit"] += " (with u
 json.dump(d, open(sys.argv[1], "w"))
 PY
 s=$(run dirty-result k5)
-check "a saved result with a dirty server: run again (exit $s)" eval 'test "$s" = 0 && has dirty-result "run k5 1:" && has dirty-result "skip k5 run 2"'
+test "$s" = 0 && has dirty-result "run k5 1:" && has dirty-result "skip k5 run 2"; verdict "a saved result with a dirty server: run again (exit $s)" $?
 
 python3 - "$res/k5/run2.json" <<'PY'
 import json, sys
@@ -98,7 +101,7 @@ d = json.load(open(sys.argv[1])); d["config"]["k"] = 10
 json.dump(d, open(sys.argv[1], "w"))
 PY
 s=$(run other-setting k5)
-check "a saved result run with other flags: run again (exit $s)" eval 'test "$s" = 0 && has other-setting "run k5 2:" && has other-setting "skip k5 run 1"'
+test "$s" = 0 && has other-setting "run k5 2:" && has other-setting "skip k5 run 1"; verdict "a saved result run with other flags: run again (exit $s)" $?
 
 echo "// changed" >> cmd/indexd/main.go
 commit -am "code change"
@@ -119,32 +122,32 @@ check "results from a commit outside this history: run again (exit $s)" test "$s
 
 rm -rf "$res/k5"
 s=$(FAKE_TOUCH=1 run touched k5); rm -f stray
-check "the tree changed during the runs: stopped after 1 run (exit $s)" eval 'test "$s" = 1 && has touched "the tree changed during the runs" && test "$(count touched "$K5_RUN")" = 1'
+test "$s" = 1 && has touched "the tree changed during the runs" && test "$(count touched "$K5_RUN")" = 1; verdict "the tree changed during the runs: stopped after 1 run (exit $s)" $?
 
 rm -rf "$res/k5"
 s=$(FAKE_COMMIT=1 run committed k5); git reset -q --hard HEAD~1
-check "a commit during the runs: stopped after 1 run (exit $s)" eval 'test "$s" = 1 && has committed "the tree changed during the runs"'
+test "$s" = 1 && has committed "the tree changed during the runs"; verdict "a commit during the runs: stopped after 1 run (exit $s)" $?
 
 rm -rf "$res/k5"
 s=$(FAKE_SERVER_DIRTY=1 run dirty-build k5)
-check "a dirty build during a run: set aside, stopped (exit $s)" eval 'test "$s" = 1 && has dirty-build "k5 run 1 can.t count" && test ! -e "$res/k5/run1.json" && ls "$ev"/*/baseline/k5/run1-not-counted.json > /dev/null'
+test "$s" = 1 && has dirty-build "k5 run 1 can.t count" && test ! -e "$res/k5/run1.json" && ls "$ev"/*/baseline/k5/run1-not-counted.json > /dev/null; verdict "a dirty build during a run: set aside, stopped (exit $s)" $?
 
 rm -rf "$res/k5"
 s=$(FAKE_K=7 run wrong-flags k5)
-check "a run that recorded other flags: set aside, stopped (exit $s)" eval 'test "$s" = 1 && has wrong-flags "k is 7, not .5." && test ! -e "$res/k5/run1.json"'
+test "$s" = 1 && has wrong-flags "k is 7, not .5." && test ! -e "$res/k5/run1.json"; verdict "a run that recorded other flags: set aside, stopped (exit $s)" $?
 
 rm -rf "$res/k5"
 s=$(FAKE_NO_RESULT=1 run no-result k5)
-check "a run that left no result: recorded as failed, the others go on (exit $s)" eval 'test "$s" = 0 && test -f "$res/k5/run1.json.failed" && has no-result "recorded as failed" && test -f "$res/k5/run2.json"'
+test "$s" = 0 && test -f "$res/k5/run1.json.failed" && has no-result "recorded as failed" && test -f "$res/k5/run2.json"; verdict "a run that left no result: recorded as failed, the others go on (exit $s)" $?
 s=$(run no-retry k5)
-check "a failed run is not retried (exit $s)" eval 'test "$s" = 0 && has no-retry "skip k5 run 1 (it failed before"'
+test "$s" = 0 && has no-retry "skip k5 run 1 (it failed before"; verdict "a failed run is not retried (exit $s)" $?
 
 s=$(FAKE_FAIL_FROM=80000 run steps updates-)
-check "the steps stop at the first step with 2 of 3 invalid (exit $s)" eval 'test "$s" = 0 && has steps "updates-80000: 3 of 3 runs invalid" && ! has steps "run updates-160000"'
+test "$s" = 0 && has steps "updates-80000: 3 of 3 runs invalid" && ! has steps "run updates-160000"; verdict "the steps stop at the first step with 2 of 3 invalid (exit $s)" $?
 
 mkdir -p "$res/stale-setting" && echo '{}' > "$res/stale-setting/run1.json"
 s=$(FAKE_FAIL_FROM=80000 run full)
-check "a full run copies this matrix's results only (exit $s)" eval 'test "$s" = 0 && test -f bench/results/phase0/k5/run1.json.failed && test -f bench/results/phase0/updates-80000/run3.json && test ! -e bench/results/phase0/stale-setting && test ! -e bench/results/phase0/updates-160000'
+test "$s" = 0 && test -f bench/results/phase0/k5/run1.json.failed && test -f bench/results/phase0/updates-80000/run3.json && test ! -e bench/results/phase0/stale-setting && test ! -e bench/results/phase0/updates-160000; verdict "a full run copies this matrix's results only (exit $s)" $?
 
 echo "$fails failed"
 [ "$fails" = 0 ]
