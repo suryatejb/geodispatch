@@ -2065,10 +2065,36 @@ removed, which refuses every start until an operator removes it. Two are answere
 not changed: `Exit` has no deadline, as a process stuck in a disk sync can't be
 stopped from inside it, and the tmpfs copy is written before the disk one (the doc
 now says so); and in the failed-disk-write test the refusal may come from the disk's
-leftovers as well as the tmpfs copy, which the test's comment now says.
+leftovers as well as the tmpfs copy, which the test's comment now says (after the
+fourth review, the test checks each separately).
 
 36 planted faults, each caught on a clean copy of `f4242a9`
 (`evidence/2026-12-22/proofs-bootmark4`): the 32 of `proofs-bootmark3`, less the one
 that expected a failed write to remove its file, plus a failed write removing it, an
 invalid ID not reported as nothing written, relative directories accepted, the lock
 taken through a link, and an earlier boot's tmpfs marker kept.
+
+### After the fourth and fifth reviews
+
+A fourth review, of the changes above alone, found no blockers, two should-fix
+findings and five nits, all fixed:
+
+- the failed-disk-write test now removes the temporary file after the first refused
+  start, and checks that the tmpfs copy alone refuses the next one, naming it; the
+  first refusal must name the temporary file when one was left;
+- a relative tmpfs directory is a bad-config case, and each case must come back as
+  `ErrNotWritten` from `Write`, relative ones saying "absolute";
+- the lock-link test checks for `ELOOP`; `Exit`'s warning is tested with a relative
+  directory too; the docs say `Lock` refuses a link; a count in these notes is fixed.
+
+A link at the lock file refuses every start, after a restart too, until an operator
+removes it; the error now says so, and `Check`'s doc names the case. A fifth review, of
+those fixes, found no blockers and two should-fix findings, both fixed: the
+relative-directory tests now run in a directory of their own (a planted fault had left
+directories in the package's directory), and this section records the reviews. Its
+nits are fixed too: the lock's errors are all wrapped, with the name given once.
+
+40 planted faults, each caught on a clean copy of `3d37bff`
+(`evidence/2026-12-22/proofs-bootmark5`): the 36 above, plus the tmpfs marker not read,
+a relative tmpfs directory accepted (in the bad-config test and in `Exit`'s), and the
+lock link's error not saying what to do.

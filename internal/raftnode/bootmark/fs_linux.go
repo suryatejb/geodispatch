@@ -22,7 +22,7 @@ const (
 func (OS) Lock(name string) (io.Closer, error) {
 	f, err := os.OpenFile(filepath.Clean(name), os.O_RDWR|os.O_CREATE|noFollow, 0o600)
 	if errors.Is(err, syscall.ELOOP) {
-		return nil, fmt.Errorf("bootmark: the lock file %s is a symbolic link, which is refused: remove it: %w", name, err)
+		return nil, fmt.Errorf("bootmark: the lock file is a symbolic link, which is refused: remove it: %w", err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("bootmark: the lock file: %w", err)
@@ -32,7 +32,7 @@ func (OS) Lock(name string) (io.Closer, error) {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, errors.Join(fmt.Errorf("%w: %s", ErrInUse, name), cerr)
 		}
-		return nil, errors.Join(err, cerr)
+		return nil, errors.Join(fmt.Errorf("bootmark: locking %s: %w", name, err), cerr)
 	}
 	return f, nil
 }

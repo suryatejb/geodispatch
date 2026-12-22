@@ -215,6 +215,8 @@ func TestFailedDiskWriteLeavesTheTmpfsCopy(t *testing.T) {
 			// file the disk write left if any, which Check reads first.
 			if err := start(m, thisBoot); !errors.Is(err, ErrSameBoot) {
 				t.Fatalf("Check: %v, want ErrSameBoot", err)
+			} else if wantTmp && !strings.Contains(err.Error(), tmpName(thisBoot)) {
+				t.Fatalf("Check: %v, want the refusal to name the temporary file %s", err, tmpName(thisBoot))
 			}
 			// Without that file, the tmpfs copy alone refuses it.
 			if err := os.Remove(filepath.Join(m.StateDir, tmpName(thisBoot))); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -454,6 +456,7 @@ func TestIsTmpfs(t *testing.T) {
 }
 
 func TestBadConfigIsRefused(t *testing.T) {
+	t.Chdir(t.TempDir()) // the relative directories below, if made, are made here
 	m := places(t)
 	for _, id := range []string{"", "x", strings.ToUpper(thisBoot), thisBoot + "\n"} {
 		if err := m.Write(id); err == nil {
@@ -634,6 +637,7 @@ func TestWriteDoesNotFollowLinks(t *testing.T) {
 }
 
 func TestExitWarnsWhenNothingWasWritten(t *testing.T) {
+	t.Chdir(t.TempDir()) // the relative directory below, if made, is made here
 	m := places(t)
 	relative := m
 	relative.TmpfsDir = "run"

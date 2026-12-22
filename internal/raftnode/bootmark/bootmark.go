@@ -294,7 +294,8 @@ func (m Marker) Exit(bootID string, cause error, w io.Writer) int {
 // tmpfs and on disk. It refuses the start with ErrSameBoot if one holds bootID, and
 // with ErrUnreadable if one can't be read, is not a regular file, or makes no sense;
 // only then does it remove the markers of earlier boots, and what an interrupted disk
-// write left.
+// write left. A symbolic link at the lock file refuses every start, after a restart
+// too, until an operator removes it.
 func (m Marker) Check(bootID string) (io.Closer, error) {
 	if err := m.valid(bootID); err != nil {
 		return nil, err
