@@ -2245,12 +2245,21 @@ nits, all fixed:
 - the refusal test names the error each case must give and checks that no file
   changed; the sweep checks that every batch but the last is full; a test is named.
 
-24 planted faults, each run three times on a clean copy of the final commit
-(`evidence/2026-12-22/proofs-pr14e`): the 12 of `proofs-pr14`, plus Persist in one
+A fourth review, of those fixes, found no blockers, one should-fix finding and two
+nits. Its should-fix: nothing tested the size check at its edge, so three wrong
+versions of it (without the room for the hard state, with `>=`, and with one byte
+less room) passed. `TestSaveAllSizeCheckAtTheEdge` now saves a last entry of 246 bytes
+at a 300-byte limit and refuses one of 247. Its nits: the sweep takes the hard state's
+size from its encoding, and the doc says the size check keeps room for a hard state
+(also when there is none: a few bytes, refused only within 29 bytes of the limit).
+
+27 planted faults, each run three times on a clean copy of the final commit
+(`evidence/2026-12-22/proofs-pr14f`): the 12 of `proofs-pr14`, plus Persist in one
 write, an overwritten tail not saved, the snapshot in memory before the entries are
 saved, and in `SaveAll` the hard state saved first (two tests), no split, the frame
 limit ignored, the checks skipped, no room for the hard state, the entry header
-counted short, the size not checked first, and batches cut short.
+counted short, the size not checked first, batches cut short, and the size check
+without the room for the hard state, with `>=`, and one byte short.
 
 ### Not yet
 

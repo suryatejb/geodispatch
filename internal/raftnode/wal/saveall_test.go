@@ -2,6 +2,7 @@ package wal
 
 import (
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"reflect"
 	"testing"
@@ -160,7 +161,7 @@ func TestSaveAllFitsTheLimitExactly(t *testing.T) {
 			}
 			// SaveAll's frames, after what the segment held: each but the last as full
 			// as it can be, with room kept for the hard state.
-			next, room := recHead+entryHead+size, recHead+24
+			next, room := recHead+entryHead+size, recHead+len(encodeState(HardState{}))
 			for off := len(start); off < len(b); {
 				body, ok := frameAt(b, off, l.seq)
 				if !ok {
@@ -181,4 +182,38 @@ func TestSaveAllFitsTheLimitExactly(t *testing.T) {
 		t.Fatal("no batch filled the limit; the test does not reach the boundary")
 	}
 	t.Logf("%d frames filled the limit to the byte", full)
+}
+
+// The size check before the first write is exact: with a frame limit of 300 bytes and
+// a hard state, a last entry of 246 bytes of data (5 + 20 + 246, and 29 for the hard
+// state, is 300) is saved, and one of 247 is refused with nothing written.
+func TestSaveAllSizeCheckAtTheEdge(t *testing.T) {
+	opt := Options{MaxFrame: 300}
+	room := recHead + len(encodeState(HardState{}))
+	for _, c := range []struct {
+		data int
+		want error
+	}{{300 - recHead - entryHead - room, nil}, {300 - recHead - entryHead - room + 1, errSaveTooBig}} {
+		t.Run(fmt.Sprint(c.data, " bytes"), func(t *testing.T) {
+			fsys := newCrashFS()
+			l, _ := open(t, fsys, opt)
+			es := ents(1, 1, 10)
+			es = append(es, Entry{Index: 11, Term: 1, Data: make([]byte, c.data)})
+			before := fsys.dump()
+			err := l.SaveAll(HardState{Term: 1, Vote: 1, Commit: 11}, es)
+			if !errors.Is(err, c.want) || (c.want == nil) != (err == nil) {
+				t.Fatalf("SaveAll with a last entry of %d bytes: %v, want %v", c.data, err, c.want)
+			}
+			if c.want != nil {
+				if after := fsys.dump(); !reflect.DeepEqual(after, before) {
+					t.Fatal("a refused SaveAll changed the files")
+				}
+				return
+			}
+			closeLog(t, l)
+			if _, st := reopen(t, fsys, opt); len(st.Entries) != 11 || st.HardState.Commit != 11 {
+				t.Fatalf("after SaveAll: %d entries, commit %d", len(st.Entries), st.HardState.Commit)
+			}
+		})
+	}
 }

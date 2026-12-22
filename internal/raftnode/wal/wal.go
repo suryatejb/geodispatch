@@ -430,8 +430,8 @@ func (l *Log) frameLimit() int {
 // between two leaves the first entries without the hard state that came with them: a
 // log Raft accepts, as entries received but not yet acknowledged.
 //
-// The checks run on everything first, an entry too big for a frame included, so a
-// SaveAll they refuse changes nothing, as a refused Save does. After them, a later Save
+// The checks run on everything first, an entry too big for a frame with room for a hard
+// state included, so a SaveAll they refuse changes nothing, as a refused Save does. After them, a later Save
 // can fail only to write; the ones before it then stay saved, and the log refuses every
 // call after it, as after any failed write.
 func (l *Log) SaveAll(hs HardState, ents []Entry) error {
