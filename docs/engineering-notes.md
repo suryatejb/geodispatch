@@ -2412,8 +2412,48 @@ Three replicas in one process, on real logs in temporary directories, with a tic
 - Every acknowledged update's result must be about the vehicle it updated, in the
   cluster helpers and in the power-cut test.
 
-The package passes three runs in a row with the race detector (about 35 s; the test
-command, building included, peaked at 300 MB).
+The package passes three runs in a row with the race detector (37 s on 1f9b9b7; the
+test command, building included, peaked at 234 MB).
+
+### Planted faults
+
+32 faults, each planted alone in a clean clone of 1f9b9b7, with the test named for
+it run three times: 32 of 32 caught. Two of them crash the test binary through etcd
+Raft's own panic rather than fail an assertion: ignoring an error from `Persist`
+("tocommit(6) is out of range"), and installing a snapshot instead of refusing it
+("need non-empty snapshot"). The evidence and the list are in
+`evidence/2026-12-22/proofs-node9`.
+
+| Fault | Test that catches it |
+|---|---|
+| messages sent before `Persist` | `TestMessagesFollowTheLog` |
+| an error from `Persist` ignored | `TestFailedSyncStopsTheReplica` (by Raft's panic) |
+| an entry that doesn't decode, or is too short, skipped | `TestBadEntryStopsTheReplicas` |
+| Raft's index given to the state machine | `TestReplicasAgree` |
+| the start's random number not checked | `TestOldEntryAnswersNoNewProposal` |
+| other rules, a missing rules file, a bad configuration (5 kinds) accepted | `TestStartRefusals` |
+| no Expire commands | `TestExpireEndsLeases` |
+| abandoned proposals kept | `TestAbandonedProposalsAreForgotten` |
+| an entry over the limit accepted | `TestTooBigIsRefused` |
+| bootstrap on a restart | `TestAcknowledgedResultsSurviveLeaderLoss` |
+| `Faults` ignoring cuts, losses or delays (4 faults) | `TestFaults`, `TestMinorityCannotCommit` |
+| `Isolate` keeping links; no `ErrOutcomeUnknown`; `CheckQuorum` off | `TestCutOffLeaderStepsDown` |
+| a snapshot installed | `TestSnapshotIsRefused` (by Raft's panic) |
+| `PreVote` off | `TestRejoiningReplicaKeepsTheTerm` |
+| no default deadline | `TestProposeTimeoutBoundsAWait` |
+| the log's sync removed | `TestAcknowledgedCommandsSurviveAPowerCut` |
+| rules written before the log; rules not compared before it | `TestStartRefusals`, `TestCutShortNewStartCanBeRedone` |
+| a new start with rules recorded allowed to create a log | `TestStartRefusals` |
+| the log's lock ignored; the advice to replace given on any error | `TestStartRefusals` |
+
+The first full run (on ffbea8a) caught 22 of 27. Its misses showed that the
+bad-configuration cases were refused for other reasons (hence `ErrBadConfig`), and
+that the runner ran the no-fsync fault in the log's package instead of the node's. A
+later run showed that, with the directory checks removed, the relative-directory
+cases reached the source tree; the log refused it without writing, and the test now
+runs in its own directory. No check here is untested by a planted fault except the
+directory syncs of `mkdirSynced` (not observable on a real file system) and the
+result that wins over a deadline in `send` (a race no test forces).
 
 ### After the first review
 
