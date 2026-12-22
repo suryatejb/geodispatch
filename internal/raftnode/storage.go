@@ -70,7 +70,13 @@ func OpenStorage(fsys wal.FS, dir string, isNew bool) (*Storage, error) {
 
 // openStorage is OpenStorage with the log's options, which tests set.
 func openStorage(fsys wal.FS, dir string, opt wal.Options) (*Storage, error) {
-	isNew := opt.Create
+	return openStorageAs(fsys, dir, opt, opt.Create)
+}
+
+// openStorageAs opens the log with opt, for a replica that is new or not: a new
+// replica's log may be opened without Create when it must exist already, and must
+// then hold no state.
+func openStorageAs(fsys wal.FS, dir string, opt wal.Options, isNew bool) (*Storage, error) {
 	l, st, err := wal.Open(fsys, dir, opt)
 	if errors.Is(err, wal.ErrNoLog) {
 		return nil, fmt.Errorf("%w: %w", ErrNoLog, err)
