@@ -2285,9 +2285,11 @@ it.
   or given twice, the log and state directories are absolute and neither is inside the
   other; `ErrBadConfig` otherwise). A new replica then compares its timing rules with
   any recorded (`ErrOtherRules`), creates its log (`ErrNotNew` if the log holds
-  state), and only then records its rules; nothing is written before both checks
-  pass. A replica that is not new opens its log (so a lost log gets `ErrNoLog`) and
-  then checks its rules. A new replica bootstraps the group from `Peers`.
+  state), and only then records its rules. Recorded rules therefore mean the log was
+  made before them, so a new start that finds rules but no log is a replica whose log
+  is lost: it gets `ErrNoLog`, as a start that is not new does, and must be replaced.
+  A replica that is not new opens its log (so a lost log gets `ErrNoLog`) and then
+  checks its rules. A new replica bootstraps the group from `Peers`.
 - One goroutine owns Raft and the state machine. Each Ready is handled in this order:
   it is made durable (`Persist`), then its messages are sent, then its committed
   entries are applied, then the waiting proposals end if the leader or the term
@@ -2520,6 +2522,30 @@ The smaller points:
   replica's own error if it stops before the cut.
 - The cut-off leader test's comment said "applied once"; it now says what the test
   shows.
+
+### After the fourth review
+
+A fourth independent review, of the third round of fixes, found no blocker and one
+thing to fix, which matters most of all the reviews' findings: the explicit rule for
+`ErrNoLog` had a hole. A replica whose log was lost but whose rules file survived
+could be started as new with the same rules, and would bootstrap an empty log. With
+an empty log it votes as if it had never acknowledged anything: in a group of three
+where it and the leader held a committed command, the leader's loss and its vote
+could elect the replica without the command, and the command would be overwritten.
+Now a new start that finds rules recorded first opens the log as not new, and gets
+`ErrNoLog` if there is none. The log's creation syncs its directories before the
+rules are written, so recorded rules with no log can only mean a lost log.
+`TestStartRefusals` starts such a replica as new: `ErrNoLog`, and no log is made.
+
+The smaller points:
+
+- That a new start refused with `ErrNotNew` changes nothing in the log was a property
+  of the storage, not checked here. `TestStartRefusals` now compares the log's files
+  before and after the refused start.
+- A start cut short in the middle of Raft's first `Persist` would leave entries
+  without their hard state. A new group's first state (its configuration entries and
+  hard state) fits in one frame, so `SaveAll` writes it as one `Save`, which the log
+  keeps whole or not at all. Anticipated, not yet encountered; no test covers it.
 
 ### Not yet
 

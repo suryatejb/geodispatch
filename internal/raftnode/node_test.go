@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -520,6 +521,13 @@ func TestStartRefusals(t *testing.T) {
 	if _, err := Start(lost); !errors.Is(err, ErrNoLog) {
 		t.Fatalf("no log: %v, want ErrNoLog", err)
 	}
+	lost.New = true // its rules are recorded: it has run before
+	if _, err := Start(lost); !errors.Is(err, ErrNoLog) {
+		t.Fatalf("no log, started as new with its rules recorded: %v, want ErrNoLog", err)
+	}
+	if _, err := os.Stat(lost.LogDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused new start made a log: %v", err)
+	}
 	rules := filepath.Join(cfg.StateDir, rulesFile)
 	saved, err := os.ReadFile(rules)
 	if err != nil {
@@ -533,11 +541,15 @@ func TestStartRefusals(t *testing.T) {
 	}
 	asNew := cfg
 	asNew.New, asNew.Rules.Lease = true, cfg.Rules.Lease*3
+	before := dirFiles(t, cfg.LogDir)
 	if _, err := Start(asNew); !errors.Is(err, ErrNotNew) {
 		t.Fatalf("the rules file missing, started as new with other rules: %v, want ErrNotNew", err)
 	}
 	if _, err := os.Stat(rules); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the refused new start recorded rules: %v", err)
+	}
+	if after := dirFiles(t, cfg.LogDir); !maps.Equal(after, before) {
+		t.Fatalf("the refused new start changed the log: %v, then %v", before, after)
 	}
 	if err := os.WriteFile(rules, saved, 0o600); err != nil {
 		t.Fatal(err)
@@ -568,6 +580,24 @@ func TestStartRefusals(t *testing.T) {
 	if err := n.Stop(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// dirFiles maps each file in dir to its contents.
+func dirFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, e := range ents {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[e.Name()] = string(b)
+	}
+	return out
 }
 
 func waitFor(t *testing.T, ok func() bool) {
