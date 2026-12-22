@@ -9,6 +9,7 @@ for the per-second counts.
 
 import json
 import os
+import textwrap
 
 import matplotlib
 
@@ -32,8 +33,8 @@ plt.rcParams.update({
 })
 
 
-def caption(fig, text):
-    fig.text(0.01, 0.01, text, ha="left", va="bottom", fontsize=8, color=MUTED, wrap=True)
+def caption(fig, text, width=150):
+    fig.text(0.01, 0.01, textwrap.fill(text, width), ha="left", va="bottom", fontsize=8, color=MUTED)
 
 
 def latency_by_k(summary):
@@ -59,7 +60,7 @@ def latency_by_k(summary):
     ax.set_xticks(range(len(rows)), [f"k = {r['config']['k']}" for r in rows])
     ax.grid(axis="x", visible=False)
     ax.set_axisbelow(True)
-    ax.set_ylim(bottom=0)
+    ax.set_ylim(0, 1.25 * max(r["query_client_p99_9"] for r in rows))  # room for the legend
     ax.set_ylabel("FindNearest latency (ms)")
     ax.legend(loc="upper left", frameon=False, ncol=3)
     fig.suptitle("Nearest-k query latency by k", x=0.1, ha="left", fontsize=12, color=TEXT)
@@ -71,7 +72,8 @@ def latency_by_k(summary):
                  f"a p99 under 20 ms and a p99.9 under 50 ms. One indexd on CPUs {r['server_cpus']}, resolution "
                  f"{r['resolution']}; generator on CPUs {r['generator_cpus']}; updates in batches of {r['batch']}; "
                  f"60 s measured after a 10 s warm-up, three runs each (valid: {valid}). Commits "
-                 f"{', '.join(c[:7] for c in summary['commits'])}. Drawn by bench/plot.py from bench/results/phase0.")
+                 f"{', '.join(c[:7] for c in summary['commits'])}. Drawn by bench/plot.py from bench/results/phase0.",
+            width=125)
     fig.savefig(os.path.join(CHARTS, "phase0-latency-by-k.png"), dpi=110)
     plt.close(fig)
 
@@ -90,32 +92,38 @@ def schedule_vs_achieved(summary):
     if not panels:
         return
     fig, axes = plt.subplots(1, len(panels), figsize=(5.2 * len(panels), 4.4), sharey=False, squeeze=False)
-    fig.subplots_adjust(left=0.08, right=0.98, top=0.8, bottom=0.27, wspace=0.25)
+    fig.subplots_adjust(left=0.08, right=0.98, top=0.78, bottom=0.27, wspace=0.25)
     for ax, name in zip(axes[0], panels):
         d = per_second(name)
         s = d["streams"]["UpdateLocations"]
         batch = d["config"]["batch_size"]
         xs = range(len(s["scheduled_per_second"]))
-        for key, label, color in (("scheduled_per_second", "due", BLUE), ("sent_per_second", "sent", ORANGE),
-                                  ("ok_replies_per_second", "answered OK", AQUA)):
+        # Answered OK at the back, the schedule dashed on top, so that each line stays visible.
+        for key, label, color, style in (("ok_replies_per_second", "answered OK", AQUA, "-"),
+                                         ("sent_per_second", "sent", ORANGE, "-"),
+                                         ("scheduled_per_second", "due", BLUE, "--")):
             ys = [v * batch for v in s[key]]
-            ax.plot(list(xs), ys, color=color, linewidth=2, label=label)
+            ax.plot(list(xs), ys, color=color, linewidth=2, linestyle=style, label=label)
+        # The axis is zoomed around the rate asked, so that a shortfall of 1% shows.
+        rate = d["config"]["update_rate_per_sec"]
+        ax.set_ylim(0.85 * rate, 1.05 * rate)
         ax.axvline(10, color=MUTED, linewidth=1, linestyle=":")
-        ax.text(10.5, ax.get_ylim()[1] * 0.04, "warm-up ends", color=MUTED, fontsize=8)
-        ax.set_ylim(bottom=0)
+        ax.text(10.5, 0.86 * rate, "warm-up ends", color=MUTED, fontsize=8)
         ax.set_xlabel("second of the run")
-        ax.set_ylabel("updates per second")
+        ax.set_ylabel("updates per second (axis not from 0)")
         verdict = "valid" if d["valid"] else "invalid"
-        ax.set_title(f"{d['config']['update_rate_per_sec']:,.0f} updates/s asked (run 1, {verdict})",
+        share = 100 * s["rates"]["achieved_share"]
+        ax.set_title(f"{rate:,.0f} updates/s asked\nrun 1: {share:.2f}% sent in the measured window, {verdict}",
                      loc="left", fontsize=9, color=MUTED)
-        ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v / 1000:.0f}k"))
+        ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v / 1e6:.2f}M"))
     axes[0][0].legend(loc="lower right", frameon=False)
     fig.suptitle("Load-generator schedule vs achieved rate (UpdateLocations)", x=0.08, ha="left",
                  fontsize=12, color=TEXT)
     caption(fig, "Per-second counts saved by cmd/loadgen: updates due by the schedule, sent, and answered OK, "
-                 "in batches of 100 updates, with 2,000 queries/s (k = 10) alongside. Left: the highest step "
-                 "where most runs were valid; right: the first step where most were not. Drawn by bench/plot.py "
-                 "from bench/results/phase0.")
+                 "in batches of 100 updates, with 2,000 queries/s (k = 10) alongside; where the lines coincide, "
+                 "the dashed schedule lies on top, and sent hides answered OK. Left: the highest step where most runs were valid; right: the first "
+                 "step where most were not (a run is valid only if it sends at least 99% of its schedule). "
+                 "Drawn by bench/plot.py from bench/results/phase0.", width=170)
     fig.savefig(os.path.join(CHARTS, "phase0-schedule-vs-achieved.png"), dpi=110)
     plt.close(fig)
 

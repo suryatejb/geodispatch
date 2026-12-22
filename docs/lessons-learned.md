@@ -13,6 +13,8 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - [A wait for a free slot that outlived the run](#a-wait-for-a-free-slot-that-outlived-the-run)
 - [Result files made every build look uncommitted](#result-files-made-every-build-look-uncommitted)
 
+[Who did what](#who-did-what) · [What I'd do next](#what-id-do-next)
+
 ## Phase 0
 
 ### Finding k vehicles is not a reason to stop searching
@@ -165,3 +167,21 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   where the results go.
 - **Takeaway:** if a program writes into the repo it measures, the next build stops
   matching the commit it names.
+
+## Who did what
+
+An AI tool wrote the code, tests and scripts of every pull request so far, and the first
+drafts of these documents. From the first pull request of Phase 0 on, each was merged
+after an automated review and a fixed merge gate (CI green, a check of the outline's
+requirements, a planted fault for every new check, and an independent automated review),
+without review by me. The outline says that the core distributed-systems code is written
+by hand; the code that falls under that so far is listed in each pull request.
+
+## What I'd do next
+
+- **Find out where the millisecond goes at light load.** The baseline suggests CPUs waking
+  from idle, but that is not reproduced. Measuring wake-up times, or running once with
+  the CPUs kept busy, would show how much of the 1.47 ms p99 belongs to the machine rather
+  than the service.
+- **Measure the garbage collector's pauses against p99.9,** as decision D8 says, once the
+  services hold more state.

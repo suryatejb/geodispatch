@@ -1,0 +1,78 @@
+# GeoDispatch
+
+[![CI](https://github.com/suryatejb/geodispatch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/suryatejb/geodispatch/actions/workflows/ci.yml)
+
+**A sharded, Raft-replicated, real-time dispatch service in Go**, which answers two
+questions in milliseconds: *which available vehicles are nearest to this point?* and
+*assign one of them to this rider, exactly once.* It is the online companion of
+[GeoPulse](https://github.com/suryatejb/geopulse), the asynchronous ingest and analytics
+path.
+
+**Status:** Phase 0 of 10 (skeleton and baseline) is built and measured; the targets it
+was meant to revise wait for my approval. Everything so far ran on one machine, under
+WSL, over 127.0.0.1. Nothing has run on AWS yet.
+
+**Stack:** Go, gRPC and protobuf (`buf`), H3, HdrHistogram, Prometheus metrics. Planned:
+etcd's Raft library, Kubernetes, Terraform and AWS.
+
+## Highlights so far
+
+All of these ran locally, on one machine under WSL.
+
+- **An open-loop load generator** that measures each request from the time it was due, so
+  a stalled server shows in the numbers: a planted 200 ms pause every 5 s raised the p99
+  from 1.7 ms to 155 ms, close to the 150 ms predicted.
+- **A nearest-k index on H3**, checked against brute force at three resolutions, in
+  cities, around a pentagon, at the date line and at the pole.
+- **A baseline of 64 runs**, judged by rules written down before the runs, with every run
+  traceable to a clean commit: nearest-k p99 1.47 ms at 2,000 queries/s, and one process
+  keeping up with 1,280,000 updates/s.
+- **Every check shown to fail on a planted fault** first, with the output kept.
+
+![Grouped bars of FindNearest p50, p99 and p99.9 for k = 1, 5, 10 and 50; all p99 values lie between 1.46 and 1.55 ms](bench/charts/phase0-latency-by-k.png)
+
+*Phase 0 baseline: nearest-k latency by k, measured from each request's scheduled time, at
+2,000 queries/s with 10,000 updates/s, one process on 4 CPUs (local, WSL). Drawn on
+2026-12-22 by `bench/plot.py` from the saved run files.*
+
+## Architecture
+
+Two tiers with two sharding schemes. The **index tier** is soft state, sharded by space
+(H3 parent cells): it answers *who might be nearby?* quickly, and may be slightly out of
+date. The **assignment tier** is the source of truth, sharded by vehicle ID into Raft
+groups: it answers *is this vehicle still free?* correctly, with conditional writes,
+idempotency keys and fencing tokens. A gateway combines them. Phase 0 built the index tier
+as a single process; the rest is in the [outline](docs/outline.md).
+
+```mermaid
+flowchart LR
+    LG["Open-loop load generator"] -->|UpdateLocations, FindNearest| IDX["indexd: in-memory H3 index"]
+    IDX -->|/metrics: server-side times| LG
+```
+
+## Results
+
+| Phase | Result | Where it ran |
+|---|---|---|
+| 0 | Nearest-k p99 1.47 ms, p99.9 1.82 ms at 2,000 queries/s, k = 10 (target: under 20 ms and 50 ms) | Local, one process |
+| 0 | One process kept up with 1,280,000 updates/s (target: 10,000) | Local, one process |
+
+More in [docs/results.md](docs/results.md).
+
+## Limitations
+
+- One process on one machine, under WSL; the server and the generator share the machine
+  on separate CPUs, and talk over 127.0.0.1. There is no network, no replication and no
+  sharding yet.
+- No assignment tier yet, so nothing here says anything about exactly-once assignment.
+- At light load, most of the measured latency is outside the server (its own p99 is
+  0.13 ms); the likely cause, CPUs waking from idle, is not reproduced.
+
+## Documents
+
+- [Outline](docs/outline.md): goals, architecture, decisions, invariants and phases.
+- [Results](docs/results.md): one section per phase, with how each number was measured.
+- [Engineering notes](docs/engineering-notes.md): the dated working notebook.
+- [Lessons learned](docs/lessons-learned.md): each problem or decision, in a fixed format.
+- [Decisions](docs/decisions.md): each design decision and whether it held.
+- [Benchmarks](bench/README.md): how to repeat the baseline and redraw the charts.

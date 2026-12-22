@@ -936,3 +936,155 @@ headline numbers come from runs without it.
 - **The results** are committed in `bench/results/phase0`, one file per run, and the
   charts in `bench/charts` are drawn from them by `bench/plot.py`. The HDR logs, the
   server's output and the mutex profiles stay in my evidence folder, outside the repo.
+
+## 2026-12-22: the baseline, results
+
+### Runs that don't count
+
+Of the first 22 runs, from 09:15 UTC, only the first is in the results. From the second
+on, each result named the server's commit "with uncommitted changes". The runner wrote its
+result files into `bench/results`, inside the repo, and rebuilt `indexd` before each run,
+and Go counts untracked files as uncommitted changes. So none of those runs could show which code
+produced it (see the lesson
+[Result files made every build look uncommitted](lessons-learned.md#result-files-made-every-build-look-uncommitted)).
+A first verdict on the profiling overhead, from six of those runs, is withdrawn with them.
+
+A run built from a separate copy of the commit, made to avoid this, carried no commit at
+all, because the copy had no git history. A last run, at 09:54, was marked uncommitted for
+another reason: the AI tool running the baseline edited a file in the repo while it ran,
+and the next build caught the change. Only the server's commit carried the mark, not the
+generator's, because the two are built one after the other.
+
+Since then:
+
+- the results stay outside the repo while the runs go on, and are copied in after a full
+  run;
+- `baseline.sh` refuses to start on a tree that isn't clean, and stops if the tree or the
+  commit changes during the runs;
+- after each run, and before reusing a saved run, it checks that the generator and the
+  server name the same clean commit, without fault injection. A run that fails this is set
+  aside as evidence, and the script stops;
+- `summarize.py` refuses to summarise a result that fails the same check.
+
+The 23 runs set aside are in my evidence folder (`evidence/2026-12-22/baseline-dirty-label`).
+
+**What the results come from.** 64 runs over 22 settings, built from five commits:
+`e07b338`, `d938d15`, `fcb33bd`, `20ffc7a` and `1a1849f`. Between those commits, nothing changed in
+`cmd/`, `internal/`, `api/`, `go.mod`, `go.sum` or `tools/loadtest.sh`, which the script
+checks before it reuses a run.
+
+### A change to how the lock rule is read
+
+While fixing the runner, I found that `summarize.py` would have called the lock rule
+inconclusive in exactly the case its first condition is meant to catch. A run that sends
+less than 99% of its updates is invalid, and the code required three valid runs on each
+side before it looked at either condition. Condition 1 now reads the share of updates sent
+from every run, valid or not. Condition 2, which reads the server's times, still needs three
+valid runs on each side, no held-back updates and 5,000 update calls per run. The rule
+itself, as written on 2026-12-21, is unchanged. I made this change when the first clean
+lock-rule runs were already saved; all of them sent every update, so the change does not
+alter their verdict. `bench/test_summarize.py` now tests both conditions and every way the
+rule can be inconclusive, and each of those tests was shown to fail with its fault planted
+(`evidence/2026-12-22/proofs-pr5`).
+
+### Every setting
+
+All settings had three valid runs, except the single run of `overhead-4cpu-queries-noprof`
+(valid) and the last update-rate step (one of three valid). The full tables are in
+[`bench/results/phase0/summary.md`](../bench/results/phase0/summary.md), generated from the
+run files beside it. The common settings: 70 s runs, the first 10 s a warm-up; 10,000
+vehicles; updates in batches of 100; evenly spaced arrivals unless stated; at most 256
+calls in flight per stream; `indexd` on CPUs 0–3 (0–1 where stated) and the generator on
+CPUs 4–7 of 16, under WSL, over 127.0.0.1. Medians of the valid runs, in ms.
+
+**Profiling overhead: small.** The mutex profile changed no server p99 by more than
+0.01 ms (limit 0.1 ms): on 2 CPUs, updates 0.40 with it and 0.40 without, queries 0.12 and
+0.13; on 4 CPUs, updates 0.39 and 0.40, queries 0.15 and 0.15.
+
+**The lock rule: does not trigger, on either CPU setting.** At 10,000 updates/s with the
+mutex profile on, every run sent all of its updates (condition 1 not met), and no run hit
+the in-flight limit or had fewer than 6,000 update calls.
+
+| Server CPUs | Server update p99 without queries | With queries | Ratio | Generator p99 without / with |
+|---|---|---|---|---|
+| 2 | 1.27 | 0.40 | 0.31 | 4.89 / 1.64 |
+| 4 | 1.28 | 0.40 | 0.31 | 4.92 / 1.67 |
+
+Updates were *slower* without queries, so condition 2 is far from met: the ratio is 0.31,
+not above 3. The single read-write lock stays, and these numbers are the reason.
+
+**Nearest-k latency by k,** at 2,000 queries/s with 10,000 updates/s, from each request's
+scheduled time:
+
+| k | p50 | p99 | p99.9 | Server p99 |
+|---|---|---|---|---|
+| 1 | 0.68 | 1.46 | 1.77 | 0.08 |
+| 5 | 0.70 | 1.47 | 1.74 | 0.10 |
+| 10 | 0.71 | 1.47 | 1.82 | 0.13 |
+| 50 | 0.78 | 1.55 | 1.93 | 0.32 |
+
+The server's own p99 grows with k (0.08 to 0.32 ms), but the generator's p99 barely moves:
+most of it is outside the server (see below).
+
+**Other settings at k = 10:**
+
+- without updates: p99 1.39, p99.9 1.60, server p99 0.05;
+- Poisson arrivals: p99 1.48, p99.9 1.89, server p99 0.14;
+- resolution 8: p99 1.49, server p99 0.20; resolution 10: p99 1.48, server p99 0.11.
+  Resolution 9 stays the default: 10 was not measurably faster at k = 10, and 8 was slower
+  on the server.
+
+**Update throughput.** The update rate doubled from 20,000 updates/s until a step failed:
+
+| Updates/s asked | Valid runs | Applied/s | Server update p99 | Query p99 | Generator lag p99 |
+|---|---|---|---|---|---|
+| 10,000 | 3 of 3 | 10,000 | 0.41 | 1.47 | 1.17 |
+| 320,000 | 3 of 3 | 319,998 | 0.39 | 1.47 | 1.17 |
+| 640,000 | 3 of 3 | 639,998 | 0.27 | 0.58 | 0.17 |
+| 1,280,000 | 3 of 3 | 1,279,987 | 0.40 | 0.78 | 0.21 |
+| 2,560,000 | 1 of 3 | 1,919,466 | 25.9 | 7.38 | 608 |
+
+The highest rate kept up with is **1,280,000 updates/s** (12,800 calls/s of 100), on 4
+CPUs, with 2,000 queries/s alongside. At 2,560,000, the runs sent 98.99%, 96.42% and 99.06% of
+their schedule (the server update p99 in the table is the one valid run's). The server was the limit, not the generator: the update stream hit its
+in-flight limit about 1.36 million times per run, the server's update p99 rose to 26 ms,
+and the generator's query lag stayed at 1.0 ms. The server answered about 25,300 calls/s,
+about 2.54 million updates/s, but at 256 updates per vehicle per second, batches overtook each
+other, and about a quarter of the updates were dropped as older than the vehicle's last
+`seq`. A fleet of 10,000 sends 10,000 updates/s; this rate is a measure of the index, not
+a realistic load.
+
+### Most of the latency at light load is outside the server
+
+At the headline setting, the generator measures a query p99 of 1.47 ms, but the server's
+own p99 is 0.13 ms, and the generator's lag (how late a request leaves against its
+schedule) is 1.12 ms at p99. When the machine is busier, all of these fall: at 640,000
+updates/s the query p99 is 0.58 ms and the lag 0.17 ms. Without queries, updates are slower
+than with them: the server's update p50 is 0.73 ms against 0.13 ms.
+
+**Likely explanation, not reproduced:** on a lightly loaded machine, CPUs go idle between
+requests, and waking a thread on an idle CPU (here under WSL's virtual machine) takes
+around a millisecond. A busier machine keeps its CPUs awake. I have not measured wake-up
+times or changed the power settings to test this. What it means for the numbers: at light
+load, the measured p99 is mostly this effect and the generator's own lag, not the index,
+and that is the regime of the outline's 2,000 queries/s.
+
+### Proposed revised targets
+
+The outline asks for the section 2 targets to be revised after Phase 0. These are
+proposals; the outline stays as it is until I approve them.
+
+| Area | Now | Proposed | Why |
+|---|---|---|---|
+| Location updates | 10,000 updates/s | Unchanged: 10,000 updates/s, plus: the index tier keeps up with 100,000 updates/s | One process kept up with 1,280,000 updates/s, 128 times the fleet's rate. 10 times the fleet's rate leaves room for replication, sharding and the network, none of which is measured yet |
+| Nearest-k query | p99 under 20 ms, p99.9 under 50 ms at 2,000 queries/s | p99 under 10 ms, p99.9 under 25 ms at 2,000 queries/s, end to end through the gateway | One process gave p99 1.47 ms and p99.9 1.82 ms, of which the server's own p99 was 0.13 ms. The gateway hop, the fan-out across shards and the network between AZs (about 1–2 ms a round trip, anticipated, not yet measured) are still to come. Halving the targets keeps a margin for them; anything tighter would be a guess |
+| Assignment, failover, AZ loss, split, upgrade | as in the outline | Unchanged | Phase 0 measured none of them |
+
+### Changes to the plan
+
+- **The update-rate steps** were planned to double until a step failed. The script first
+  had a fixed list that ended at 1,280,000 updates/s, which the server still kept up with.
+  It now doubles up to a cap of 40,960,000 updates/s, to stay bounded; the steps stopped
+  at 2,560,000. The added step ran at `1a1849f`, with the same code.
+- **The 4-CPU overhead check** compares run 1 with run 1, as planned (one run without the
+  profile). Both runs were valid.
