@@ -5,10 +5,9 @@
 #
 # With prefixes, only the settings whose names start with one of them run.
 #
-# Resumable: a run whose result file is already in bench/results/phase0/<label>/ is
+# Resumable: a run whose result file is already in the staging folder (see below) is
 # skipped, as long as it was built from a clean commit with the same code as this one
-# (cmd/, internal/, api/, go.mod, go.sum, tools/loadtest.sh). The binaries are built from
-# a fresh worktree of the current commit. Runs are taken in rounds (run 1 of every setting, then
+# (cmd/, internal/, api/, go.mod, go.sum, tools/loadtest.sh). Runs are taken in rounds (run 1 of every setting, then
 # run 2, ...), so that a slow drift of the machine spreads over all settings alike.
 #
 # Every run is 70 s: a 10 s warm-up, then 60 s measured. The common settings: 10,000
@@ -16,28 +15,27 @@
 # evenly spaced arrivals. indexd runs on CPUs 0-3 (or 0-1, where the label says 2cpu) and
 # the generator on CPUs 4-7.
 #
-# The result files go into the repo, so that the charts can be drawn from them. The rest
-# of each run (HDR log, server output, mutex profile, the script's output) goes to the
-# evidence folder outside it. Only 127.0.0.1 is used. Before each run, the script stops if
+# The result files go into the repo at the end, so that the charts can be drawn from
+# them; until then they are kept in the evidence folder. The rest of each run (HDR log,
+# server output, mutex profile, the script's output) stays in the evidence folder. Only 127.0.0.1 is used. Before each run, the script stops if
 # less than 3 GB of memory is available.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
-results="$root/bench/results/phase0"
-if [ -n "$(git status --porcelain -- cmd internal api go.mod go.sum tools/loadtest.sh)" ]; then
-  echo "baseline.sh: uncommitted changes in the code; results must come from a commit" >&2
+if [ -n "$(git status --porcelain)" ]; then
+  # Go marks a build from a tree with any uncommitted or untracked file as "with
+  # uncommitted changes". Results must come from a clean commit, so the tree must be clean.
+  echo "baseline.sh: the tree is not clean (commit or remove what git status shows)" >&2
   exit 1
 fi
 head="$(git rev-parse HEAD)"
-# Build and run from a fresh checkout of the commit. In this tree the result files are
-# untracked until committed, and Go marks a build from a tree with untracked files as
-# "with uncommitted changes", so every run after the first would carry that label.
-work="$(mktemp -d)"
-git worktree add -q --detach "$work/src" "$head"
-trap 'git worktree remove --force "$work/src"; rm -rf "$work"' EXIT
 windows="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
-evidence="$(wslpath "$windows")/geodispatch/evidence/$(date -u +%F)/baseline"
+base="$(wslpath "$windows")/geodispatch/evidence"
+evidence="$base/$(date -u +%F)/baseline"
+# Results are kept outside the repo while the runs go on, so that the tree stays clean,
+# and copied into bench/results/phase0 at the end, to be committed.
+results="$base/baseline-results/phase0"
 mkdir -p "$results" "$evidence"
 only=("$@")
 wanted() { # wanted <label>: no prefixes given, or the label starts with one of them
@@ -105,7 +103,7 @@ run_one() { # run_one <label> <run> <server cpus> <indexd flags> <loadgen flags.
   # shellcheck disable=SC2068 # the flags are words
   SERVER_CPUS="$cpus" LOADGEN_CPUS=4-7 SERVER_FLAGS="$sflags" GEODISPATCH_EVIDENCE="$tmp" \
     /usr/bin/time -v -o "$evidence/$label/run$n.time" \
-    bash "$work/src/tools/loadtest.sh" "$label-run$n" "${common[@]}" ${@//\{run\}/$n} > "$evidence/$label/run$n.txt" 2>&1 || status=$?
+    bash tools/loadtest.sh "$label-run$n" "${common[@]}" ${@//\{run\}/$n} > "$evidence/$label/run$n.txt" 2>&1 || status=$?
   local json
   json="$(ls "$tmp"/loadgen-*.json 2>/dev/null | head -1 || true)"
   if [ -z "$json" ]; then
@@ -148,4 +146,6 @@ PY
     break
   fi
 done
-echo "baseline.sh: done"
+mkdir -p "$root/bench/results/phase0"
+cp -r "$results"/. "$root/bench/results/phase0/"
+echo "baseline.sh: done; results copied into bench/results/phase0 (commit them before running again)"
