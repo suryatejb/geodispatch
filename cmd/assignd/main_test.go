@@ -262,8 +262,9 @@ func TestLostLogRefusesTheStart(t *testing.T) {
 	}
 }
 
-// The process refuses to start with an -id not in -peers, a relative -data, or a -data
-// on a memory file system, before it touches the data directory.
+// The process refuses to start with an -id not in -peers, a relative -data, a -data
+// on a memory file system, a relative -tmpfs-dir, or a -tmpfs-dir on a disk (the
+// marker's own check); the first four before it touches the directory refused.
 func TestStartRefusesBadArguments(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -300,7 +301,9 @@ func TestStartRefusesBadArguments(t *testing.T) {
 // The log's directory may not be the root of a file system, where lost+found would make
 // the log refuse to open; inside one, or not made yet, it may. Links are followed.
 func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
-	for _, root := range []string{"/", "/dev/shm"} {
+	// /dev/shm and its parent /dev both have inode 1, but /proc has inode 1 and its parent /
+	// has inode 2: only a check of the device as well refuses /proc.
+	for _, root := range []string{"/", "/dev/shm", "/proc"} {
 		if err := notAVolumeRoot(root); err == nil || !strings.Contains(err.Error(), "root of a file system") {
 			t.Errorf("%s, the root of a file system: %v", root, err)
 		}

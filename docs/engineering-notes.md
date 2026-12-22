@@ -2732,7 +2732,9 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
      XFS, btrfs, overlay, among others) is accepted. The
      second also refuses, conservatively, a directory bind-mounted from another file
      system and a btrfs subvolume; a bind mount within one file system is accepted.
-  3. It reads the boot ID and runs the marker's `Check`, keeping its lock until exit.
+  3. It refuses a relative `-tmpfs-dir`, makes that directory, reads the boot ID and
+     runs the marker's `Check`, which refuses a tmpfs directory not on a tmpfs, and
+     keeps the marker's lock until exit.
   4. It starts the replica, then serves Raft's messages on its peer address and the
      API on `-listen`.
 
@@ -2787,8 +2789,9 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   `TestBadListenAddressIsRefused`: and one given `-listen :50061`.
   `TestStartRefusesBadArguments`: and one given an `-id` not in `-peers`, a relative
   `-data`, a `-data` on tmpfs (so the process itself runs the directory checks), a
-  relative `-tmpfs-dir`, or a `-tmpfs-dir` on a disk (the marker's own check); a
-  refused start makes nothing in its directories.
+  relative `-tmpfs-dir`, or a `-tmpfs-dir` on a disk (the marker's own check). A start
+  refused for `-data` or a relative `-tmpfs-dir` makes nothing; an absolute
+  `-tmpfs-dir` not on a tmpfs is made, then refused.
 - `TestLogDirOnAVolumeRootIsRefused`: `/`, `/dev/shm` and a symlink to `/dev/shm`
   are refused; a directory inside a volume, one not made yet, and a symlink placed in
   `/dev/shm` that points inside a volume are accepted.
@@ -3061,6 +3064,27 @@ path where a known `wal.ErrUnsafe` exits without the marker.
 3. **`tmpfsDir` skipped the process tests without `/dev/shm`** (nit). Fixed: it
    fails, as `diskTempDir` does.
 4. **The package comment said every address defaults to 127.0.0.1** (nit): fixed.
+
+### After the tenth review
+
+A tenth independent review found no blocker, 1 point to fix and 3 nits, and again no
+path where a known `wal.ErrUnsafe` exits without the marker.
+
+1. **Two checks had no planted fault of their own** (that a relative `-tmpfs-dir` is
+   refused before it is made, and the process-level refusal of a `-tmpfs-dir` on a
+   disk). Fixed: a fault that makes the directory before the check, and one that
+   turns off the marker's tmpfs check, each run against the process test.
+2. **An absolute `-tmpfs-dir` not on a tmpfs is made before it is refused** (nit).
+   Answered: said so above; the marker's `Check` makes it to look at it.
+3. **The refusal test's comment** (nit): updated.
+4. **The start-up order left out the tmpfs directory** (nit): added.
+
+The planted-fault run on c2d5757 caught 60 of 61 faults. The miss was a volume-root
+check that compares only inodes: `/dev/shm` and its parent `/dev` both have inode 1, so
+that check still refused every root the test named. The test now also names `/proc`,
+whose inode (1) differs from its parent `/` (2), so only the device comparison refuses
+it. The run that shows this fault, and the two new ones, caught on the new commit has
+not been made yet.
 
 ### Not yet
 
