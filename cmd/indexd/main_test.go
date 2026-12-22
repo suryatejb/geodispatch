@@ -79,25 +79,23 @@ func TestSmoke(t *testing.T) {
 		t.Fatalf("query: %v, %v", found, err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+m[2]+"/metrics", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(r.Body)
-	_ = r.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
+	wants := []string{
 		"geodispatch_updates_applied_total 3",
 		"geodispatch_vehicles_indexed 3",
 		`geodispatch_rpc_duration_seconds_count{code="OK",method="/geodispatch.v1.QueryService/FindNearest"} 1`,
-	} {
-		if !strings.Contains(string(body), want) {
+	}
+	// gRPC times a call just after sending its reply, so the query's time can reach
+	// /metrics a moment after the reply reaches this test: read it again until it does, for
+	// up to 5 s.
+	var body string
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		body = metricsText(ctx, t, "http://"+m[2]+"/metrics")
+		if containsAll(body, wants) || time.Now().After(deadline) {
+			break
+		}
+	}
+	for _, want := range wants {
+		if !strings.Contains(body, want) {
 			t.Errorf("/metrics lacks %q", want)
 		}
 	}
@@ -218,4 +216,32 @@ func TestShutdownReportsNotServingFirst(t *testing.T) {
 	if len(rest) == 0 || rest[len(rest)-1] != "indexd: stopped" {
 		t.Errorf("no clean shutdown: %q", rest)
 	}
+}
+
+// metricsText returns the body of one GET of url.
+func metricsText(ctx context.Context, t *testing.T, url string) string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func containsAll(s string, parts []string) bool {
+	for _, p := range parts {
+		if !strings.Contains(s, p) {
+			return false
+		}
+	}
+	return true
 }
