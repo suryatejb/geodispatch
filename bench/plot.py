@@ -39,30 +39,38 @@ def caption(fig, text):
 def latency_by_k(summary):
     names = [n for n in ("k1", "k5", "k10", "k50") if n in summary["rows"]]
     rows = [summary["rows"][n] for n in names]
-    ks = [r["config"]["k"] for r in rows]
+    empty = [n for n in names if not summary["rows"][n]["valid_runs"]]
+    if empty:
+        raise SystemExit(f"plot.py: no valid run in {', '.join(empty)}; nothing honest to draw")
     fig, ax = plt.subplots(figsize=(7.5, 4.6))
-    fig.subplots_adjust(left=0.1, right=0.86, top=0.86, bottom=0.25)
-    for key, label, color in (("query_client_p50", "p50", BLUE), ("query_client_p99", "p99", ORANGE),
-                              ("query_client_p99_9", "p99.9", AQUA)):
+    fig.subplots_adjust(left=0.1, right=0.97, top=0.84, bottom=0.27)
+    width = 0.26
+    series = (("query_client_p50", "p50", BLUE), ("query_client_p99", "p99", ORANGE),
+              ("query_client_p99_9", "p99.9", AQUA))
+    for i, (key, label, color) in enumerate(series):
+        xs = [j + (i - 1) * width for j in range(len(rows))]
         ys = [r[key] for r in rows]
-        ax.plot(ks, ys, color=color, linewidth=2, marker="o", markersize=7,
-                markeredgecolor="white", markeredgewidth=2, label=label)
-        ax.annotate(f"{label}  {ys[-1]:.2f} ms", (ks[-1], ys[-1]), xytext=(8, 0), textcoords="offset points",
-                    va="center", color=TEXT)
-    ax.set_xscale("log")
-    ax.set_xticks(ks, [str(k) for k in ks])
-    ax.minorticks_off()
+        # A white edge leaves a gap between neighbouring bars.
+        ax.bar(xs, ys, width=width, color=color, edgecolor="white", linewidth=2, label=label, zorder=2)
+        for x, y, n in zip(xs, ys, names):
+            if n == "k10":  # values on the headline setting only
+                ax.annotate(f"{y:.2f}", (x, y), xytext=(0, 3), textcoords="offset points",
+                            ha="center", va="bottom", fontsize=8, color=TEXT)
+    ax.set_xticks(range(len(rows)), [f"k = {r['config']['k']}" for r in rows])
+    ax.grid(axis="x", visible=False)
+    ax.set_axisbelow(True)
     ax.set_ylim(bottom=0)
-    ax.set_xlabel("k (vehicles per query)")
     ax.set_ylabel("FindNearest latency (ms)")
-    ax.legend(loc="upper left", frameon=False)
+    ax.legend(loc="upper left", frameon=False, ncol=3)
     fig.suptitle("Nearest-k query latency by k", x=0.1, ha="left", fontsize=12, color=TEXT)
-    ax.set_title("2,000 queries/s with 10,000 updates/s; median of the valid runs", loc="left",
-                 fontsize=9, color=MUTED)
+    ax.set_title("2,000 queries/s with 10,000 updates/s; median of the valid runs; values shown at k = 10",
+                 loc="left", fontsize=9, color=MUTED)
     r = rows[0]
-    caption(fig, f"Latency from each request's scheduled time (open loop), measured by cmd/loadgen. One indexd, "
-                 f"CPUs {r['server_cpus']}, resolution {r['resolution']}; generator on CPUs {r['generator_cpus']}; "
-                 f"updates in batches of {r['batch']}; 60 s measured after a 10 s warm-up. Commits "
+    valid = ", ".join(f"k = {x['config']['k']}: {x['valid_runs']} of {x['runs']}" for x in rows)
+    caption(fig, f"Latency from each request's scheduled time (open loop), measured by cmd/loadgen; the targets are "
+                 f"a p99 under 20 ms and a p99.9 under 50 ms. One indexd on CPUs {r['server_cpus']}, resolution "
+                 f"{r['resolution']}; generator on CPUs {r['generator_cpus']}; updates in batches of {r['batch']}; "
+                 f"60 s measured after a 10 s warm-up, three runs each (valid: {valid}). Commits "
                  f"{', '.join(c[:7] for c in summary['commits'])}. Drawn by bench/plot.py from bench/results/phase0.")
     fig.savefig(os.path.join(CHARTS, "phase0-latency-by-k.png"), dpi=110)
     plt.close(fig)

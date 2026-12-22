@@ -31,8 +31,13 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 head="$(git rev-parse HEAD)"
-windows="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
-base="$(wslpath "$windows")/geodispatch/evidence"
+# BASELINE_EVIDENCE replaces the evidence folder, for the script's own tests.
+if [ -n "${BASELINE_EVIDENCE:-}" ]; then
+  base="$BASELINE_EVIDENCE"
+else
+  windows="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
+  base="$(wslpath "$windows")/geodispatch/evidence"
+fi
 evidence="$base/$(date -u +%F)/baseline"
 # Results are kept outside the repo while the runs go on, so that the tree stays clean,
 # and copied into bench/results/phase0 at the end, to be committed.
@@ -70,8 +75,10 @@ settings=(
   "res8-k10|0-3|-resolution 8|${headline[*]} -seed 1"
   "res10-k10|0-3|-resolution 10|${headline[*]} -seed 1"
 )
-# The update rate in steps, with the headline queries, until the server can't keep up.
-steps=(20000 40000 80000 160000 320000 640000 1280000)
+# The update rate in steps, with the headline queries, until the server can't keep up:
+# 20,000 updates/s, doubling each step. The cap keeps the run bounded: at 40,960,000
+# updates/s (409,600 calls/s) the generator's schedule alone takes about 230 MB.
+step_cap=40960000
 
 runs_of() { # runs_of <label>: how many runs a setting has
   case "$1" in overhead-4cpu-queries-noprof) echo 1 ;; *) echo 3 ;; esac
@@ -152,7 +159,7 @@ done
 
 # The steps go up until a step's median run is invalid: then the server (or, if its lag
 # says so, the generator) no longer keeps up, and higher steps are not run.
-for rate in "${steps[@]}"; do
+for ((rate = 20000; rate <= step_cap; rate *= 2)); do
   label="updates-$rate"
   wanted "$label" || continue
   for n in 1 2 3; do
@@ -169,6 +176,9 @@ PY
     break
   fi
 done
+if [ "$rate" -gt "$step_cap" ] && [ ${#only[@]} = 0 ]; then
+  echo "the server kept up at every step up to $step_cap updates/s"
+fi
 if [ ${#only[@]} -gt 0 ]; then
   echo "baseline.sh: done with the settings asked for; results stay in $results"
   exit 0

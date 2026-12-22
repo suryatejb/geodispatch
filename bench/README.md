@@ -4,10 +4,12 @@ The Phase 0 baseline: one `indexd` on one machine, driven by the open-loop load 
 
 | File | What it is |
 |---|---|
-| `baseline.sh` | Runs every setting of the baseline, three times each (in WSL or Linux). It is resumable: a run whose result is already saved, from a commit with the same code, is skipped |
-| `summarize.py` | Reads the result files and writes `results/phase0/summary.md` and `summary.json`: medians of the valid runs, the profiling-overhead check and the lock rule |
+| `baseline.sh` | Runs every setting of the baseline, three times each (in WSL or Linux). It is resumable: a run whose result is already saved, from a clean commit with the same code, is skipped |
+| `summarize.py` | Reads the result files and writes `results/phase0/summary.md` and `summary.json`: medians of the valid runs, the profiling-overhead check and the lock rule. It refuses a result whose two programs weren't built from one clean commit, or that was built with fault injection |
+| `test_summarize.py` | Tests of those rules on made-up results, run in CI |
 | `plot.py` | Draws the charts in `charts/` from `summary.json` and the result files |
 | `results/phase0/<setting>/run<N>.json` | One file per run, as `cmd/loadgen` wrote it: the settings, the server's own description, rates, latencies, per-second counts |
+| `charts/` | The charts, drawn by `plot.py` |
 
 To repeat it:
 
@@ -16,6 +18,12 @@ bash bench/baseline.sh            # about 75 minutes; or give a setting's name p
 python bench/summarize.py
 python bench/plot.py              # needs matplotlib (requirements.txt)
 ```
+
+`baseline.sh` needs a clean tree, because Go marks a build from a tree with any
+uncommitted or untracked file, and a result must name the commit it came from. While it
+runs, the results are kept in the evidence folder (or in `$BASELINE_EVIDENCE`, which its
+tests use), and it stops if the tree or the commit changes. A full run copies them into
+`results/phase0` at the end, to be committed.
 
 The rules the results are judged by were written down before the runs, in
 `docs/engineering-notes.md` (2026-12-21, "decided before the baseline", and 2026-12-22).

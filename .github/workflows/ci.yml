@@ -12,6 +12,8 @@
 #   security  secret scan of the whole history (gitleaks), and known vulnerabilities the
 #             code can reach (govulncheck); accepted ones are in .vulnaccept
 #   docs      Markdown links, and a lint of this workflow (actionlint)
+#   bench     the tests of the baseline's summary rules (bench/test_*.py), and a syntax
+#             check of the baseline script
 #
 # Actions are pinned to commit SHAs. Go comes from .github/actions/go, at the version in
 # go.mod, checked against tools/go.sha256. Other tools come from tools/install-tools.sh,
@@ -187,3 +189,16 @@ jobs:
         run: |
           bash tools/install-tools.sh actionlint
           .tools/bin/actionlint -color
+
+  bench:
+    name: Baseline summary rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests of the summary rules (fails if none run)
+        run: python3 -m unittest discover -v -s bench -p "test_*.py"
+      - name: The baseline script parses
+        run: bash -n bench/baseline.sh
