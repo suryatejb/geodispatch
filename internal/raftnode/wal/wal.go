@@ -184,7 +184,7 @@ func (l *Log) open(create bool) (State, error) {
 	if len(segs) == 0 {
 		switch {
 		case len(snaps) > 0:
-			return State{}, fmt.Errorf("%w: there are snapshots but no segment", ErrCorrupt)
+			return State{}, fmt.Errorf("%w: %w", ErrCorrupt, errSnapsWithoutSegment)
 		case !create:
 			return State{}, fmt.Errorf("%w in %s", ErrNoLog, l.dir)
 		}
@@ -211,23 +211,23 @@ func classify(names []string) (segs []uint64, snaps []Snap, tmps []string, err e
 		case strings.HasSuffix(name, tmpSuffix):
 			// Only the log's own: a segment's or a snapshot's name, then the suffix.
 			if _, _, _, err := classify([]string{strings.TrimSuffix(name, tmpSuffix)}); err != nil || strings.Count(name, tmpSuffix) > 1 {
-				return nil, nil, nil, fmt.Errorf("%w: unexpected file %s", ErrCorrupt, name)
+				return nil, nil, nil, fmt.Errorf("%w: %w: %s", ErrCorrupt, errUnexpectedFile, name)
 			}
 			tmps = append(tmps, name)
 		case strings.HasSuffix(name, segSuffix):
 			seq, err := strconv.ParseUint(strings.TrimSuffix(name, segSuffix), 16, 64)
 			if err != nil || name != segName(seq) {
-				return nil, nil, nil, fmt.Errorf("%w: unexpected file %s", ErrCorrupt, name)
+				return nil, nil, nil, fmt.Errorf("%w: %w: %s", ErrCorrupt, errUnexpectedFile, name)
 			}
 			segs = append(segs, seq)
 		case strings.HasSuffix(name, snapSuffix):
 			var s Snap
 			if _, err := fmt.Sscanf(name, "%016x-%016x"+snapSuffix, &s.Term, &s.Index); err != nil || name != snapFile(s) {
-				return nil, nil, nil, fmt.Errorf("%w: unexpected file %s", ErrCorrupt, name)
+				return nil, nil, nil, fmt.Errorf("%w: %w: %s", ErrCorrupt, errUnexpectedFile, name)
 			}
 			snaps = append(snaps, s)
 		default:
-			return nil, nil, nil, fmt.Errorf("%w: unexpected file %s", ErrCorrupt, name)
+			return nil, nil, nil, fmt.Errorf("%w: %w: %s", ErrCorrupt, errUnexpectedFile, name)
 		}
 	}
 	return segs, snaps, tmps, nil
@@ -286,7 +286,7 @@ func (l *Log) replay(segs []uint64) (fix, error) {
 		}
 		if len(recs) == 0 {
 			if !last {
-				return fix{}, fmt.Errorf("%w: segment %s is empty, and it is not the last", ErrCorrupt, segName(seq))
+				return fix{}, fmt.Errorf("%w: %w: %s", ErrCorrupt, errEmptySegment, segName(seq))
 			}
 			// The last segment was being created when the replica crashed. It holds
 			// nothing that was acknowledged.
@@ -294,8 +294,11 @@ func (l *Log) replay(segs []uint64) (fix, error) {
 			continue
 		}
 		h, err := decodeHeader(recs[0])
-		if err != nil || h.seq != seq {
-			return fix{}, fmt.Errorf("%w: segment %s has a bad header", ErrCorrupt, segName(seq))
+		if err == nil && h.seq != seq {
+			err = fmt.Errorf("%w: segment %s", errWrongSegment, segName(h.seq))
+		}
+		if err != nil {
+			return fix{}, fmt.Errorf("%w: segment %s has a bad header: %w", ErrCorrupt, segName(seq), err)
 		}
 		if h.base {
 			start = len(ps)
@@ -305,14 +308,14 @@ func (l *Log) replay(segs []uint64) (fix, error) {
 	if len(ps) == 0 {
 		// A crash can't leave this: the first segment and every base segment are written
 		// atomically, and a later one is created only while they exist.
-		return fix{}, fmt.Errorf("%w: no segment holds a valid frame", ErrCorrupt)
+		return fix{}, fmt.Errorf("%w: %w", ErrCorrupt, errNoValidFrame)
 	}
 	if first, _ := decodeHeader(ps[start].recs[0]); !first.base {
-		return fix{}, fmt.Errorf("%w: segment %s is the oldest but not a base segment", ErrCorrupt, segName(ps[start].seq))
+		return fix{}, fmt.Errorf("%w: %w: %s", ErrCorrupt, errNotBase, segName(ps[start].seq))
 	}
 	for i, p := range ps[start:] {
 		if p.seq != ps[start].seq+uint64(i) {
-			return fix{}, fmt.Errorf("%w: segment %s is missing", ErrCorrupt, segName(ps[start].seq+uint64(i)))
+			return fix{}, fmt.Errorf("%w: %w: %s", ErrCorrupt, errMissingSegment, segName(ps[start].seq+uint64(i)))
 		}
 		for _, r := range p.recs[1:] {
 			if err := l.apply(r); err != nil {
@@ -403,7 +406,7 @@ func (l *Log) apply(r record) error {
 		}
 		return l.setSnap(s)
 	default:
-		return fmt.Errorf("record of type %d", r.typ)
+		return fmt.Errorf("%w: %d", errUnknownRecord, r.typ)
 	}
 }
 
@@ -441,7 +444,7 @@ func (l *Log) Save(hs HardState, ents []Entry) error {
 		fb.add(recState, encodeState(hs))
 	}
 	if fb.Len() > maxFrame {
-		return fmt.Errorf("wal: a Save of %d bytes; the limit is %d, so save fewer entries at once", fb.Len(), maxFrame)
+		return fmt.Errorf("%w: %d bytes; the limit is %d, so save fewer entries at once", errSaveTooBig, fb.Len(), maxFrame)
 	}
 	if err := l.write(fb.frame(l.seq, uint64(l.size))); err != nil { //nolint:gosec // G115: a size is never negative
 		return err
@@ -527,7 +530,7 @@ func (l *Log) Close() error {
 	}
 	l.f, l.lock = nil, nil
 	if l.err == nil { // an earlier failure, ErrUnsafe above all, stays the answer
-		l.err = errors.New("wal: log is closed")
+		l.err = errClosed
 	}
 	return err
 }
@@ -669,13 +672,13 @@ func (l *Log) writeFileAtomic(name string, b []byte) error {
 func (l *Log) checkState(hs HardState, last uint64) error {
 	switch {
 	case hs.Term < l.hs.Term:
-		return fmt.Errorf("term %d after %d", hs.Term, l.hs.Term)
+		return fmt.Errorf("%w: term %d after %d", errTermBack, hs.Term, l.hs.Term)
 	case hs.Term == l.hs.Term && l.hs.Vote != 0 && hs.Vote != l.hs.Vote:
-		return fmt.Errorf("vote for %d in term %d, after a vote for %d", hs.Vote, hs.Term, l.hs.Vote)
+		return fmt.Errorf("%w: a vote for %d in term %d, after a vote for %d", errSecondVote, hs.Vote, hs.Term, l.hs.Vote)
 	case hs.Commit < l.hs.Commit:
-		return fmt.Errorf("commit %d after %d", hs.Commit, l.hs.Commit)
+		return fmt.Errorf("%w: commit %d after %d", errCommitBack, hs.Commit, l.hs.Commit)
 	case hs.Commit > last:
-		return fmt.Errorf("commit %d past the last entry %d", hs.Commit, last)
+		return fmt.Errorf("%w: commit %d, last entry %d", errCommitPastEnd, hs.Commit, last)
 	}
 	return nil
 }
@@ -701,15 +704,15 @@ func (l *Log) plan(ents []Entry) (plan, error) {
 		last := p.last(l.snap.Index)
 		switch {
 		case len(e.Data) > maxData:
-			return plan{}, fmt.Errorf("entry %d has %d bytes; the limit is %d", e.Index, len(e.Data), maxData)
+			return plan{}, fmt.Errorf("%w: entry %d has %d bytes; the limit is %d", errEntryTooBig, e.Index, len(e.Data), maxData)
 		case e.Term == 0:
-			return plan{}, fmt.Errorf("entry %d has term 0", e.Index)
+			return plan{}, fmt.Errorf("%w: entry %d", errTermZero, e.Index)
 		case before != 0 && e.Index != before+1:
-			return plan{}, fmt.Errorf("entry %d after %d", e.Index, before)
+			return plan{}, fmt.Errorf("%w: entry %d after %d", errOutOfOrder, e.Index, before)
 		case e.Index <= l.snap.Index:
-			return plan{}, fmt.Errorf("entry %d is in the snapshot, which ends at %d", e.Index, l.snap.Index)
+			return plan{}, fmt.Errorf("%w: entry %d, and the snapshot ends at %d", errInSnapshot, e.Index, l.snap.Index)
 		case e.Index > last+1:
-			return plan{}, fmt.Errorf("entry %d leaves a gap after %d", e.Index, last)
+			return plan{}, fmt.Errorf("%w: entry %d after %d", errGap, e.Index, last)
 		}
 		// The term of the entry before e, as the log will be once the entries before e
 		// are in.
@@ -721,7 +724,7 @@ func (l *Log) plan(ents []Entry) (plan, error) {
 			prev = l.ents[k-1].Term
 		}
 		if e.Term < prev {
-			return plan{}, fmt.Errorf("entry %d has term %d, after term %d", e.Index, e.Term, prev)
+			return plan{}, fmt.Errorf("%w: entry %d has term %d, after term %d", errEntryTermBack, e.Index, e.Term, prev)
 		}
 		before = e.Index
 		if len(p.add) == 0 && e.Index <= last {
@@ -730,7 +733,7 @@ func (l *Log) plan(ents []Entry) (plan, error) {
 				continue // written again unchanged, as Compact or a retried Save does
 			}
 			if e.Index <= l.hs.Commit {
-				return plan{}, fmt.Errorf("entry %d would change, but it is committed (commit %d)", e.Index, l.hs.Commit)
+				return plan{}, fmt.Errorf("%w: entry %d (commit %d)", errCommittedChanged, e.Index, l.hs.Commit)
 			}
 			p.keep = e.Index - l.snap.Index - 1
 		}
@@ -750,11 +753,11 @@ func (l *Log) plan(ents []Entry) (plan, error) {
 func (l *Log) setSnap(s Snap) error {
 	switch {
 	case s.Index == 0 || s.Term == 0:
-		return fmt.Errorf("snapshot at index %d, term %d", s.Index, s.Term)
+		return fmt.Errorf("%w: index %d, term %d", errSnapZero, s.Index, s.Term)
 	case s.Index < l.snap.Index || (s.Index == l.snap.Index && s != l.snap):
-		return fmt.Errorf("snapshot at %d after one at %d", s.Index, l.snap.Index)
+		return fmt.Errorf("%w: a snapshot at %d after one at %d", errSnapBack, s.Index, l.snap.Index)
 	case s.Index <= l.hs.Commit && s.Index <= l.lastIndex() && l.termAt(s.Index) != s.Term:
-		return fmt.Errorf("snapshot at %d has term %d; the committed entry there has %d", s.Index, s.Term, l.termAt(s.Index))
+		return fmt.Errorf("%w: the snapshot at %d has term %d, the committed entry there %d", errSnapAgainstCommit, s.Index, s.Term, l.termAt(s.Index))
 	}
 	if s.Index <= l.lastIndex() && l.termAt(s.Index) == s.Term {
 		l.ents = l.ents[s.Index-l.snap.Index:]
@@ -785,10 +788,10 @@ func (l *Log) snapName(s Snap) string { return path.Join(l.dir, snapFile(s)) }
 func (l *Log) readSnapshot(s Snap) ([]byte, error) {
 	b, err := l.fs.ReadFile(l.snapName(s))
 	if err != nil {
-		return nil, fmt.Errorf("%w: the snapshot the log names: %w", ErrCorrupt, err)
+		return nil, fmt.Errorf("%w: %w: %s: %w", ErrCorrupt, errSnapshotUnreadable, snapFile(s), err)
 	}
 	if len(b) < 4 || crc32.Checksum(b[4:], castagnoli) != binary.LittleEndian.Uint32(b) {
-		return nil, fmt.Errorf("%w: snapshot %s fails its checksum", ErrCorrupt, snapFile(s))
+		return nil, fmt.Errorf("%w: %w: %s", ErrCorrupt, errSnapshotChecksum, snapFile(s))
 	}
 	return b[4:], nil
 }
