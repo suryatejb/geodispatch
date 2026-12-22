@@ -531,6 +531,14 @@ func TestStartRefusals(t *testing.T) {
 	if _, err := Start(cfg); err == nil || !strings.Contains(err.Error(), "is missing") {
 		t.Fatalf("the rules file missing, not new: %v, want a refusal", err)
 	}
+	asNew := cfg
+	asNew.New, asNew.Rules.Lease = true, cfg.Rules.Lease*3
+	if _, err := Start(asNew); !errors.Is(err, ErrNotNew) {
+		t.Fatalf("the rules file missing, started as new with other rules: %v, want ErrNotNew", err)
+	}
+	if _, err := os.Stat(rules); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused new start recorded rules: %v", err)
+	}
 	if err := os.WriteFile(rules, saved, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -848,7 +856,8 @@ func TestProposeTimeoutBoundsAWait(t *testing.T) {
 
 // A leader cut off from the others steps down (CheckQuorum), and a proposal waiting
 // on it learns that its outcome is unknown, long before its own deadline. Retried
-// through the new leader with the same command, it is applied once.
+// through the new leader with the same command, it is applied; a first retry that
+// finds it applied already (STALE_SEQ) fails the test.
 func TestCutOffLeaderStepsDown(t *testing.T) {
 	c := newCluster(t, 14, assign.DefaultConfig, never)
 	old := c.leader()
@@ -938,9 +947,10 @@ func TestSnapshotIsRefused(t *testing.T) {
 	}
 }
 
-// A new replica's first start, cut short at any point, can be done again with New: after
-// the rules are recorded, and after the log is created but before Raft's first state
-// reaches it. A new start refused for other rules leaves no log behind.
+// A new replica's first start, cut short after its log is created and closed but before
+// Raft's first state reaches it, with or without its rules recorded, can be done again
+// with New. A new start refused for other rules leaves no log behind. (A crash inside
+// the log's creation is the log's own tests' concern.)
 func TestCutShortNewStartCanBeRedone(t *testing.T) {
 	newConfig := func(dir string) Config {
 		return Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
@@ -958,24 +968,22 @@ func TestCutShortNewStartCanBeRedone(t *testing.T) {
 		}
 	}
 
-	rulesOnly := newConfig(t.TempDir())
-	if err := checkRules(rulesOnly.StateDir, rulesOnly.Rules, true); err != nil {
-		t.Fatal(err)
+	for _, recorded := range []bool{false, true} {
+		cfg := newConfig(t.TempDir())
+		st, err := OpenStorage(cfg.FS, cfg.LogDir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if recorded {
+			if err := checkRules(cfg.StateDir, cfg.Rules, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		startAndLead(cfg)
 	}
-	startAndLead(rulesOnly)
-
-	emptyLog := newConfig(t.TempDir())
-	if err := checkRules(emptyLog.StateDir, emptyLog.Rules, true); err != nil {
-		t.Fatal(err)
-	}
-	st, err := OpenStorage(emptyLog.FS, emptyLog.LogDir, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	startAndLead(emptyLog)
 
 	stale := newConfig(t.TempDir())
 	old := stale.Rules

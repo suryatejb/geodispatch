@@ -178,13 +178,14 @@ func Start(cfg Config) (*Node, error) {
 	if _, err := rand.Read(nb[:]); err != nil {
 		return nil, err
 	}
-	// A new replica records its rules before it creates its log, so that a start cut
-	// short at any point can be done again with New: the rules are then the same, and a
-	// log that holds nothing yet still counts as new. A refused new start (other rules)
-	// leaves no log behind. A replica that is not new opens its log first, so that one
-	// whose log is lost gets ErrNoLog, whatever else it lost.
+	// A new replica first compares its rules with any recorded (other rules refuse the
+	// start before a log is made), then creates its log (a log that holds state
+	// refuses it, ErrNotNew, before anything is written), and only then records its
+	// rules. A start cut short before Raft's first state reaches the log can be done
+	// again as new: the log holds nothing yet. A replica that is not new opens its log
+	// first, so that one whose log is lost gets ErrNoLog, whatever else it lost.
 	if cfg.New {
-		if err := checkRules(cfg.StateDir, cfg.Rules, true); err != nil {
+		if _, err := compareRules(cfg.StateDir, cfg.Rules); err != nil {
 			return nil, err
 		}
 	}
@@ -192,10 +193,8 @@ func Start(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.New {
-		if err := checkRules(cfg.StateDir, cfg.Rules, false); err != nil {
-			return nil, errors.Join(err, st.Close())
-		}
+	if err := checkRules(cfg.StateDir, cfg.Rules, cfg.New); err != nil {
+		return nil, errors.Join(err, st.Close())
 	}
 	rn, err := raft.NewRawNode(&raft.Config{
 		ID: cfg.ID, ElectionTick: 10, HeartbeatTick: 1, Storage: st,
@@ -250,26 +249,41 @@ func within(dir, base string) bool {
 // checkRules records the timing rules in the state directory when the replica is new,
 // and otherwise refuses rules other than the recorded ones.
 func checkRules(dir string, rules assign.Config, isNew bool) error {
+	missing, err := compareRules(dir, rules)
+	switch {
+	case err != nil || !missing:
+		return err
+	case !isNew:
+		return fmt.Errorf("raftnode: %s is missing, and the replica is not new", filepath.Join(dir, rulesFile))
+	}
 	want, err := json.Marshal(rules)
 	if err != nil {
 		return err
-	}
-	name := filepath.Join(dir, rulesFile)
-	got, err := os.ReadFile(filepath.Clean(name))
-	switch {
-	case err == nil && string(got) == string(want):
-		return nil
-	case err == nil:
-		return fmt.Errorf("%w: %s holds %s; started with %s", ErrOtherRules, name, got, want)
-	case !errors.Is(err, os.ErrNotExist):
-		return err
-	case !isNew:
-		return fmt.Errorf("raftnode: %s is missing, and the replica is not new", name)
 	}
 	if err := mkdirSynced(dir); err != nil {
 		return err
 	}
 	return writeSynced(dir, rulesFile, want)
+}
+
+// compareRules compares the recorded rules with rules, writing nothing: ErrOtherRules
+// if they differ, missing if none are recorded.
+func compareRules(dir string, rules assign.Config) (missing bool, err error) {
+	want, err := json.Marshal(rules)
+	if err != nil {
+		return false, err
+	}
+	name := filepath.Join(dir, rulesFile)
+	got, err := os.ReadFile(filepath.Clean(name))
+	switch {
+	case err == nil && string(got) == string(want):
+		return false, nil
+	case err == nil:
+		return false, fmt.Errorf("%w: %s holds %s; started with %s", ErrOtherRules, name, got, want)
+	case errors.Is(err, os.ErrNotExist):
+		return true, nil
+	}
+	return false, err
 }
 
 // mkdirSynced makes dir and its missing parents, syncing the parent of each one made,

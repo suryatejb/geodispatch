@@ -246,13 +246,18 @@ func TestAcknowledgedCommandsSurviveAPowerCut(t *testing.T) {
 				res, err := n.Propose(ctx, update(v))
 				cancel()
 				switch {
-				case sw.off.Load() || errors.Is(err, ErrStopped):
-					return
-				case err != nil:
-					continue // no leader for a moment, or the outcome is unknown: not acknowledged
-				case res.Code != assign.OK || res.Vehicle == nil || res.Vehicle.ID != v:
+				case err == nil && (res.Code != assign.OK || res.Vehicle == nil || res.Vehicle.ID != v):
 					t.Errorf("update %s: %+v", v, res)
 					return
+				case err == nil: // acknowledged, even if the power went off just after
+				case sw.off.Load():
+					return
+				case errors.Is(err, ErrStopped):
+					t.Errorf("the replica stopped before the cut: %v", n.Err())
+					return
+				default: // no leader for a moment, or the outcome is unknown: not acknowledged
+					time.Sleep(testTick)
+					continue
 				}
 				mu.Lock()
 				acked = append(acked, v)

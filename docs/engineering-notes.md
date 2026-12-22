@@ -2283,10 +2283,11 @@ it.
 
 - `Start(cfg)` checks the configuration (the replica is one of `Peers`, no peer is 0
   or given twice, the log and state directories are absolute and neither is inside the
-  other; `ErrBadConfig` otherwise). A new replica then records its timing rules and
-  creates its log; a replica that is not new opens its log (so a lost log gets
-  `ErrNoLog`) and then checks its rules. A replica started as new while its log holds
-  state gets `ErrNotNew`. A new replica bootstraps the group from `Peers`.
+  other; `ErrBadConfig` otherwise). A new replica then compares its timing rules with
+  any recorded (`ErrOtherRules`), creates its log (`ErrNotNew` if the log holds
+  state), and only then records its rules; nothing is written before both checks
+  pass. A replica that is not new opens its log (so a lost log gets `ErrNoLog`) and
+  then checks its rules. A new replica bootstraps the group from `Peers`.
 - One goroutine owns Raft and the state machine. Each Ready is handled in this order:
   it is made durable (`Persist`), then its messages are sent, then its committed
   entries are applied, then the waiting proposals end if the leader or the term
@@ -2382,12 +2383,13 @@ Three replicas in one process, on real logs in temporary directories, with a tic
   truncations as durable at once, and keeps directories; it is in `power_test.go`.)
 - `TestCutOffLeaderStepsDown`: a leader cut off from the others steps down, and the
   proposal waiting on it (with a 10 s deadline) gets `ErrOutcomeUnknown` within 3 s.
-  Retried through the new leader, it is applied; the cut-off try had not been, since
-  a first try answered `STALE_SEQ` fails the test.
+  Retried through the new leader, it is applied; a first retry that finds it applied
+  already (`STALE_SEQ`) fails the test.
 - `TestCutShortNewStartCanBeRedone`: a new replica's first start, cut short after its
-  rules are recorded, or after its log is created but before Raft's first state
-  reaches it, starts again as new and leads; a new start refused for other rules
-  leaves no log behind.
+  log is created and closed but before Raft's first state reaches it, with or without
+  its rules recorded, starts again as new and leads; a new start refused for other
+  rules leaves no log behind. A crash inside the log's creation is the log's own
+  tests' concern.
 - `TestRejoiningReplicaKeepsTheTerm`: a follower cut off for 1 s (five to ten election
   timeouts) comes back without changing the term or the leader.
 - `TestProposeTimeoutBoundsAWait`: a follower's proposal with no deadline, forwarded
@@ -2449,12 +2451,14 @@ to fix:
    a missing log or rules file refused them anyway. Start's checks now return
    `ErrBadConfig`, and the test asserts it (this was also found by the planted faults,
    and fixed before the review's answer).
-2. A new replica's first start cut short between creating its log and recording its
-   rules could not be started again, as new or not, without wiping it by hand; and a
-   new start refused for other rules left a log behind. A new replica now records its
-   rules first. A start cut short later, after the log is created but before Raft's
-   first state reaches it, leaves a log that holds nothing, which still counts as new.
-   `TestCutShortNewStartCanBeRedone` covers all three.
+2. The review said a new replica's first start, cut short between creating its log and
+   recording its rules, could not be started again without wiping it by hand, and
+   that a new start refused for other rules left a log behind. I changed the order so
+   that a new replica recorded its rules first. The third review showed that this was
+   wrong twice over: a log that holds nothing yet already counts as new, so the cut
+   start could be redone all along; and recording the rules first let a refused new
+   start write rules for a replica that is not new. The order is now the one under
+   "How it works", and the third review's section says what each test shows.
 3. The power-cut file system might let writes bypass the switch through methods it
    does not override. It does not: `wal.File` has only `Write`, `Sync` and `Close`, and
    of `wal.FS`'s methods the ones it does not override are reads, `MkdirAll` (whose
@@ -2483,6 +2487,39 @@ The smaller points:
   header is not counted against it.
 - `TestMessagesFollowTheLog` checks the log as the loop sees it after `Persist`, not
   the disk; a sync that is missing is the power-cut test's to catch.
+
+### After the third review
+
+A third independent review, of the second round of fixes, found no blocker and three
+things to fix:
+
+1. With the rules recorded before the log, a new start refused with `ErrNotNew` had
+   already written the rules file. A replica that is not new and had lost only its
+   rules file (which refuses its start) could then be given other rules by one wrong
+   start as new, and would replay its log with another lease. Now a new replica
+   compares its rules first, writing nothing, then opens its log, and records the
+   rules only once the log is accepted as new. `TestStartRefusals` starts such a
+   replica as new with other rules: it gets `ErrNotNew`, and no rules file appears.
+2. The power-cut test checked whether the power was off before it recorded a
+   successful result, so a command acknowledged just before the cut could go
+   unrecorded and unchecked. A successful result is now recorded first.
+3. My notes from the second review claimed more than the test showed (see item 2
+   there, now corrected). `TestCutShortNewStartCanBeRedone` shows that a start cut
+   short after the log is created and closed, with or without its rules, can be redone
+   as new, which was true before any of these changes; only its last case (other rules
+   recorded: refused, and no log made) depends on the order.
+
+The smaller points:
+
+- Once Raft's first state has reached the log, a start cut short can't be redone as
+  new (`ErrNotNew`); the replica is then started as not new, which no test covers
+  yet. The comment in `Start` now says only what holds.
+- A replica that is not new, started as new with other rules, now gets `ErrOtherRules`
+  rather than `ErrNotNew`; either refuses it, and the notes say which comes first.
+- The power-cut test's callers now wait a tick after an error, and report the
+  replica's own error if it stops before the cut.
+- The cut-off leader test's comment said "applied once"; it now says what the test
+  shows.
 
 ### Not yet
 
