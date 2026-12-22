@@ -79,8 +79,8 @@ func notAVolumeRoot(dir string) error {
 
 // notLocal names the file systems the log refuses, by statfs(2) magic number: memory
 // file systems, whose files no power cut leaves; network file systems, shared-disk
-// cluster or parallel file systems, and user-space (FUSE) or hypervisor-shared ones
-// (vboxsf, virtiofs), whose rules
+// cluster or parallel file systems, and user-space (FUSE, which virtiofs reports too)
+// or hypervisor-shared (vboxsf) ones, whose rules
 // for syncing files and directories, and for flock(2), are not a local disk's.
 var notLocal = map[uint32]string{
 	0x01021994: "tmpfs", 0x858458f6: "ramfs",
@@ -88,7 +88,7 @@ var notLocal = map[uint32]string{
 	0x00c36400: "Ceph", 0x5346414f: "AFS", 0x6b414653: "kAFS", 0x0bd00bd0: "Lustre", 0x73757245: "Coda",
 	0x47504653: "GPFS", 0x7461636f: "OCFS2", 0x01161970: "GFS2",
 	0x20030528: "OrangeFS", 0x19830326: "BeeGFS",
-	0x65735546: "FUSE", 0x786f4256: "vboxsf", 0x6a656a63: "virtiofs",
+	0x65735546: "FUSE", 0x786f4256: "vboxsf",
 }
 
 // fsType returns the statfs(2) magic number of the file system dir is on.

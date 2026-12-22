@@ -107,3 +107,76 @@ func TestParsePeers(t *testing.T) {
 		}
 	}
 }
+
+// Each call becomes the command it names, with every field of its request.
+func TestRequestsMapToCommands(t *testing.T) {
+	var got assign.Command
+	s := &service{node: proposeFunc(func(_ context.Context, c assign.Command) (assign.Result, error) {
+		got = c
+		return assign.Result{Code: assign.OK}, nil
+	})}
+	ctx := context.Background()
+	for _, c := range []struct {
+		call func() error
+		want assign.Command
+	}{
+		{func() error {
+			_, err := s.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "v", Seq: 7, Status: geov1.SelfStatus_SELF_STATUS_OFFLINE})
+			return err
+		}, assign.Command{Kind: assign.UpdateVehicle, VehicleID: "v", Seq: 7, Status: assign.Offline}},
+		{func() error {
+			_, err := s.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "v", Seq: 8, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
+			return err
+		}, assign.Command{Kind: assign.UpdateVehicle, VehicleID: "v", Seq: 8, Status: assign.Available}},
+		{func() error {
+			_, err := s.Assign(ctx, &geov1.AssignRequest{VehicleId: "v", ExpectedVersion: 3, RiderId: "r", IdempotencyKey: "k"})
+			return err
+		}, assign.Command{Kind: assign.Assign, VehicleID: "v", ExpectedVersion: 3, RiderID: "r", IdempotencyKey: "k"}},
+		{func() error {
+			_, err := s.Renew(ctx, &geov1.RenewRequest{AssignmentId: "a", FencingToken: 9})
+			return err
+		}, assign.Command{Kind: assign.Renew, AssignmentID: "a", FencingToken: 9}},
+		{func() error {
+			_, err := s.Complete(ctx, &geov1.CompleteRequest{AssignmentId: "a", FencingToken: 9, IdempotencyKey: "k2"})
+			return err
+		}, assign.Command{Kind: assign.Complete, AssignmentID: "a", FencingToken: 9, IdempotencyKey: "k2"}},
+	} {
+		got = assign.Command{}
+		if err := c.call(); err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Errorf("proposed %+v, want %+v", got, c.want)
+		}
+	}
+}
+
+// A result reaches the client with every field: the code, the reason, the vehicle's
+// version, whether it was a retry, and both assignments, each whole.
+func TestResultMapsEveryField(t *testing.T) {
+	a := &assign.Assignment{ID: "a1", RiderID: "r1", VehicleID: "v1", FencingToken: 4, LeaseExpiry: 1234, State: assign.Completed}
+	cur := &assign.Assignment{ID: "a2", RiderID: "r2", VehicleID: "v1", FencingToken: 5, LeaseExpiry: 5678, State: assign.Active}
+	s := &service{node: proposeFunc(func(context.Context, assign.Command) (assign.Result, error) {
+		return assign.Result{Code: assign.Conflict, Reason: "taken", Vehicle: &assign.Vehicle{ID: "v1", Version: 6},
+			Assignment: a, Current: cur, Retried: true}, nil
+	})}
+	resp, err := s.Assign(context.Background(), &geov1.AssignRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := resp.GetResult()
+	if r.GetCode() != geov1.ResultCode_RESULT_CODE_CONFLICT || r.GetReason() != "taken" || r.GetVehicleVersion() != 6 || !r.GetRetried() {
+		t.Errorf("result %v", r)
+	}
+	for _, c := range []struct {
+		got  *geov1.Assignment
+		want *assign.Assignment
+		st   geov1.AssignmentState
+	}{{r.GetAssignment(), a, geov1.AssignmentState_ASSIGNMENT_STATE_COMPLETED}, {r.GetCurrent(), cur, geov1.AssignmentState_ASSIGNMENT_STATE_ACTIVE}} {
+		g, w := c.got, c.want
+		if g.GetId() != w.ID || g.GetRiderId() != w.RiderID || g.GetVehicleId() != w.VehicleID || g.GetFencingToken() != w.FencingToken ||
+			g.GetLeaseExpiryUnixNano() != w.LeaseExpiry || g.GetState() != c.st {
+			t.Errorf("assignment %v, want %+v", g, w)
+		}
+	}
+}

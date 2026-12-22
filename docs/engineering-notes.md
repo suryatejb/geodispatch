@@ -2727,7 +2727,7 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
      number: a memory file system (tmpfs, ramfs), whose files no power cut leaves; a
      network one (NFS, SMB, CIFS, SMB2, 9P, Ceph, AFS, kAFS, Lustre, Coda); a
      shared-disk cluster or parallel one (OCFS2, GFS2, GPFS, OrangeFS, BeeGFS); or a
-     user-space or hypervisor-shared one (FUSE, vboxsf, virtiofs). The state directory, which holds the rules file and the marker's
+     user-space or hypervisor-shared one (FUSE, which virtiofs also reports; vboxsf). The state directory, which holds the rules file and the marker's
      copy on disk, must be on a local disk too. A file system not in that list (ext4,
      XFS, btrfs, overlay, among others) is accepted. The
      second also refuses, conservatively, a directory bind-mounted from another file
@@ -2788,17 +2788,19 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
 - `TestLogDirOnAVolumeRootIsRefused`: `/`, `/dev/shm` and a symlink to `/dev/shm`
   are refused; a directory inside a volume, one not made yet, and a symlink placed in
   `/dev/shm` that points inside a volume are accepted.
-- `TestLogDirNotOnALocalDiskIsRefused`: a file system with the magic number of NFS,
-  CIFS, SMB2, SMB, 9P, FUSE, tmpfs, ramfs or OCFS2 is refused, for the log's
-  directory and the state's; ext4, XFS, btrfs and overlay are accepted; the test's own
+- `TestLogDirNotOnALocalDiskIsRefused`: each of the 19 refused file systems is
+  refused by its magic number from Linux's `magic.h`, and the list holds no other;
+  ext4, XFS, btrfs and overlay are accepted; the test's own
   temporary directory is accepted; the directory checked is the one a link points to;
-  a state directory on NFS beside a log on ext4 is refused, as the state directory.
+  a state directory on NFS beside a log on ext4 is refused, as the state directory,
+  and a log directory on NFS beside a state directory on ext4, as the log directory.
   The process tests put the replicas' data in a temporary directory on a local disk:
   the test's own, or one under the home directory where `/tmp` is a memory file
   system (as on some Linux distributions); with neither, they fail.
 - `TestStopRoutesUnsafeThroughTheMarker`: `stopReplica` sends a failed log to the
-  marker for a signal at the moment of the failure (before stopping the replica) and
-  for a failure as the log closes, and not otherwise.
+  marker for a signal at the moment of the failure (before stopping the replica), for
+  a failure as the replica stops, and for one as the log closes, each with status 3;
+  a signal beside another failure exits with 1; a plain signal with 0.
 - Two tests need the `faultinject` build tag, which CI's fault-injection job uses.
   - `TestFaultInjectionUnsafeLogExitsThroughTheMarker`: the running replica's log
     syncs fail after 8, and so does cutting the failed bytes off. The replica exits
@@ -2814,6 +2816,9 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   `TestErrorsMapToCodes`: each of the replica's errors becomes the gRPC code above.
   `TestUnnamedStatusIsRefused`: an update with the status `UNSPECIFIED`, or a number
   the API does not name, is refused as `INVALID`, and records nothing.
+  `TestRequestsMapToCommands`: each of the four calls becomes its command with every
+  field of its request (both statuses included). `TestResultMapsEveryField`: a
+  result reaches the client with every field, both assignments whole.
 - `TestGRPCTransport`: messages reach their replica in order, as they were when sent; a
   message for another replica that reaches this one (another replica given its address
   by mistake) is dropped; after the receiver restarts on the same address, messages
@@ -2959,6 +2964,27 @@ A fourth independent review found one conditional blocker, 5 points to fix and 7
     test's.
 13. **`/` was no longer refused through the real entry point** (nit): the test checks
     both again.
+
+### After the fifth review
+
+A fifth independent review found no blocker, 3 points to fix and 4 nits; it found no
+path where a failed log exits without the marker, with another status, or after
+something that could hang.
+
+1. **Most refused file systems had no test.** Fixed: the test lists all 19 by their
+   magic numbers and checks the list holds no other.
+2. **`Renew`, `Complete`, the offline status and most result fields had no test.**
+   Fixed: `TestRequestsMapToCommands`, `TestResultMapsEveryField`.
+3. **Some checks had no planted fault** (the close-time failure, the deadline code,
+   the state mapping). Fixed: faults for each, and for the new tests.
+4. **virtiofs reports FUSE's magic number**, so its own entry matched nothing (nit).
+   Fixed: removed; virtiofs is refused as FUSE. (The fourth review's answer was
+   wrong on this.)
+5. **The notes overstated the state directory's test** (nit): corrected, and the
+   test now also puts the log directory alone on NFS.
+6. **`/` through the real entry point was checked only for a refusal** (nit): it now
+   checks that the root check refused it.
+7. **The stop test's description was out of date** (nit): corrected.
 
 ### Not yet
 

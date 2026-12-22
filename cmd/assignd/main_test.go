@@ -264,8 +264,8 @@ func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
 			t.Errorf("%s, the root of a file system: %v", root, err)
 		}
 	}
-	if err := checkLogDir("/"); err == nil {
-		t.Error("/ was accepted")
+	if err := checkLogDir("/"); err == nil || !strings.Contains(err.Error(), "root of a file system") {
+		t.Errorf("/ through the log directory's check: %v", err)
 	}
 	dir := diskTempDir(t)
 	link := dir + "/shm"
@@ -314,6 +314,23 @@ func TestLogDirNotOnALocalDiskIsRefused(t *testing.T) {
 			t.Errorf("a file system with magic %#x: %v, want accepted %v", c.magic, err, c.ok)
 		}
 	}
+	// Every file system refused, by its magic number from Linux's magic.h, and only
+	// those: a number mistyped in the list would let that file system through.
+	want := map[uint32]string{
+		0x01021994: "tmpfs", 0x858458f6: "ramfs", 0x6969: "NFS", 0x517b: "SMB", 0xff534d42: "CIFS",
+		0xfe534d42: "SMB2", 0x01021997: "9P", 0x00c36400: "Ceph", 0x5346414f: "AFS", 0x6b414653: "kAFS",
+		0x0bd00bd0: "Lustre", 0x73757245: "Coda", 0x47504653: "GPFS", 0x7461636f: "OCFS2", 0x01161970: "GFS2",
+		0x20030528: "OrangeFS", 0x19830326: "BeeGFS", 0x65735546: "FUSE", 0x786f4256: "vboxsf",
+	}
+	if len(notLocal) != len(want) {
+		t.Errorf("%d file systems are refused, want %d", len(notLocal), len(want))
+	}
+	for magic, name := range want {
+		fsType = func(string) (uint32, error) { return magic, nil }
+		if err := checkLogDir(dir + "/wal"); err == nil || !strings.Contains(err.Error(), " on "+name+" ") {
+			t.Errorf("%s (%#x): %v", name, magic, err)
+		}
+	}
 	// The state directory is checked on its own: here it is a link to a directory on
 	// NFS, beside a log on ext4.
 	if err := os.Symlink(nfs, dir+"/state"); err != nil {
@@ -329,6 +346,16 @@ func TestLogDirNotOnALocalDiskIsRefused(t *testing.T) {
 		t.Errorf("a state directory on NFS: %v", err)
 	}
 	if err := os.Remove(dir + "/state"); err != nil {
+		t.Fatal(err)
+	}
+	// And the log's directory on its own: on NFS, beside a state directory on ext4.
+	if err := os.Symlink(nfs, dir+"/wal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDataDirs(dir+"/wal", dir+"/state"); err == nil || !strings.Contains(err.Error(), "the log directory") {
+		t.Errorf("a log directory on NFS: %v", err)
+	}
+	if err := os.Remove(dir + "/wal"); err != nil {
 		t.Fatal(err)
 	}
 	// The directory asked is the one the log will be in, links followed.
