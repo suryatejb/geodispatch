@@ -1108,3 +1108,85 @@ proposals; the outline stays as it is until I approve them.
   at 2,560,000. The added step ran at `1a1849f`, with the same code.
 - **The 4-CPU overhead check** compares run 1 with run 1, as planned (one run without the
   profile). Both runs were valid.
+
+## 2026-12-22: Phase 1, the assignment state machine
+
+Phase 1 builds one replicated assignment shard. This first part is the state machine the
+Raft group will replicate, in `internal/assign`, on its own, with no Raft and no I/O. The
+Raft node, the write-ahead log and the measurements come next.
+
+### What it holds
+
+- **Vehicles:** status (`available`, `assigned`, `offline`), a version, the active
+  assignment, its lease expiry, the latest fencing token, and the highest location `seq`
+  applied. The version rises with each change of status or assignment. A location update
+  that changes neither leaves it alone, so that a vehicle reporting its position every
+  second does not make every assign fail on a stale version.
+- **Assignments:** ID, idempotency key, rider, vehicle, fencing token, creation time, lease
+  expiry and state (`active`, `completed`, `expired`).
+- **Idempotency keys:** the first successful result of each key.
+
+### Commands
+
+| Command | Does | Refused with |
+|---|---|---|
+| UpdateVehicle | Applies a location's `seq` and status hint; creates the vehicle the first time. The hint can make a vehicle available or offline, never end an assignment | `stale_seq` if the `seq` is not newer |
+| Assign | Gives the vehicle to the rider, if it is available at the expected version | `not_found`, `conflict` |
+| Complete | Ends an active assignment, frees the vehicle | `stale_token`, `not_active` |
+| Renew | Extends an active assignment's lease | `stale_token`, `not_active` |
+| Expire | Ends assignments whose lease ran out; forgets old keys and ended assignments | |
+
+Every command carries its time (`At`), from the replica that proposed it. Replicas never
+read their own clocks, so all of them reach the same state from the same log, and a
+simulation can replay it.
+
+### Decisions
+
+- **Only a success is remembered under an idempotency key.** The gateway keeps one key per
+  ride request while it tries candidates in distance order. If a conflict were remembered,
+  the request could never move on to the next vehicle. Once one assign succeeds, every
+  retry with the key gets that same assignment back, whatever vehicle it names.
+- **A key reused for another rider, or another assignment, is refused** as `invalid`. That
+  is a client bug, and returning someone else's assignment would hide it.
+- **Fencing tokens are per vehicle:** each assignment of a vehicle gets the vehicle's last
+  token plus one. A complete or renew must carry the vehicle's current token, so a caller
+  acting on an older assignment changes nothing (invariant 6).
+- **A key is kept past its retention while its assignment is active.** Otherwise a ride
+  renewed for longer than the retention could be assigned a second time by a late retry
+  (invariant 3).
+- **Times are checked for overflow:** a command's time plus the lease or the retention
+  must fit in 64 bits.
+- **The log index is checked:** an entry at or below the last applied index is refused
+  (`ErrAlreadyApplied`), as is one that skips ahead (`ErrGap`). A replica replaying its log
+  after a restart must not apply an entry twice.
+- **Each command carries only its own fields.** A field its kind does not use must be empty,
+  and every ID it uses must be valid UTF-8, at most the maximum length. Fuzzing found a
+  complete with invalid UTF-8 in its unused vehicle ID: it was accepted, but JSON replaces
+  invalid UTF-8, so the log entry would not decode to the command that was applied. With
+  this rule, a command that is not refused encodes and decodes to itself.
+- **Commands and snapshots are versioned JSON.** Unknown fields and trailing data are
+  refused. A snapshot is restored only if it passes the state's own checks and encodes back
+  to the same bytes, so a damaged or hand-edited snapshot is refused rather than served.
+  JSON is slower than a binary encoding; this is measured with the snapshot time in the
+  Raft part, and changed then if it matters.
+
+### How it is checked
+
+- **Invariant 1** (at most one active assignment per vehicle): `Check`, after every command
+  of every test, and on every restored snapshot.
+- **Invariants 3, 4 and 6**, and "a command that does not succeed changes nothing": a
+  `rapid` property test over random sequences of up to 200 commands on three vehicles,
+  five keys and two riders, checking after each command what it may and may not have done. A snapshot taken
+  at a random step must restore to a machine that gives the same results from there on.
+- **Fuzzing:** `FuzzApply` (any decoded command, on a machine with an assignment) and
+  `FuzzRestore` (any bytes as a snapshot).
+- **Bad snapshots:** one test per damage (a dropped record, a freed vehicle, a counter set
+  back, values out of range, and so on), each refused with the expected error.
+
+### Who wrote it
+
+The outline says the assignment state machine is written by hand. An AI tool wrote this
+one, with its tests, and it was merged after the automated merge gate, without review by
+me. That is recorded in [lessons learned](lessons-learned.md#who-did-what); whether it
+stays, or is rewritten by hand, is my decision for later.
+

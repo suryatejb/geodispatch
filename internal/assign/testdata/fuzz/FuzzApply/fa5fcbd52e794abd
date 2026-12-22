@@ -1,0 +1,11 @@
+go test fuzz v1
+byte('\x03')
+int64(1800000000000000000)
+string("\xf5")
+string("")
+string("0")
+string("0")
+uint64(0)
+byte('\x00')
+uint64(0)
+uint64(1)
