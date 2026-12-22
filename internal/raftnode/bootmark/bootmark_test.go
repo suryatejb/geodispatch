@@ -1,23 +1,32 @@
 package bootmark
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
 	thisBoot    = "0b5c2f9e-6a1d-4c3e-9f7a-2d8e4b6c1a3f"
 	earlierBoot = "7e1a9c3b-2f4d-4b6e-8a0c-5d3f1e9b7c2a"
+	laterBoot   = "c4d2e8f1-9a3b-4c5d-8e7f-1a2b3c4d5e6f"
 )
 
-// failFS is the real file system with some calls made to fail: op names the call
-// ("MkdirAll", "WriteFile", "ReadFile" or "Remove"), dir the directory it fails in.
+// failFS is the real file system with some calls made to fail. fails holds pairs of a
+// call ("MkdirAll", "WriteFile", "Sync" (of a file), "Rename", "SyncDir", "ReadFile", "Remove") and
+// the directory, or the name, it fails in. A failed WriteFile still creates or empties
+// the file and writes half of the data, as a real failed write may.
 type failFS struct {
 	OS
-	fails map[[2]string]bool
+	fails    map[[2]string]bool
+	notTmpfs bool // IsTmpfs answers false
 }
 
 var errInjected = errors.New("failFS: input/output error")
@@ -33,11 +42,34 @@ func (f failFS) MkdirAll(dir string) error {
 	return f.OS.MkdirAll(dir)
 }
 
-func (f failFS) WriteFile(name string, data []byte) error {
+func (f failFS) WriteFile(name string, data []byte, sync bool) error {
 	if f.fail("WriteFile", name) {
+		if err := f.OS.WriteFile(name, data[:len(data)/2], false); err != nil {
+			return err
+		}
 		return errInjected
 	}
-	return f.OS.WriteFile(name, data)
+	if sync && f.fail("Sync", name) { // written, but the sync fails
+		if err := f.OS.WriteFile(name, data, false); err != nil {
+			return err
+		}
+		return errInjected
+	}
+	return f.OS.WriteFile(name, data, sync)
+}
+
+func (f failFS) Rename(oldName, newName string) error {
+	if f.fail("Rename", newName) {
+		return errInjected
+	}
+	return f.OS.Rename(oldName, newName)
+}
+
+func (f failFS) SyncDir(dir string) error {
+	if f.fail("SyncDir", dir) {
+		return errInjected
+	}
+	return f.OS.SyncDir(dir)
 }
 
 func (f failFS) ReadFile(name string) ([]byte, error) {
@@ -54,142 +86,243 @@ func (f failFS) Remove(name string) error {
 	return f.OS.Remove(name)
 }
 
-// places returns a state directory and a stand-in for the tmpfs directory, neither made
-// yet, as on a replica's first start.
-func places(t *testing.T) (state, tmpfs string) {
-	root := t.TempDir()
-	return filepath.Join(root, "state"), filepath.Join(root, "run", "geodispatch")
+func (f failFS) IsTmpfs(dir string) (bool, error) {
+	if f.notTmpfs {
+		return false, nil
+	}
+	return f.OS.IsTmpfs(dir)
 }
+
+// places returns a marker on the real disk: a state directory, and a directory on the
+// machine's tmpfs (/dev/shm), neither made yet, as on a replica's first start.
+func places(t *testing.T) Marker {
+	t.Helper()
+	shm, err := os.MkdirTemp("/dev/shm", "bootmark-test-")
+	if err != nil {
+		t.Fatalf("a directory on /dev/shm, the tmpfs these tests need: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shm) })
+	return Marker{FS: OS{}, StateDir: filepath.Join(t.TempDir(), "state"), TmpfsDir: filepath.Join(shm, "geodispatch")}
+}
+
+func (m Marker) with(f FS) Marker { m.FS = f; return m }
 
 func exists(t *testing.T, name string) bool {
 	t.Helper()
-	_, err := os.Stat(name)
+	_, err := os.Lstat(name)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
 	return err == nil
 }
 
-func TestMarkerOnDiskRefusesTheSameBoot(t *testing.T) {
-	state, tmpfs := places(t)
-	m := Marker{FS: OS{}, Dirs: []string{state, tmpfs}}
-	if err := m.Check(thisBoot); err != nil {
+// start runs Check and, if it lets the replica start, releases the lock at once.
+func start(m Marker, bootID string) error {
+	lock, err := m.Check(bootID)
+	if err == nil {
+		err = lock.Close()
+	}
+	return err
+}
+
+// reboot empties the tmpfs, as a restart of the machine does.
+func reboot(t *testing.T, m Marker) {
+	t.Helper()
+	if err := os.RemoveAll(m.TmpfsDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMarkerRefusesTheSameBoot(t *testing.T) {
+	m := places(t)
+	if err := start(m, thisBoot); err != nil {
 		t.Fatalf("Check with no marker: %v", err)
 	}
-	dir, err := m.Write(thisBoot)
-	if err != nil || dir != state {
-		t.Fatalf("Write: %q, %v; want the state directory", dir, err)
+	if err := m.Write(thisBoot); err != nil {
+		t.Fatalf("Write: %v", err)
 	}
-	if !exists(t, filepath.Join(state, Name)) || exists(t, filepath.Join(tmpfs, Name)) {
-		t.Fatal("the marker is not in the state directory alone")
+	for _, name := range []string{filepath.Join(m.TmpfsDir, Name), filepath.Join(m.StateDir, Name)} {
+		if !exists(t, name) {
+			t.Fatalf("no marker at %s", name)
+		}
+	}
+	if exists(t, filepath.Join(m.StateDir, tmpName)) {
+		t.Fatal("the temporary disk marker was left")
 	}
 	for i := range 2 { // and again: Check must not remove a marker of this boot
-		if err := m.Check(thisBoot); !errors.Is(err, ErrSameBoot) {
+		if err := start(m, thisBoot); !errors.Is(err, ErrSameBoot) {
 			t.Fatalf("Check %d in the same boot: %v, want ErrSameBoot", i, err)
 		}
+	}
+	// The container's tmpfs copy lost, as with a wrong mount: the disk copy holds.
+	reboot(t, m)
+	if err := start(m, thisBoot); !errors.Is(err, ErrSameBoot) {
+		t.Fatalf("Check in the same boot, the tmpfs copy gone: %v, want ErrSameBoot", err)
 	}
 }
 
 func TestMarkerFromAnEarlierBootIsRemoved(t *testing.T) {
-	state, tmpfs := places(t)
-	m := Marker{FS: OS{}, Dirs: []string{state, tmpfs}}
-	for _, dir := range m.Dirs { // a marker in both places, as no single Write leaves
-		if _, err := (Marker{FS: OS{}, Dirs: []string{dir}}).Write(earlierBoot); err != nil {
+	for _, leftover := range []string{"", "half a marker", string(content(earlierBoot))} {
+		m := places(t)
+		if err := m.Write(earlierBoot); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := m.Check(thisBoot); err != nil {
-		t.Fatalf("Check after a restart: %v, want nil", err)
-	}
-	for _, dir := range m.Dirs {
-		if exists(t, filepath.Join(dir, Name)) {
-			t.Errorf("the earlier boot's marker in %s was not removed", dir)
+		if leftover != "" { // what an interrupted disk write left beside it
+			if err := os.WriteFile(filepath.Join(m.StateDir, tmpName), []byte(leftover), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	if err := m.Check(thisBoot); err != nil {
-		t.Fatalf("second Check: %v", err)
+		reboot(t, m)
+		if err := start(m, thisBoot); err != nil {
+			t.Fatalf("Check after a restart, leftover %q: %v, want nil", leftover, err)
+		}
+		for _, name := range []string{filepath.Join(m.StateDir, Name), filepath.Join(m.StateDir, tmpName)} {
+			if exists(t, name) {
+				t.Errorf("leftover %q: %s was not removed", leftover, name)
+			}
+		}
+		if err := start(m, thisBoot); err != nil {
+			t.Fatalf("second Check: %v", err)
+		}
 	}
 }
 
-func TestFailedDiskWriteUsesTheTmpfs(t *testing.T) {
-	for _, op := range []string{"MkdirAll", "WriteFile"} {
+func TestFailedDiskWriteLeavesTheTmpfsCopy(t *testing.T) {
+	for _, op := range []string{"MkdirAll", "WriteFile", "Sync", "Rename", "SyncDir"} {
 		t.Run(op, func(t *testing.T) {
-			state, tmpfs := places(t)
-			bad := Marker{FS: failFS{fails: map[[2]string]bool{{op, state}: true}}, Dirs: []string{state, tmpfs}}
-			dir, err := bad.Write(thisBoot)
-			if err != nil || dir != tmpfs {
-				t.Fatalf("Write with the disk failing: %q, %v; want the tmpfs", dir, err)
+			m := places(t)
+			bad := m.with(failFS{fails: map[[2]string]bool{{op, m.StateDir}: true}})
+			err := bad.Write(thisBoot)
+			if err == nil || errors.Is(err, ErrNotWritten) || !errors.Is(err, errInjected) || !strings.Contains(err.Error(), "tmpfs only") {
+				t.Fatalf("Write with the disk failing: %v; want the tmpfs copy kept and the disk's error", err)
 			}
-			if !exists(t, filepath.Join(tmpfs, Name)) {
+			if !exists(t, filepath.Join(m.TmpfsDir, Name)) {
 				t.Fatal("no marker on the tmpfs")
 			}
-			// The disk works again at the next start, and holds no marker: the one
-			// on the tmpfs still refuses the start.
-			good := Marker{FS: OS{}, Dirs: []string{state, tmpfs}}
-			if err := good.Check(thisBoot); !errors.Is(err, ErrSameBoot) {
+			if op != "SyncDir" && exists(t, filepath.Join(m.StateDir, tmpName)) {
+				t.Error("the failed disk write left its temporary file")
+			}
+			// The disk works again at the next start: the tmpfs copy refuses it.
+			if err := start(m, thisBoot); !errors.Is(err, ErrSameBoot) {
 				t.Fatalf("Check: %v, want ErrSameBoot", err)
 			}
-			// After a restart of the machine, which empties the tmpfs.
-			if err := os.RemoveAll(tmpfs); err != nil {
-				t.Fatal(err)
-			}
-			if err := good.Check(earlierBoot); err != nil {
+			// After a restart of the machine, which empties the tmpfs, nothing the
+			// failed write left on disk refuses the start.
+			reboot(t, m)
+			if err := start(m, laterBoot); err != nil {
 				t.Fatalf("Check after a restart: %v", err)
 			}
 		})
 	}
 }
 
-func TestBothWritesFailing(t *testing.T) {
-	state, tmpfs := places(t)
-	m := Marker{FS: failFS{fails: map[[2]string]bool{{"WriteFile", state}: true, {"MkdirAll", tmpfs}: true}},
-		Dirs: []string{state, tmpfs}}
-	dir, err := m.Write(thisBoot)
-	if err == nil || dir != "" {
-		t.Fatalf("Write with both places failing: %q, %v; want an error", dir, err)
+func TestFailedTmpfsWriteLeavesTheDiskCopy(t *testing.T) {
+	m := places(t)
+	bad := m.with(failFS{fails: map[[2]string]bool{{"WriteFile", m.TmpfsDir}: true}})
+	if err := bad.Write(thisBoot); err == nil || errors.Is(err, ErrNotWritten) || !strings.Contains(err.Error(), "disk only") {
+		t.Fatalf("Write with the tmpfs failing: %v; want the disk copy kept", err)
 	}
-	if !errors.Is(err, errInjected) || !strings.Contains(err.Error(), state) || !strings.Contains(err.Error(), tmpfs) {
+	// The failed write left half a marker on the tmpfs: it refuses the start, as an
+	// unreadable marker does, and the tmpfs empties at the next restart.
+	if err := start(m, thisBoot); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("Check: %v, want ErrUnreadable", err)
+	}
+	reboot(t, m)
+	if err := start(m, thisBoot); !errors.Is(err, ErrSameBoot) {
+		t.Fatalf("Check with the disk copy alone: %v, want ErrSameBoot", err)
+	}
+	// A tmpfs directory that is not on a tmpfs gets no copy, and the disk one holds.
+	m = places(t)
+	if err := m.with(failFS{notTmpfs: true}).Write(thisBoot); !errors.Is(err, ErrNotTmpfs) || errors.Is(err, ErrNotWritten) {
+		t.Fatalf("Write with no tmpfs: %v, want ErrNotTmpfs and the disk copy", err)
+	}
+	if exists(t, filepath.Join(m.TmpfsDir, Name)) || !exists(t, filepath.Join(m.StateDir, Name)) {
+		t.Fatal("the marker is not on disk alone")
+	}
+}
+
+func TestBothWritesFailing(t *testing.T) {
+	m := places(t)
+	bad := m.with(failFS{fails: map[[2]string]bool{{"WriteFile", m.StateDir}: true, {"MkdirAll", m.TmpfsDir}: true}})
+	err := bad.Write(thisBoot)
+	if !errors.Is(err, ErrNotWritten) || !errors.Is(err, errInjected) {
+		t.Fatalf("Write with both places failing: %v; want ErrNotWritten", err)
+	}
+	if !strings.Contains(err.Error(), m.StateDir) || !strings.Contains(err.Error(), m.TmpfsDir) {
 		t.Fatalf("Write's error does not name both places: %v", err)
 	}
 }
 
 func TestUnreadableMarkerRefusesTheStart(t *testing.T) {
 	cases := map[string]string{
-		"empty, as a write cut short leaves it": "",
-		"header only":                           header,
-		"cut inside the boot ID":                header + "boot_id " + thisBoot[:20],
-		"no final newline":                      header + "boot_id " + thisBoot,
-		"another format":                        "geodispatch wal-unsafe v2\nboot_id " + thisBoot + "\n",
-		"not a UUID":                            header + "boot_id not-a-boot-id\n",
-		"something after it":                    header + "boot_id " + thisBoot + "\nmore\n",
+		"empty":                  "",
+		"header only":            header,
+		"cut inside the boot ID": header + "boot_id " + thisBoot[:20],
+		"no final newline":       header + "boot_id " + thisBoot,
+		"another format":         "geodispatch wal-unsafe v2\nboot_id " + thisBoot + "\n",
+		"not a UUID":             header + "boot_id not-a-boot-id\n",
+		"something after it":     header + "boot_id " + thisBoot + "\nmore\n",
 	}
-	for name, content := range cases {
-		t.Run(name, func(t *testing.T) {
-			state, tmpfs := places(t)
-			if err := os.MkdirAll(tmpfs, 0o750); err != nil {
-				t.Fatal(err)
-			}
-			marker := filepath.Join(tmpfs, Name) // on the tmpfs: Check must look there too
-			if err := os.WriteFile(marker, []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			m := Marker{FS: OS{}, Dirs: []string{state, tmpfs}}
-			if err := m.Check(earlierBoot); !errors.Is(err, ErrUnreadable) || !strings.Contains(err.Error(), marker) {
-				t.Fatalf("Check: %v, want ErrUnreadable naming the file", err)
-			}
-			if !exists(t, marker) {
-				t.Fatal("Check removed a marker it could not read")
-			}
-		})
+	for name, body := range cases {
+		for _, where := range []string{"tmpfs", "disk"} {
+			t.Run(name+" on "+where, func(t *testing.T) {
+				m := places(t)
+				dir := map[string]string{"tmpfs": m.TmpfsDir, "disk": m.StateDir}[where]
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				marker := filepath.Join(dir, Name)
+				if err := os.WriteFile(marker, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := start(m, earlierBoot); !errors.Is(err, ErrUnreadable) || !strings.Contains(err.Error(), marker) {
+					t.Fatalf("Check: %v, want ErrUnreadable naming the file", err)
+				}
+				if !exists(t, marker) {
+					t.Fatal("Check removed a marker it could not read")
+				}
+			})
+		}
 	}
 	t.Run("read fails", func(t *testing.T) {
-		state, tmpfs := places(t)
-		if _, err := (Marker{FS: OS{}, Dirs: []string{state}}).Write(thisBoot); err != nil {
+		m := places(t)
+		if err := m.Write(thisBoot); err != nil {
 			t.Fatal(err)
 		}
-		m := Marker{FS: failFS{fails: map[[2]string]bool{{"ReadFile", state}: true}}, Dirs: []string{state, tmpfs}}
-		if err := m.Check(earlierBoot); !errors.Is(err, ErrUnreadable) {
+		bad := m.with(failFS{fails: map[[2]string]bool{{"ReadFile", m.StateDir}: true}})
+		reboot(t, m)
+		if err := start(bad, earlierBoot); !errors.Is(err, ErrUnreadable) {
 			t.Fatalf("Check: %v, want ErrUnreadable", err)
+		}
+	})
+	t.Run("a directory", func(t *testing.T) {
+		m := places(t)
+		if err := os.MkdirAll(filepath.Join(m.StateDir, Name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := start(m, earlierBoot); !errors.Is(err, ErrUnreadable) {
+			t.Fatalf("Check: %v, want ErrUnreadable", err)
+		}
+	})
+	t.Run("a dangling link", func(t *testing.T) {
+		m := places(t)
+		if err := os.MkdirAll(m.StateDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(m.StateDir, "gone"), filepath.Join(m.StateDir, Name)); err != nil {
+			t.Fatal(err)
+		}
+		if err := start(m, earlierBoot); !errors.Is(err, ErrUnreadable) {
+			t.Fatalf("Check: %v, want ErrUnreadable", err)
+		}
+	})
+	t.Run("the state directory is a file", func(t *testing.T) {
+		m := places(t)
+		if err := os.WriteFile(m.StateDir, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if lock, err := m.Check(earlierBoot); err == nil || lock != nil {
+			t.Fatalf("Check: %v, want a refusal", err)
 		}
 	})
 }
@@ -197,51 +330,120 @@ func TestUnreadableMarkerRefusesTheStart(t *testing.T) {
 func TestThisBootAnywhereRefusesTheStart(t *testing.T) {
 	// An earlier boot's marker on disk and this boot's on the tmpfs: the start is
 	// refused, and the earlier marker is not removed before the refusal either.
-	state, tmpfs := places(t)
-	if _, err := (Marker{FS: OS{}, Dirs: []string{state}}).Write(earlierBoot); err != nil {
+	m := places(t)
+	if err := m.Write(earlierBoot); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (Marker{FS: OS{}, Dirs: []string{tmpfs}}).Write(thisBoot); err != nil {
+	if err := os.WriteFile(filepath.Join(m.TmpfsDir, Name), content(thisBoot), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m := Marker{FS: OS{}, Dirs: []string{state, tmpfs}}
-	if err := m.Check(thisBoot); !errors.Is(err, ErrSameBoot) {
+	if err := start(m, thisBoot); !errors.Is(err, ErrSameBoot) {
 		t.Fatalf("Check: %v, want ErrSameBoot", err)
 	}
-	if !exists(t, filepath.Join(state, Name)) {
+	if !exists(t, filepath.Join(m.StateDir, Name)) {
 		t.Fatal("Check removed a marker before refusing the start")
+	}
+	// This boot's on a leftover temporary disk file, and nothing else.
+	m = places(t)
+	if err := os.MkdirAll(m.StateDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.StateDir, tmpName), content(thisBoot), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(m, thisBoot); !errors.Is(err, ErrSameBoot) {
+		t.Fatalf("Check with this boot's temporary disk marker: %v, want ErrSameBoot", err)
+	}
+	// And beside an earlier boot's marker on disk, which is read first: it stays.
+	if err := os.WriteFile(filepath.Join(m.StateDir, Name), content(earlierBoot), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(m, thisBoot); !errors.Is(err, ErrSameBoot) {
+		t.Fatalf("Check: %v, want ErrSameBoot", err)
+	}
+	if !exists(t, filepath.Join(m.StateDir, Name)) {
+		t.Fatal("Check removed the earlier marker before refusing the start")
 	}
 }
 
 func TestFailedRemovalRefusesTheStart(t *testing.T) {
-	state, tmpfs := places(t)
-	if _, err := (Marker{FS: OS{}, Dirs: []string{state}}).Write(earlierBoot); err != nil {
+	m := places(t)
+	if err := m.Write(earlierBoot); err != nil {
 		t.Fatal(err)
 	}
-	m := Marker{FS: failFS{fails: map[[2]string]bool{{"Remove", state}: true}}, Dirs: []string{state, tmpfs}}
-	if err := m.Check(thisBoot); !errors.Is(err, errInjected) {
+	reboot(t, m)
+	bad := m.with(failFS{fails: map[[2]string]bool{{"Remove", m.StateDir}: true}})
+	if err := start(bad, thisBoot); !errors.Is(err, errInjected) {
 		t.Fatalf("Check with the removal failing: %v, want its error", err)
+	}
+	bad = m.with(failFS{fails: map[[2]string]bool{{"SyncDir", m.StateDir}: true}})
+	if err := start(bad, thisBoot); !errors.Is(err, errInjected) {
+		t.Fatalf("Check with the removal's sync failing: %v, want its error", err)
 	}
 }
 
-func TestBadBootIDsAreRefused(t *testing.T) {
-	state, tmpfs := places(t)
-	m := Marker{FS: OS{}, Dirs: []string{state, tmpfs}}
+func TestStateDirectoryIsLocked(t *testing.T) {
+	m := places(t)
+	lock, err := m.Check(thisBoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Check(thisBoot); !errors.Is(err, ErrInUse) {
+		t.Fatalf("a second Check while the first holds the lock: %v, want ErrInUse", err)
+	}
+	if err := m.Write(thisBoot); err != nil { // the replica holding the lock fails
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A refused Check releases the lock: the next one is refused for the marker again.
+	for i := range 2 {
+		if _, err := m.Check(thisBoot); !errors.Is(err, ErrSameBoot) {
+			t.Fatalf("Check %d after the holder exited: %v, want ErrSameBoot", i, err)
+		}
+	}
+}
+
+func TestNotTmpfsRefusesTheStart(t *testing.T) {
+	m := places(t)
+	if err := start(m.with(failFS{notTmpfs: true}), thisBoot); !errors.Is(err, ErrNotTmpfs) {
+		t.Fatalf("Check with a tmpfs directory not on a tmpfs: %v, want ErrNotTmpfs", err)
+	}
+}
+
+func TestIsTmpfs(t *testing.T) {
+	if ok, err := (OS{}).IsTmpfs("/dev/shm"); !ok || err != nil {
+		t.Errorf("/dev/shm: %v, %v; want a tmpfs", ok, err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := (OS{}).IsTmpfs(wd); ok || err != nil {
+		t.Errorf("the source directory %s: %v, %v; want not a tmpfs", wd, ok, err)
+	}
+}
+
+func TestBadConfigIsRefused(t *testing.T) {
+	m := places(t)
 	for _, id := range []string{"", "x", strings.ToUpper(thisBoot), thisBoot + "\n"} {
-		if _, err := m.Write(id); err == nil {
+		if err := m.Write(id); err == nil {
 			t.Errorf("Write(%q) accepted", id)
 		}
-		if err := m.Check(id); err == nil {
+		if _, err := m.Check(id); err == nil {
 			t.Errorf("Check(%q) accepted", id)
 		}
 	}
-	if _, err := (Marker{FS: OS{}}).Write(thisBoot); err == nil {
-		t.Error("Write with no directory accepted")
+	for _, c := range []Marker{{FS: OS{}, StateDir: m.StateDir}, {FS: OS{}, TmpfsDir: m.TmpfsDir}, {FS: OS{}, StateDir: m.StateDir, TmpfsDir: m.StateDir + "/"}} {
+		if err := c.Write(thisBoot); err == nil {
+			t.Errorf("Write with %+v accepted", c)
+		}
+		if _, err := c.Check(thisBoot); err == nil {
+			t.Errorf("Check with %+v accepted", c)
+		}
 	}
-	if err := (Marker{FS: OS{}}).Check(thisBoot); err == nil {
-		t.Error("Check with no directory accepted")
-	}
-	if exists(t, state) || exists(t, tmpfs) {
+	if exists(t, m.StateDir) || exists(t, m.TmpfsDir) {
 		t.Error("a refused call made a directory")
 	}
 }
@@ -251,12 +453,46 @@ func TestBootIDIsTheKernels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := BootID()
-	if err != nil || again != id {
-		t.Fatalf("BootID changed within one boot: %q, then %q, %v", id, again, err)
-	}
 	b, err := os.ReadFile(BootIDFile)
 	if err != nil || strings.TrimSpace(string(b)) != id {
 		t.Fatalf("BootID %q is not the kernel's %q (%v)", id, b, err)
+	}
+}
+
+// TestExitIsNonZero runs Exit in a child process, as a replica does on ErrUnsafe, and
+// checks the process's exit status, what it said, and that the next start is refused.
+func TestExitIsNonZero(t *testing.T) {
+	if mode := os.Getenv("BOOTMARK_TEST_EXIT"); mode != "" {
+		m := Marker{FS: OS{}, StateDir: os.Getenv("BOOTMARK_STATE"), TmpfsDir: os.Getenv("BOOTMARK_TMPFS")}
+		if mode == "both-fail" {
+			m.FS = failFS{fails: map[[2]string]bool{{"MkdirAll", m.StateDir}: true, {"MkdirAll", m.TmpfsDir}: true}}
+		}
+		os.Exit(m.Exit(thisBoot, errors.New("planted sync failure"), os.Stderr))
+	}
+	for mode, want := range map[string]string{"written": "keeps it closed until the machine restarts", "both-fail": "WARNING"} {
+		t.Run(mode, func(t *testing.T) {
+			m := places(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestExitIsNonZero$", "-test.count=1")
+			cmd.Env = append(os.Environ(), "BOOTMARK_TEST_EXIT="+mode, "BOOTMARK_STATE="+m.StateDir, "BOOTMARK_TMPFS="+m.TmpfsDir)
+			var stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = io.Discard, &stderr
+			err := cmd.Run()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() == 0 || ctx.Err() != nil {
+				t.Fatalf("the child: %v, want a non-zero exit; it said: %s", err, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), want) || !strings.Contains(stderr.String(), "planted sync failure") {
+				t.Fatalf("the child said %q, want %q and the log's error", stderr.String(), want)
+			}
+			wantStart := ErrSameBoot
+			if mode == "both-fail" {
+				wantStart = nil
+			}
+			if err := start(m, thisBoot); !errors.Is(err, wantStart) {
+				t.Fatalf("the next start: %v, want %v", err, wantStart)
+			}
+		})
 	}
 }

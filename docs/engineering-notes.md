@@ -1794,61 +1794,96 @@ wrote it (`internal/raftnode/bootmark`), and I have not reviewed it.
 
 ### How it works
 
-- `Marker.Write(bootID)` writes a file, `wal-unsafe`, holding a version line and the
-  kernel's boot ID, to the first of its directories where the write works: the state
-  directory on disk, then a directory on a tmpfs.
-- `Marker.Check(bootID)` runs at start, before the log is opened. It reads the marker
-  in every directory first. If one holds the current boot ID, the start is refused
-  (`ErrSameBoot`). If one can't be read or makes no sense, the start is refused too
-  (`ErrUnreadable`), and the error names the file. Only when no marker is of this boot
-  are the markers from earlier boots removed. A removal that fails refuses the start.
+- `Marker.Check(bootID)` runs at start, before the log is opened:
+  - it takes an exclusive lock on a file in the state directory, which the replica
+    keeps until it exits, so no second process reads or removes a marker while a
+    replica that may still write one is alive;
+  - it refuses the start if the tmpfs directory is not on a tmpfs or ramfs
+    (`ErrNotTmpfs`), since a marker there would outlive the machine or die with the
+    container;
+  - it reads every marker (on the tmpfs, on disk, and a temporary disk file an
+    interrupted write left) before it removes any;
+  - a marker of this boot refuses the start (`ErrSameBoot`);
+  - a marker that can't be read, isn't a regular file, or makes no sense refuses it
+    too (`ErrUnreadable`), and the error names the file; a temporary disk file cut
+    short is not refused, as the tmpfs copy, written first, decides;
+  - markers from earlier boots are removed, and the directory synced; a removal or
+    sync that fails refuses the start.
+- `Marker.Exit(bootID, cause, w)` is what the replica does on `ErrUnsafe`. It writes the
+  marker, says what happened, and returns a non-zero status for the process to exit
+  with. When no marker could be written anywhere, it says loudly that nothing stops a
+  restart in this boot from opening the log.
+- `Marker.Write(bootID)` writes the marker to two places:
+  - the tmpfs directory first, with no sync, so a process killed while writing the
+    disk copy has already left one;
+  - then the state directory on disk: a temporary file, synced, renamed into place,
+    and the directory synced. A failed attempt removes what it left.
 - `BootID` reads `/proc/sys/kernel/random/boot_id` and checks that it is a UUID.
-- The exit itself, and the warning when both writes fail, belong to the process, so
-  they come with `cmd/assignd`, with a test of each.
+- The process that calls `Check` at start and `Exit` on `ErrUnsafe` is `cmd/assignd`,
+  in a later part. Until then nothing calls them, so the log is not yet guarded.
 
 ### Decisions the AI tool made, for me to confirm
 
-- **The marker is not synced.** The three details I had not decided included syncing
-  the marker and its directory. The marker only has to be read again in the same boot,
-  and the page cache holds it there whether it was synced or not. A power cut starts a
-  new boot, which removes the marker anyway. A sync would also most likely fail on the
-  disk whose sync just failed, and that failure would send the marker to the tmpfs for
-  no gain.
-- **The marker is in the state directory**, which is the replica's and is outside the
-  log's directory, as decided.
-- **A marker from an earlier boot is removed**, as proposed. That happens only after
-  every marker has been read, so a marker of this boot on the tmpfs is not missed
-  because the disk held an older one.
-- **A marker that can't be read refuses the start**, the safe reading the notes
-  anticipated. A write cut short leaves an empty or partial file, which refuses the
-  start too. That is the safe side: such a write was made after `ErrUnsafe`. An
-  operator removes the file once the machine has restarted.
+- **Both places, not "the tmpfs if the disk fails".** I decided the tmpfs as the
+  fallback when the disk write fails. The marker now goes to both, tmpfs first. This
+  is a superset of my rule. The tmpfs copy holds when the disk is failing, and it
+  holds against a kill during the disk write. The disk copy holds if the tmpfs was
+  lost with the container.
+- **The disk copy is synced, file and directory.** This was one of the three details I
+  had not decided. The first version did not sync, on the reasoning that the page
+  cache holds the marker within the boot. Its review showed that reasoning was wrong:
+  after a writeback error, Linux marks the pages clean, so they can be evicted, and an
+  unsynced marker could vanish within the same boot. A sync that fails counts as a
+  failed write.
+- **The marker is in the state directory**, which is outside the log's directory, as
+  decided.
+- **A marker from an earlier boot is removed**, as proposed, after every marker has
+  been read.
+- **A marker that can't be read refuses the start.** That is the safe reading the notes
+  anticipated, and it needs an operator after a restart. The disk write goes through a
+  temporary file and a rename, so a power cut during it does not leave a broken marker
+  that would refuse every start after the restart.
+- **The state directory is locked from the check until the process exits.** A replica
+  that starts while another on the same directory is still alive could otherwise remove
+  the marker the other is about to write.
 
 ### Still to settle (anticipated, not yet encountered)
 
 - A container sees the host's boot ID in `/proc`, because that file is not namespaced.
-  This is to be checked when the replicas run in containers (Phase 6).
+  Sandboxed runtimes (gVisor, Kata) give each sandbox its own kernel and boot ID, while
+  the host's page cache outlives it. This is to be checked when the replicas run in
+  containers (Phase 6).
 - The tmpfs must outlive the container but not the machine. In Kubernetes that means a
-  directory on the host's `/run`, mounted into the pod. A container's own `/run` or
-  `/dev/shm` is not enough.
+  directory on the host's `/run`, mounted into the pod. The check refuses a directory
+  that isn't a tmpfs, but it can't tell the host's tmpfs from one private to the
+  container.
 
 ### How it is checked
 
-Nine tests on a real disk (a temporary directory), with a wrapper that makes chosen calls
-fail. They cover:
+14 tests on a real disk (a temporary directory) and the machine's tmpfs (`/dev/shm`),
+with a wrapper that makes chosen calls fail. A failed write in that wrapper leaves half
+the data in the file, as a real one may. They cover:
 
-- the marker written on disk, refusing the same boot;
-- a marker from an earlier boot, removed;
-- a failed disk write, at the directory or at the file, leaving the marker on the
-  tmpfs, which then refuses the start;
-- both writes failing, with the error naming both places;
-- seven kinds of unreadable marker, and a failed read, each refusing the start;
-- this boot's marker on the tmpfs refusing the start, before any earlier marker is
-  removed;
-- a failed removal refusing the start;
-- bad boot IDs, and no directory, refused;
-- the boot ID read from the kernel.
+- the marker written to both places, refusing the same boot, and still refusing when
+  the tmpfs copy is gone;
+- markers from an earlier boot removed, with or without a leftover temporary file;
+- a disk write failing (at the directory, the write, the sync, the rename, or the
+  directory sync): the tmpfs copy refuses the start, and after a restart nothing left
+  on disk does;
+- a tmpfs write failing, or a tmpfs directory not on a tmpfs: the disk copy refuses
+  the start;
+- both writes failing (`ErrNotWritten`, naming both places);
+- seven kinds of unreadable marker in each place, a failed read, a directory, a
+  dangling link, and a state directory that is a file, each refusing the start;
+- this boot's marker anywhere refusing the start before any earlier marker is removed;
+- a failed removal, or its failed sync, refusing the start;
+- the state directory's lock, and its release when a check refuses;
+- `ErrNotTmpfs`, and the tmpfs test on `/dev/shm` and on the source directory;
+- bad boot IDs and directories refused;
+- the boot ID read from the kernel;
+- `Exit` in a child process: a non-zero exit status, what it says, and the next start
+  refused (or, when nothing could be written, the warning).
 
-16 planted faults, each caught on a clean copy of commit `f09ab5e`
-(`evidence/2026-12-22/proofs-bootmark`, and `proofs-bootmark-b` for one of them,
-whose first planting did not build).
+The first version had 16 planted faults, each caught
+(`evidence/2026-12-22/proofs-bootmark` and `proofs-bootmark-b`). The reworked version
+has 26, in `proofs-bootmark2`.
