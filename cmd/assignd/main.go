@@ -1,0 +1,196 @@
+// Command assignd runs one replica of an assignment shard: the state machine of
+// internal/assign, replicated with Raft over gRPC, on the replica's write-ahead log.
+// Clients call AssignmentService on -listen; the replicas send each other Raft's
+// messages on the addresses in -peers.
+//
+// Every address defaults to 127.0.0.1. A replica is started with -new only the first
+// time, when the group is created; after that it restarts from its log, and a lost log
+// refuses the start (a lost replica is replaced, not restarted empty).
+//
+// If the log fails in a way that leaves the disk's state unknown (wal.ErrUnsafe), the
+// replica writes a marker and exits with status 2; it then refuses to start again
+// until the machine restarts (package bootmark).
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"google.golang.org/grpc"
+
+	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
+	"github.com/suryatejb/geodispatch/internal/assign"
+	"github.com/suryatejb/geodispatch/internal/raftnode"
+	"github.com/suryatejb/geodispatch/internal/raftnode/bootmark"
+	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
+)
+
+type options struct {
+	id                uint64
+	peers             string
+	listen            string
+	data, tmpfs       string
+	isNew             bool
+	tick, expireEvery time.Duration
+}
+
+func defineFlags(fs *flag.FlagSet) *options {
+	o := &options{}
+	fs.Uint64Var(&o.id, "id", 0, "this replica's ID, one of -peers")
+	fs.StringVar(&o.peers, "peers", "", "every replica of the group as id=host:port, comma-separated: the addresses Raft's messages go to")
+	fs.StringVar(&o.listen, "listen", "127.0.0.1:50061", "gRPC address of AssignmentService")
+	fs.StringVar(&o.data, "data", "", "the replica's data directory: the log in wal/, the state in state/; on a local disk, not the root of a volume")
+	fs.StringVar(&o.tmpfs, "tmpfs-dir", "/dev/shm/geodispatch", "a directory on a tmpfs, for the marker that outlives the process but not the machine")
+	fs.BoolVar(&o.isNew, "new", false, "create the group: only at the replica's first start")
+	fs.DurationVar(&o.tick, "tick", 100*time.Millisecond, "Raft's tick; an election takes 10 to 20 ticks")
+	fs.DurationVar(&o.expireEvery, "expire-every", time.Second, "how often the leader ends leases that were not renewed")
+	return o
+}
+
+func main() {
+	o := defineFlags(flag.CommandLine)
+	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, *o))
+}
+
+// parsePeers reads id=host:port,...
+func parsePeers(s string) (map[uint64]string, error) {
+	peers := map[uint64]string{}
+	for _, p := range strings.Split(s, ",") {
+		k, addr, ok := strings.Cut(strings.TrimSpace(p), "=")
+		id, err := strconv.ParseUint(k, 10, 64)
+		if !ok || err != nil || id == 0 || addr == "" {
+			return nil, fmt.Errorf("-peers: %q is not id=host:port", p)
+		}
+		if _, dup := peers[id]; dup {
+			return nil, fmt.Errorf("-peers: replica %d is given twice", id)
+		}
+		peers[id] = addr
+	}
+	return peers, nil
+}
+
+// run returns the exit status: 0 after a signal, 2 after wal.ErrUnsafe (the marker
+// written), 1 for anything else.
+func run(ctx context.Context, o options) int {
+	logf := log.New(os.Stderr, fmt.Sprintf("assignd %d: ", o.id), log.LstdFlags|log.Lmicroseconds).Printf
+	peers, err := parsePeers(o.peers)
+	if err != nil {
+		logf("%v", err)
+		return 1
+	}
+	if _, ok := peers[o.id]; !ok {
+		logf("-id %d is not one of -peers", o.id)
+		return 1
+	}
+	if !filepath.IsAbs(o.data) {
+		logf("-data must be an absolute path")
+		return 1
+	}
+	logDir, stateDir := filepath.Join(o.data, "wal"), filepath.Join(o.data, "state")
+	if err := notAVolumeRoot(logDir); err != nil {
+		logf("%v", err)
+		return 1
+	}
+
+	// The marker is checked before the log is opened, and its lock is kept until exit.
+	bootID, err := bootmark.BootID()
+	if err != nil {
+		logf("%v", err)
+		return 1
+	}
+	if err := os.MkdirAll(o.tmpfs, 0o700); err != nil {
+		logf("%v", err)
+		return 1
+	}
+	marker := bootmark.Marker{FS: bootmark.OS{}, ID: fmt.Sprintf("assign-%d", o.id), StateDir: stateDir, TmpfsDir: o.tmpfs}
+	lock, err := marker.Check(bootID)
+	if err != nil {
+		logf("%v", err)
+		return 1
+	}
+	defer func() { _ = lock.Close() }()
+
+	others := map[uint64]string{}
+	ids := make([]uint64, 0, len(peers))
+	for id, addr := range peers {
+		ids = append(ids, id)
+		if id != o.id {
+			others[id] = addr
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	tr := raftnode.NewGRPCTransport(others)
+	defer tr.Close()
+	n, err := raftnode.Start(raftnode.Config{
+		ID: o.id, Peers: ids, New: o.isNew, LogDir: logDir, StateDir: stateDir,
+		FS: logFS(wal.OS{}), Rules: assign.DefaultConfig, Transport: tr,
+		Tick: o.tick, ExpireEvery: o.expireEvery, Logf: logf,
+	})
+	if err != nil {
+		logf("%v", err)
+		if errors.Is(err, wal.ErrUnsafe) {
+			return marker.Exit(bootID, err, os.Stderr)
+		}
+		return 1
+	}
+
+	raftLis, err := net.Listen("tcp", peers[o.id])
+	if err != nil {
+		logf("%v", err)
+		_ = n.Stop()
+		return 1
+	}
+	apiLis, err := net.Listen("tcp", o.listen)
+	if err != nil {
+		logf("%v", err)
+		_ = raftLis.Close()
+		_ = n.Stop()
+		return 1
+	}
+	raftSrv, apiSrv := grpc.NewServer(), grpc.NewServer()
+	raftnode.RegisterRaft(raftSrv, o.id, n.Step)
+	geov1.RegisterAssignmentServiceServer(apiSrv, &service{node: n})
+	errs := make(chan error, 2)
+	go func() { errs <- raftSrv.Serve(raftLis) }()
+	go func() { errs <- apiSrv.Serve(apiLis) }()
+	fmt.Printf("assignd: id=%d raft=%s listen=%s\n", o.id, raftLis.Addr(), apiLis.Addr())
+
+	status := 0
+	select {
+	case <-ctx.Done():
+	case err := <-errs:
+		logf("serving: %v", err)
+		status = 1
+	case <-n.Done():
+		err := n.Err()
+		logf("the replica stopped: %v", err)
+		status = 1
+		if errors.Is(err, wal.ErrUnsafe) {
+			// Exit before anything else touches the log; the marker keeps it closed.
+			status = marker.Exit(bootID, err, os.Stderr)
+		}
+	}
+	apiSrv.Stop()
+	raftSrv.Stop()
+	if err := n.Stop(); err != nil && status == 0 {
+		logf("closing the log: %v", err)
+		status = 1
+	}
+	fmt.Println("assignd: stopped")
+	return status
+}

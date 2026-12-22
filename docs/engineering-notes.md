@@ -2668,3 +2668,80 @@ The nits:
 - Snapshots and compaction (and installing a snapshot a replica is sent), the gRPC
   transport, `cmd/assignd`, and the boot-ID marker's use in it.
 - A count of the messages `Step` drops.
+
+## 2026-12-22: the Raft node, part 4: the gRPC transport and `cmd/assignd`
+
+The fourth part runs replicas as processes. Replicas send each other Raft's messages
+over gRPC. Each replica is one `assignd` process that serves `AssignmentService` to
+clients. It checks the boot-ID marker before it opens its log, and exits through the
+marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
+(`internal/raftnode/grpctransport.go`, `cmd/assignd`,
+`api/geodispatch/v1/assignment.proto`), and I have not reviewed it.
+
+### How it works
+
+- **`AssignmentService`** (`api/geodispatch/v1/assignment.proto`) has four calls:
+  `UpdateVehicle`, `Assign`, `Renew` and `Complete`.
+  - Each call is one command proposed to the group, answered with the result of
+    applying it on the replica that took the call.
+  - Business refusals come back as a result code: `CONFLICT`, `STALE_SEQ` and the
+    others.
+  - The replica's own errors come back as gRPC codes. `UNAVAILABLE` covers no leader,
+    an unknown outcome and a stopped replica; `DEADLINE_EXCEEDED` covers a call that
+    ran out of time. Both mean "retry the same request".
+  - An `Assign` or `Complete` retried with the same idempotency key returns the first
+    result.
+- **The transport between replicas** is a gRPC service internal to a group,
+  `geodispatch.raftnode.v1.Raft/Send`.
+  - It is declared by hand in `grpctransport.go`, with etcd Raft's own message type,
+    and not in `api/`: it is no client's API, and `buf`'s breaking-change rules
+    should not hold it to one.
+  - Each peer has a queue of 1,024 messages and one client stream, reconnected 50 ms
+    after a failure.
+  - `Send` copies each message and never blocks: when a peer's queue is full, the
+    message is dropped as a lost message would be.
+  - A receiver drops a message addressed to another replica.
+- **`assignd`** starts in this order:
+  1. It checks its flags (`-id`, `-peers`, `-listen`, `-data`, `-tmpfs-dir`, `-new`).
+  2. It refuses a log directory that is the root of a file system.
+  3. It reads the boot ID and runs the marker's `Check`, keeping its lock until exit.
+  4. It starts the replica, then serves Raft's messages on its peer address and the
+     API on `-listen`.
+
+  It exits with status 0 after SIGINT or SIGTERM, and with 2 after `wal.ErrUnsafe`,
+  once the marker is written. For anything else it exits with 1. Every address
+  defaults to 127.0.0.1.
+
+### Decisions the AI tool made, for me to confirm
+
+- **The internal transport is declared by hand**, not in `api/`, for the reason above.
+- **One request and one response type per call**, each response holding an
+  `AssignmentResult`, as `buf`'s standard lint asks.
+- **The tests run replicas as processes by re-running the test binary.** This needs
+  no separate build step, and a `-race` test run instruments the replicas too.
+- **The marker's tmpfs directory defaults to `/dev/shm/geodispatch`.** On Kubernetes it
+  will be a directory of the host's `/run`.
+- **The transport has no TLS yet.** Everything here listens on 127.0.0.1 only; TLS
+  between replicas comes before any deployment off one machine.
+
+### How it is checked
+
+- `TestThreeReplicas` runs three `assignd` processes on 127.0.0.1, each with a timeout.
+  1. It makes an update and an assignment through replica 2.
+  2. It kills replica 1 (SIGKILL), whichever replica led, and makes another update.
+  3. It restarts replica 1 from its log, and retries the assignment through it with the
+     same key: it gets the first assignment back, marked as retried.
+  4. SIGTERM then stops all three, each with status 0.
+- `TestLostLogRefusesTheStart`: a replica started without `-new` and without a log
+  exits with 1.
+- `TestFaultInjectionUnsafeLogExitsThroughTheMarker` needs the `faultinject` build tag,
+  which CI's fault-injection job uses.
+  - The replica's log syncs fail after 8, and so does cutting the failed bytes off. The
+    replica exits with 2 and says the marker keeps the log closed.
+  - Started again in the same boot, it refuses before it opens the log.
+- `TestLogDirOnAVolumeRootIsRefused`: `/` and `/dev/shm` are refused; a directory
+  inside a volume, or one not made yet, is accepted.
+- `TestGRPCTransport`: messages reach their replica in order, as they were when sent; a
+  message for another replica is dropped; after the receiver restarts on the same
+  address, messages flow again. `TestGRPCTransportSendNeverBlocks`: a burst of 5,000
+  messages to an unreachable peer returns at once.

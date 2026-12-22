@@ -1,0 +1,252 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
+	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
+)
+
+// The tests run replicas as processes: the test binary itself, re-run with this
+// variable set, which makes it run main with the arguments after "--".
+const asMain = "GEODISPATCH_ASSIGND_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(asMain) == "1" {
+		for i, a := range os.Args {
+			if a == "--" {
+				os.Args = append([]string{"assignd"}, os.Args[i+1:]...)
+				break
+			}
+		}
+		// main defines its flags on the test binary's own set, beside the test flags
+		// (and the fault flags of a faultinject build), and parses what follows "--".
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// replica is one assignd process.
+type replica struct {
+	id                 uint64
+	raftAddr, apiAddr  string
+	data, tmpfs, peers string
+	cmd                *exec.Cmd
+	out                *syncBuffer
+	exited             chan struct{}
+	exitErr            error
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// freeAddr returns a 127.0.0.1 address that was free a moment ago.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	return l.Addr().String()
+}
+
+// tmpfsDir is a directory for the boot-ID marker on /dev/shm, a tmpfs on Linux.
+func tmpfsDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("/dev/shm", "assignd-test-")
+	if err != nil {
+		t.Skipf("no /dev/shm: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	return d
+}
+
+// start runs the replica, for at most a minute; the test's cleanup kills it if it is
+// still running.
+func (r *replica) start(t *testing.T, extra ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	args := append([]string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
+		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}, extra...)
+	cmd := exec.CommandContext(ctx, os.Args[0], args...)
+	cmd.Env = append(os.Environ(), asMain+"=1")
+	r.out = &syncBuffer{}
+	cmd.Stdout, cmd.Stderr = r.out, r.out
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	r.cmd, r.exited = cmd, make(chan struct{})
+	go func() {
+		r.exitErr = cmd.Wait()
+		cancel()
+		close(r.exited)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-r.exited
+	})
+}
+
+// wait waits for the process to exit, and returns its exit status.
+func (r *replica) wait(t *testing.T, within time.Duration) int {
+	t.Helper()
+	select {
+	case <-r.exited:
+	case <-time.After(within):
+		t.Fatalf("replica %d still runs after %v; output:\n%s", r.id, within, r.out)
+	}
+	var ee *exec.ExitError
+	if errors.As(r.exitErr, &ee) {
+		return ee.ExitCode()
+	}
+	if r.exitErr != nil {
+		t.Fatalf("replica %d: %v", r.id, r.exitErr)
+	}
+	return 0
+}
+
+func (r *replica) client(t *testing.T) geov1.AssignmentServiceClient {
+	t.Helper()
+	conn, err := grpc.NewClient(r.apiAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return geov1.NewAssignmentServiceClient(conn)
+}
+
+func group(t *testing.T, n int) []*replica {
+	t.Helper()
+	tmpfs := tmpfsDir(t)
+	rs := make([]*replica, n)
+	var peers []string
+	for i := range rs {
+		rs[i] = &replica{id: uint64(i + 1), raftAddr: freeAddr(t), apiAddr: freeAddr(t), data: t.TempDir(), tmpfs: tmpfs}
+		peers = append(peers, fmt.Sprintf("%d=%s", i+1, rs[i].raftAddr))
+	}
+	for _, r := range rs {
+		r.peers = strings.Join(peers, ",")
+	}
+	return rs
+}
+
+// retry calls f until it returns a result, while the error says the outcome is unknown
+// or there is no leader yet (UNAVAILABLE, DEADLINE_EXCEEDED), for up to 20 s.
+func retry[T any](t *testing.T, f func(ctx context.Context) (T, error)) T {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		res, err := f(ctx)
+		cancel()
+		if err == nil {
+			return res
+		}
+		if c := status.Code(err); (c != codes.Unavailable && c != codes.DeadlineExceeded) || time.Now().After(deadline) {
+			t.Fatalf("%v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// Three replicas as processes on 127.0.0.1: an assignment made through one survives
+// the loss of another (killed, SIGKILL), whichever led; the killed one restarts from
+// its log, and a retry of the assign through it returns the first result.
+func TestThreeReplicas(t *testing.T) {
+	rs := group(t, 3)
+	for _, r := range rs {
+		r.start(t, "-new")
+	}
+	c2 := rs[1].client(t)
+	upd := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
+		return c2.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "v1", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
+	})
+	if upd.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK {
+		t.Fatalf("update: %v", upd)
+	}
+	req := &geov1.AssignRequest{VehicleId: "v1", ExpectedVersion: upd.GetResult().GetVehicleVersion(), RiderId: "r1", IdempotencyKey: "k1"}
+	first := retry(t, func(ctx context.Context) (*geov1.AssignResponse, error) { return c2.Assign(ctx, req) })
+	if first.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK || first.GetResult().GetAssignment().GetId() == "" {
+		t.Fatalf("assign: %v", first)
+	}
+	if err := rs[0].cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	rs[0].wait(t, 5*time.Second)
+	again := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
+		return c2.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "v2", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
+	})
+	if again.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK {
+		t.Fatalf("update after the kill: %v", again)
+	}
+	rs[0].start(t)
+	c1 := rs[0].client(t)
+	retried := retry(t, func(ctx context.Context) (*geov1.AssignResponse, error) { return c1.Assign(ctx, req) })
+	if !retried.GetResult().GetRetried() || retried.GetResult().GetAssignment().GetId() != first.GetResult().GetAssignment().GetId() {
+		t.Fatalf("the retried assign through the restarted replica: %v; the first: %v", retried, first)
+	}
+	for _, r := range rs {
+		if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, r := range rs {
+		if code := r.wait(t, 15*time.Second); code != 0 {
+			t.Fatalf("replica %d exited with %d after SIGTERM; output:\n%s", r.id, code, r.out)
+		}
+	}
+}
+
+// A replica started without -new and without a log refuses to start.
+func TestLostLogRefusesTheStart(t *testing.T) {
+	r := group(t, 1)[0]
+	r.start(t)
+	if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), "no log") {
+		t.Fatalf("exit %d; output:\n%s", code, r.out)
+	}
+}
+
+// The log's directory may not be the root of a file system, where lost+found would make
+// the log refuse to open; inside one, or not made yet, it may.
+func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
+	for _, root := range []string{"/", "/dev/shm"} {
+		if err := notAVolumeRoot(root); err == nil {
+			t.Errorf("%s, the root of a file system, was accepted", root)
+		}
+	}
+	dir := t.TempDir()
+	for _, ok := range []string{dir, dir + "/wal"} {
+		if err := notAVolumeRoot(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+}
