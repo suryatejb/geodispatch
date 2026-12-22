@@ -16,6 +16,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 
 **Phase 1**
 - [A field a command does not use was never checked](#a-field-a-command-does-not-use-was-never-checked)
+- [The test disk forgot too much](#the-test-disk-forgot-too-much)
 
 [Who did what](#who-did-what) · [What I'd do next](#what-id-do-next)
 
@@ -218,6 +219,26 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   wait for my review.
 - **Takeaway:** a log entry must decode to exactly what was applied, so check every field
   it carries.
+
+### The test disk forgot too much
+
+- **Status:** Caught before it happened.
+- **Problem:** the write-ahead log's crash test passed with two planted faults that a
+  real disk would expose: a base segment written in place instead of under a temporary
+  name, and recovery that ignored which segment is the newest base.
+- **Why it happens:** the test file system lost every directory change that had not been
+  synced: a file created, renamed or removed without a directory sync was always gone
+  after a crash. A journaling file system may instead write some of those changes out on
+  its own, in order, so a half-written file can survive under its name.
+- **How it was found:** each check of the log was shown failing on a planted fault, and
+  these two did not fail.
+- **Fix:** a crash now keeps a random prefix, in order, of the directory changes made
+  since the last directory sync. Both faults then fail the crash test.
+- **Prevention:** a fake that stands in for the disk must lose no more and no less than
+  a real one may; a planted fault for every rule shows where it is too kind.
+- **Who did what:** an AI tool wrote the log, the test file system and the faults, and
+  found and fixed this. None of these choices were mine: they wait for my review.
+- **Takeaway:** a crash test is only as good as its idea of what a crash leaves behind.
 
 ## Who did what
 

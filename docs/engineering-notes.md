@@ -1271,3 +1271,98 @@ one, with its tests. It goes into main only after the automated merge gate, with
 by me. That is recorded in [lessons learned](lessons-learned.md#who-did-what); whether it
 stays, or is rewritten by hand, is my decision for later.
 
+
+## 2026-12-22: Phase 1, the write-ahead log
+
+The second part of Phase 1 is the replica's write-ahead log, in `internal/raftnode/wal`,
+on its own: the Raft node that uses it comes next. It keeps what Raft needs across a
+restart: the log entries, the hard state (term, vote, commit index) and the latest
+snapshot.
+
+### How it works
+
+- **Segments of records.** The log is a directory of segment files. Each record carries
+  its length and a CRC-32C checksum. `Save` appends the entries, then the hard state, and
+  syncs the file before it returns, so nothing is acknowledged before it is on disk.
+  After 64 MiB, a new segment starts with a copy of the hard state and the snapshot's
+  position, synced, and the directory synced.
+- **Snapshots.** `SaveSnapshot` writes the snapshot to its own file under a temporary
+  name, syncs it, renames it into place and syncs the directory; only then does it add
+  a record naming it. The log never names a snapshot that is not on disk. The older
+  snapshot is removed only after that record is synced.
+- **Compaction.** `Compact` writes a new base segment (the snapshot's position, the
+  entries after it, the hard state) under a temporary name, syncs it, renames it and
+  syncs the directory, then removes the older segments. A crash at any point leaves
+  either the old segments or a complete base segment; `Open` starts from the newest base
+  segment and removes the older ones.
+- **What Save accepts.** The rules Raft keeps are checked, on `Save` and again when a log
+  is read back: entries follow on without gaps, terms never go back, an entry that
+  matches the log is kept as it is, a differing one replaces the tail from its index on,
+  and that tail must not be committed. The term and the commit index never go back, and a
+  vote cast in a term never changes. A refused `Save` changes nothing. A failed write
+  makes the log refuse every later call, because the file is then in an unknown state:
+  the replica must stop and reopen it.
+
+### Decisions
+
+- **My own log, not etcd's `wal` package or Pebble.** etcd's `wal` lives in the etcd
+  server module and brings most of etcd with it; Pebble is a whole storage engine for
+  what is an append-only file. The log here is about 870 lines, comments included, with no dependency, and
+  the tests below are what make it trustworthy. Its plain types (entries, hard state,
+  snapshot position) keep it independent of the Raft library's protobuf types; the Raft
+  node converts.
+- **What a crash may leave, and what counts as damage.** A record cut short at the very
+  end of the last segment, a last record that fails its checksum, or zeros to the end of
+  the last segment are what a crash during a write leaves. Such a record was never
+  acknowledged, so `Open` removes it. Anything else, such as a bad record in the middle,
+  a damaged older segment, a missing segment, an unknown file or a damaged snapshot,
+  stops `Open` with `ErrCorrupt`. Dropping a record that was acknowledged could make a
+  replica forget a vote or a committed entry and break Raft's safety. A replica that
+  can't open its log must be rebuilt from the others.
+- **The limit of that rule.** A damaged length field in the last segment that points past
+  the end looks the same as a torn write, so the records after it would be dropped. The
+  outline's failure model is crash-stop, without disk damage. Disk damage of that kind is
+  for a lower layer, and the other replicas still hold the entries.
+- **Entries are kept in memory too**, after the snapshot, to check each `Save` and to
+  write the base segment. The Raft node keeps them in its own storage as well, so memory
+  holds the log twice until a snapshot.
+
+### How it is checked
+
+- **A crash file system.** The tests run the log on an in-memory file system that can
+  crash. A crash keeps what each file synced, plus a random prefix of what it wrote after
+  (a torn write). For each directory it keeps the changes made before the last directory
+  sync, plus the first few of the later ones, in order, as a journaling file system may
+  write them out before it is asked to. A power cut can be set to come at any call, and a
+  write cut short keeps half its bytes.
+- **The crash property test** (`TestCrashKeepsWhatWasAcknowledged`, rapid): random
+  sequences of saves (new entries, replaced tails, new terms and votes), snapshots (of
+  committed entries, and a leader's past the log's end) and compactions, with small
+  segments so that segments rotate, a crash after some calls and a power cut during
+  others. After each reopen, the log must hold exactly what was acknowledged. After a
+  call the power cut interrupted, it must hold the state before the call or after a
+  prefix of its records. Every test run tries rapid's default 100 sequences; CI's long
+  job tries 10,000 (14 s with the race detector on my 2-core WSL machine).
+- **Unit tests:** a round trip on the real file system and on the test one; a replaced
+  tail; each refused `Save` named, writing nothing and leaving the memory as the disk; a
+  torn tail cut, zeroed or flipped at every byte of the last record; each kind of damage
+  refused with a message that says what is wrong; compaction; a leader's snapshot; a
+  file cut short on the real file system.
+- **Fuzzing:** `FuzzOpen` gives `Open` any bytes as a segment. It must refuse them, or
+  return a log that takes the next entry and reopens to the same state plus that entry.
+- **Planted faults:** 21, each shown to fail a test (see the pull request). They are a
+  missing file sync, directory sync or rename sync; a base segment written in place;
+  the old snapshot removed first; the snapshot recorded before its file; a torn tail
+  refused or kept; damage taken as a torn tail; checksums unchecked; a missing segment,
+  an unknown file or the base flag ignored; a second vote, a commit going back, a
+  committed entry changed or a gap accepted; a matching entry truncating the tail; and a
+  refused `Save` that changes the memory.
+
+### What the Raft node must do with it
+
+- Call `Save` with each `Ready`'s hard state and entries before sending its messages,
+  and `SaveSnapshot` before applying a snapshot from the leader.
+- Stop when `Save`, `SaveSnapshot` or `Compact` returns an error, and when `Open`
+  returns `ErrCorrupt`; never carry on.
+- Take a snapshot and `Compact` at a size to be measured with the snapshot time (the
+  Phase 1 measurements).
