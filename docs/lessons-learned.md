@@ -12,6 +12,10 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - [A mutex profile blames whoever ends the wait](#a-mutex-profile-blames-whoever-ends-the-wait)
 - [A wait for a free slot that outlived the run](#a-wait-for-a-free-slot-that-outlived-the-run)
 - [Result files made every build look uncommitted](#result-files-made-every-build-look-uncommitted)
+- [A call is timed just after its reply](#a-call-is-timed-just-after-its-reply)
+
+**Phase 1**
+- [A field a command does not use was never checked](#a-field-a-command-does-not-use-was-never-checked)
 
 [Who did what](#who-did-what) · [What I'd do next](#what-id-do-next)
 
@@ -168,6 +172,53 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **Takeaway:** if a program writes into the repo it measures, the next build stops
   matching the commit it names.
 
+### A call is timed just after its reply
+
+- **Status:** Encountered.
+- **Problem:** a server test failed once in CI: it found 0 timed calls where it had just
+  made 1. It had passed many times before, with the same code.
+- **Why it happens:** gRPC calls the server's stats handler, which times each call, just
+  after it sends the reply. The client can receive the reply, and the test read the
+  histogram, before the handler has recorded the call.
+- **How it was found:** CI's race-detector job, on a commit that changed no Go code.
+- **Fix:** the three tests that read the call-time histogram right after a call wait up to
+  5 s for the call to appear, and still require the exact count. The two server tests then
+  passed 300 runs in a row with the race detector (the output is in my evidence folder).
+- **Prevention:** a test that reads what a server records about a call waits for it, with
+  a deadline, instead of reading once.
+- **Who did what:** an AI tool found the cause and wrote the fix.
+- **Takeaway:** a reply arriving does not mean the server has finished with the call.
+
+## Phase 1
+
+### A field a command does not use was never checked
+
+- **Status:** Encountered.
+- **Problem:** the assignment state machine accepted a complete command whose vehicle ID,
+  a field a complete does not use, was invalid UTF-8. It applied the command, but the log
+  would hold something else: JSON replaces invalid UTF-8, so the entry decodes to a
+  different command.
+- **Why it happens:** validation checked the fields each kind uses, and nothing else. An
+  unused field went into the log unchecked.
+- **How it was found:** `FuzzApply` checks that every command that is not refused survives
+  encoding and decoding, and it found this input. The second automated review then found
+  the other half: the encoder wrote such a command without complaint, and the decoder,
+  which accepts only the encoder's exact bytes, refused it. Once in the log, that entry
+  would have stopped every replica that read it, again after every restart.
+- **Fix:** each kind of command carries only its own fields; any other field set makes it
+  invalid. Assignment IDs are now checked for UTF-8 and length too. The encoder refuses
+  invalid UTF-8 in any field, so such a command is turned away before it is proposed, and
+  `FuzzApply` now requires every command, refused or not, to be refused by the encoder or
+  to survive the round trip. The failing input is kept in `internal/assign/testdata/fuzz`
+  as a regression case.
+- **Prevention:** what goes into a replicated log is validated whole, not field by field,
+  and the encoder refuses whatever the decoder would.
+- **Who did what:** an AI tool wrote the state machine and the fuzz target, and fixed the
+  bug; an automated review found the encoder half. None of these choices were mine: they
+  wait for my review.
+- **Takeaway:** a log entry must decode to exactly what was applied, so check every field
+  it carries.
+
 ## Who did what
 
 An AI tool wrote the code, tests and scripts of every pull request so far, and the first
@@ -175,7 +226,8 @@ drafts of these documents. From the first pull request of Phase 0 on, each was m
 after an automated review and a fixed merge gate (CI green, a check of the outline's
 requirements, a planted fault for every new check, and an independent automated review),
 without review by me. The outline says that the core distributed-systems code is written
-by hand; the code that falls under that so far is listed in each pull request.
+by hand; the code that falls under that so far is listed in each pull request. In Phase 1,
+that is the assignment state machine (`internal/assign`): an AI tool wrote it.
 
 ## What I'd do next
 
