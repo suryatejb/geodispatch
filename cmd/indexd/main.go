@@ -13,7 +13,9 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -35,16 +37,21 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:50051", "gRPC address")
 	metricsAddr := flag.String("metrics", "127.0.0.1:9090", "HTTP address for /metrics")
 	resolution := flag.Int("resolution", 9, "H3 resolution of the index cells (8, 9 or 10)")
+	mutexRate := flag.Int("mutex-profile-rate", 0,
+		"if above 0, record 1 in this many lock waits and serve them at /debug/pprof/mutex on the metrics address")
 	flag.Parse()
+	if *mutexRate > 0 {
+		runtime.SetMutexProfileFraction(*mutexRate)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *listen, *metricsAddr, *resolution); err != nil {
+	if err := run(ctx, *listen, *metricsAddr, *resolution, *mutexRate > 0); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, listen, metricsAddr string, resolution int) error {
+func run(ctx context.Context, listen, metricsAddr string, resolution int, mutexProfile bool) error {
 	ix, err := index.New(resolution)
 	if err != nil {
 		return err
@@ -62,7 +69,7 @@ func run(ctx context.Context, listen, metricsAddr string, resolution int) error 
 		return err
 	}
 	// The metrics interceptor is outermost, so the time it measures includes everything.
-	interceptors := append([]grpc.UnaryServerInterceptor{metrics.Interceptor}, faultInterceptors(ctx)...)
+	interceptors := append([]grpc.UnaryServerInterceptor{metrics.Interceptor}, faultInterceptors(ctx, ix)...)
 	g := grpc.NewServer(grpc.ChainUnaryInterceptor(interceptors...))
 	server.New(ix, metrics, nil).Register(g)
 	// The health service keeps its own status and never touches the index, so a server
@@ -72,6 +79,11 @@ func run(ctx context.Context, listen, metricsAddr string, resolution int) error 
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	if mutexProfile {
+		// Only the mutex profile: no other profiling endpoint is served. With ?seconds=N
+		// it covers the next N seconds only.
+		mux.Handle("/debug/pprof/mutex", pprof.Handler("mutex"))
+	}
 	web := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 
 	errs := make(chan error, 2)

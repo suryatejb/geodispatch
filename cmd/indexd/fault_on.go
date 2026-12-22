@@ -13,35 +13,50 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+
+	"github.com/suryatejb/geodispatch/internal/index"
 )
 
 var (
 	pauseEvery = flag.Duration("fault-pause-every", 0, "FAULT INJECTION: pause request handling this often (0 = never)")
 	pauseFor   = flag.Duration("fault-pause-for", 200*time.Millisecond, "FAULT INJECTION: how long each pause lasts")
 	pauseGate  sync.RWMutex
+
+	holdEvery = flag.Duration("fault-read-hold-every", 0, "FAULT INJECTION: hold the index's read lock this often (0 = never)")
+	holdFor   = flag.Duration("fault-read-hold-for", 50*time.Millisecond, "FAULT INJECTION: how long each hold lasts")
 )
 
-// faultInterceptors returns the pause interceptor and starts the pauses, if asked for.
-func faultInterceptors(ctx context.Context) []grpc.UnaryServerInterceptor {
+// faultInterceptors starts the faults asked for, and returns the pause interceptor if
+// pauses are among them.
+func faultInterceptors(ctx context.Context, ix *index.Index) []grpc.UnaryServerInterceptor {
+	if *holdEvery > 0 {
+		fmt.Printf("indexd: FAULT INJECTION ON: holding the index read lock %v every %v\n", *holdFor, *holdEvery)
+		go every(ctx, *holdEvery, func() { ix.HoldReadLock(*holdFor) })
+	}
 	if *pauseEvery <= 0 {
 		return nil
 	}
 	fmt.Printf("indexd: FAULT INJECTION ON: pausing %v every %v\n", *pauseFor, *pauseEvery)
-	go func() {
-		tick := time.NewTicker(*pauseEvery)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				pauseGate.Lock()
-				time.Sleep(*pauseFor)
-				pauseGate.Unlock()
-			}
-		}
-	}()
+	go every(ctx, *pauseEvery, func() {
+		pauseGate.Lock()
+		time.Sleep(*pauseFor)
+		pauseGate.Unlock()
+	})
 	return []grpc.UnaryServerInterceptor{pauseRequests}
+}
+
+// every runs f at each interval until ctx ends.
+func every(ctx context.Context, interval time.Duration, f func()) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			f()
+		}
+	}
 }
 
 // pauseRequests holds every call while a pause is on.

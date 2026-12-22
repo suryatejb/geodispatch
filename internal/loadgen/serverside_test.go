@@ -4,6 +4,8 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -75,5 +77,28 @@ func TestServerHistogramEdges(t *testing.T) {
 	}
 	if _, err := WatchServer("http://127.0.0.1:1/metrics", time.Now())(); err == nil {
 		t.Error("an unreachable server gave no error")
+	}
+}
+
+func TestSaveMutexProfile(t *testing.T) {
+	var asked string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/debug/pprof/mutex" {
+			http.NotFound(w, r) // like indexd without -mutex-profile-rate
+			return
+		}
+		asked = r.URL.RawQuery
+		_, _ = w.Write([]byte("profile"))
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "p.pb.gz")
+	if err := SaveMutexProfile(srv.URL+"/metrics", time.Now(), 2500*time.Millisecond, path)(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "profile" || asked != "seconds=3" {
+		t.Errorf("saved %q (%v), asked for %q; want the profile, for seconds=3", got, err, asked)
+	}
+	if err := SaveMutexProfile(srv.URL+"/other/metrics", time.Now(), time.Second, path)(); err == nil {
+		t.Error("a server without the profile gave no error")
 	}
 }

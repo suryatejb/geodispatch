@@ -80,12 +80,14 @@ type Output struct {
 	NumCPU      int                     `json:"gomaxprocs"`
 	Streams     map[string]StreamResult `json:"streams"`
 	HDRLog      string                  `json:"hdr_log_file"`
+	MutexProf   string                  `json:"mutex_profile_file,omitempty"`
 }
 
 func main() {
 	var c Config
 	var duration, warmup time.Duration
 	var out, metricsURL string
+	var mutexProfile bool
 	flag.StringVar(&c.Target, "target", "127.0.0.1:50051", "indexd gRPC address")
 	flag.Uint64Var(&c.Seed, "seed", 1, "random seed; the same seed gives the same fleet and query points")
 	flag.IntVar(&c.Vehicles, "vehicles", 10_000, "fleet size")
@@ -99,6 +101,7 @@ func main() {
 	flag.IntVar(&c.MaxInFlight, "max-in-flight", 256, "most requests in flight per stream")
 	flag.StringVar(&c.Arrivals, "arrivals", "even", "request timing: even (evenly spaced) or poisson (random, from the seed)")
 	flag.StringVar(&metricsURL, "metrics", "", "indexd metrics URL; if set, the server's own call times go into the result")
+	flag.BoolVar(&mutexProfile, "mutex-profile", false, "save indexd's mutex profile for the measured window (needs -metrics, and indexd -mutex-profile-rate)")
 	flag.BoolVar(&c.RushHour, "rush-hour", false, "ramp up to a peak and down again over the run")
 	flag.Float64Var(&c.RushPeakFactor, "rush-peak", 2, "peak rate as a multiple of the base rates")
 	flag.IntVar(&c.HotSpots, "hot-spots", 12, "number of hot spots")
@@ -114,6 +117,9 @@ func main() {
 	if duration <= 0 || warmup < 0 || warmup >= duration || *k < 1 || *k > 100 || c.BatchSize < 1 || c.Vehicles < 1 || c.MaxInFlight < 1 {
 		log.Fatal("need -duration > -warmup >= 0, 1 <= -k <= 100, and positive -batch, -vehicles, -max-in-flight")
 	}
+	if mutexProfile && metricsURL == "" {
+		log.Fatal("-mutex-profile needs -metrics")
+	}
 	if c.Arrivals != "even" && c.Arrivals != "poisson" {
 		log.Fatalf("-arrivals must be even or poisson, not %q", c.Arrivals)
 	}
@@ -122,7 +128,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	valid, path, err := run(c, duration, warmup, dir, metricsURL)
+	valid, path, err := run(c, duration, warmup, dir, metricsURL, mutexProfile)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -150,7 +156,7 @@ func outputDir(flagValue string) (string, error) {
 	return dir, os.MkdirAll(dir, 0o750) //nolint:gosec // G703: whoever runs this chooses the directory
 }
 
-func run(c Config, duration, warmup time.Duration, dir, metricsURL string) (bool, string, error) {
+func run(c Config, duration, warmup time.Duration, dir, metricsURL string, mutexProfile bool) (bool, string, error) {
 	conn, err := grpc.NewClient(c.Target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return false, "", err
@@ -192,13 +198,21 @@ func run(c Config, duration, warmup time.Duration, dir, metricsURL string) (bool
 			Recorder: loadgen.NewRecorder(),
 		},
 	}
+	name := fmt.Sprintf("loadgen-%s-%s", start.UTC().Format("20060102T150405Z"), c.Label)
 	serverTimes := func() (map[string]loadgen.ServerSide, error) { return nil, nil }
 	if metricsURL != "" {
 		serverTimes = loadgen.WatchServer(metricsURL, start.Add(warmup))
 	}
+	profileDone := func() error { return nil }
+	if mutexProfile {
+		profileDone = loadgen.SaveMutexProfile(metricsURL, start.Add(warmup), duration-warmup, filepath.Join(dir, name+"-mutex.pb.gz"))
+	}
 	loadgen.Run(context.Background(), start, duration, warmup, 10*time.Second, c.MaxInFlight, streams)
 	server, err := serverTimes()
 	if err != nil {
+		return false, "", err
+	}
+	if err := profileDone(); err != nil {
 		return false, "", err
 	}
 
@@ -206,7 +220,9 @@ func run(c Config, duration, warmup time.Duration, dir, metricsURL string) (bool
 		Config: c, Valid: true, Started: start.UTC(), GitCommit: gitCommit(), GoVersion: runtime.Version(),
 		CPUAffinity: cpuAffinity(), NumCPU: runtime.GOMAXPROCS(0), Streams: map[string]StreamResult{},
 	}
-	name := fmt.Sprintf("loadgen-%s-%s", start.UTC().Format("20060102T150405Z"), c.Label)
+	if mutexProfile {
+		o.MutexProf = name + "-mutex.pb.gz"
+	}
 	o.HDRLog = name + ".hlog"
 	logFile, err := os.Create(filepath.Join(dir, o.HDRLog)) //nolint:gosec // G304: the directory is chosen by whoever runs this
 	if err != nil {

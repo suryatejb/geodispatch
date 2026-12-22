@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -170,4 +171,40 @@ func WatchServer(url string, from time.Time) func() (map[string]ServerSide, erro
 		}
 		return out, nil
 	}
+}
+
+// SaveMutexProfile asks indexd, at the given time, for its mutex profile over the next d,
+// rounded up to whole seconds, and writes it to path. The function it returns waits for
+// that to finish. metricsURL is indexd's /metrics URL; the profile is served beside it.
+func SaveMutexProfile(metricsURL string, from time.Time, d time.Duration, path string) func() error {
+	seconds := int((d + time.Second - 1) / time.Second)
+	url := strings.TrimSuffix(metricsURL, "/metrics") + fmt.Sprintf("/debug/pprof/mutex?seconds=%d", seconds)
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(time.Until(from))
+		done <- fetchTo(url, time.Duration(seconds)*time.Second+10*time.Second, path)
+	}()
+	return func() error { return <-done }
+}
+
+func fetchTo(url string, timeout time.Duration, path string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: %s (is indexd running with -mutex-profile-rate?)", url, resp.Status)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, body, 0o600)
 }
