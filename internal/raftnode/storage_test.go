@@ -405,11 +405,13 @@ func TestLogErrorsStopTheReplica(t *testing.T) {
 }
 
 // syncFailFS is the real file system whose file syncs fail once failing is set: those
-// of every file, or only of the files whose names end in suffix.
+// of every file, or only of the files whose names end in suffix, after the first skip
+// of them.
 type syncFailFS struct {
 	wal.OS
 	failing *atomic.Bool
 	suffix  string
+	skip    *atomic.Int32 // nil: none skipped
 }
 
 type syncFailFile struct {
@@ -418,7 +420,12 @@ type syncFailFile struct {
 }
 
 func (f syncFailFS) wrap(name string, file wal.File) syncFailFile {
-	return syncFailFile{file, func() bool { return f.failing.Load() && strings.HasSuffix(name, f.suffix) }}
+	return syncFailFile{file, func() bool {
+		if !f.failing.Load() || !strings.HasSuffix(name, f.suffix) {
+			return false
+		}
+		return f.skip == nil || f.skip.Add(-1) < 0
+	}}
 }
 
 func (f syncFailFS) Create(name string) (wal.File, error) {
@@ -451,18 +458,22 @@ func TestFailedPersistLeavesMemoryAsItWas(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		suffix string // the files whose syncs fail
+		skip   int32  // after this many of them
 		rd     raft.Ready
 	}{
-		{"entries", "", raft.Ready{HardState: &pb.HardState{Term: proto.Uint64(2), Vote: proto.Uint64(2), Commit: proto.Uint64(2)},
+		{"entries", "", 0, raft.Ready{HardState: &pb.HardState{Term: proto.Uint64(2), Vote: proto.Uint64(2), Commit: proto.Uint64(2)},
 			Entries: []*pb.Entry{entry(2, 2, "b")}}},
-		{"snapshot", "", snapReady(5, 2, 0, []uint64{1}, "state")},
-		// The snapshot is saved, then the entries after it fail: the memory keeps the
-		// old state, snapshot included.
-		{"entries after a saved snapshot", ".wal", snapReady(5, 2, 0, []uint64{1}, "state", entry(6, 2, "c"))},
+		{"snapshot", "", 0, snapReady(5, 2, 0, []uint64{1}, "state")},
+		// The snapshot is saved (its file, then its record in the segment), then the
+		// entries after it fail: the memory keeps the old state, snapshot included.
+		{"entries after a saved snapshot", ".wal", 1, snapReady(5, 2, 0, []uint64{1}, "state", entry(6, 2, "c"))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var failing atomic.Bool
-			st, err := OpenStorage(syncFailFS{failing: &failing, suffix: c.suffix}, filepath.Join(t.TempDir(), "wal"), true)
+			var skip atomic.Int32
+			skip.Store(c.skip)
+			dir := filepath.Join(t.TempDir(), "wal")
+			st, err := OpenStorage(syncFailFS{failing: &failing, suffix: c.suffix, skip: &skip}, dir, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -479,6 +490,16 @@ func TestFailedPersistLeavesMemoryAsItWas(t *testing.T) {
 			}
 			if d := sameStorage(st.mem, want); d != "" {
 				t.Fatalf("after a failed Persist, the memory Raft reads changed: %s", d)
+			}
+			// That the snapshot did reach the disk, when the case says so.
+			_ = st.Close()
+			l, got, err := wal.Open(wal.OS{}, dir, wal.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = l.Close()
+			if saved := got.Snap.Index == 5; saved != (c.skip > 0) {
+				t.Fatalf("the snapshot on disk: %+v; the case needs it saved: %v", got.Snap, c.skip > 0)
 			}
 		})
 	}
