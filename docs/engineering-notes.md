@@ -1894,3 +1894,78 @@ which the tests leave alone; and the error for snapshots with no segment names n
 because no one file is at fault, so it is left as it is.
 
 The whole package's tests pass with the race detector, and lint finds nothing.
+
+## 2026-12-22: the Raft node, part 2: the log as etcd Raft's storage
+
+The second part of the Raft node runs etcd Raft (`go.etcd.io/raft/v3`, v3.7.0) on the
+replica's write-ahead log. An AI tool wrote it (`internal/raftnode/storage.go`), and I
+have not reviewed it.
+
+### How it works
+
+- `OpenStorage(fs, dir, isNew)` opens the log and loads it into a `raft.MemoryStorage`,
+  which is what Raft reads:
+  - the log is created only when `isNew` says the replica is joining for the first
+    time. A replica that is not new and has no log gets `ErrNoLog`: its disk was lost or
+    emptied, and it must be replaced, not restarted as new. A replica started as new
+    whose log holds state gets `ErrNotNew`;
+  - every other error from the log (`wal.ErrCorrupt`, `wal.ErrInUse`,
+    `wal.ErrUnsafe`) is returned as it is, and the replica stops.
+- `Persist(ready)` runs before the Ready's messages are sent. It saves the leader's
+  snapshot first, then the hard state and the entries, and only then updates the memory
+  Raft reads. If the log fails, the memory is left as it was, and the replica must stop.
+- The snapshot the log keeps is the whole Raft snapshot, encoded: its index and term,
+  the cluster's configuration (`ConfState`), and the state machine's data. A restart
+  recovers the configuration with it, and refuses (`wal.ErrCorrupt`) a snapshot whose
+  own index and term are not the ones the log names.
+- Each entry's Raft type is kept, so configuration changes replay as configuration
+  changes after a restart.
+
+### Decisions the AI tool made, for me to confirm
+
+- **etcd Raft v3.7.0**, the latest release. It uses the current protobuf API (pointer
+  fields), so the tests compare entries by value, as Raft reads them, not by which
+  fields were set.
+- **Memory after disk.** Persist changes nothing Raft can read until the log has it.
+- **`ErrNotNew`**, a refusal I added beside the decided `ErrNoLog` rule: a replica that
+  has run before must not be bootstrapped again by being started as new.
+
+### How it is checked
+
+- `TestReplicasRestartFromTheirLogs`: three replicas of etcd Raft on real logs, in one
+  process, for 12 seeds. Each run has 600 steps with 15% of messages dropped, messages
+  reordered, commands proposed and replicas restarted at random, then 300 quiet steps.
+  - After every restart, what the replica reads back must equal, exactly, a plain
+    `MemoryStorage` that was given the same Readies: hard state, configuration,
+    snapshot, and every entry.
+  - At the end, all replicas must have applied the same commands in the same order.
+  - Each seed made 17 to 29 restarts, and committed 18 to 56 commands.
+- `TestLeadersSnapshotSurvivesARestart`: a follower installing a leader's snapshot
+  with a configuration, with entries after it (one of them a configuration change),
+  then a newer snapshot past the log's end. It is checked in memory and after each restart.
+- `TestANewReplicaIsSaidSoExplicitly`: no log, an empty directory, a log with state
+  started as new, and a new replica whose first start saved nothing.
+- `TestLogErrorsStopTheReplica`: `wal.ErrInUse`, `wal.ErrCorrupt`, and a snapshot naming
+  another position, which is refused twice in a row (so the refusal released the log).
+- `TestFailedPersistLeavesMemoryAsItWas`: syncs that fail. Neither the entries nor a
+  snapshot reach the memory Raft reads.
+
+12 planted faults, each caught on a clean copy of `695a865`
+(`evidence/2026-12-22/proofs-pr14`):
+
+- the snapshot saved after the entries;
+- the configuration dropped from the snapshot;
+- the entry type dropped;
+- the hard state or the entries not saved;
+- the memory updated before the disk;
+- the memory's entries or hard state not updated;
+- "new" inferred from a missing log;
+- a log with state accepted as new;
+- a refused open keeping the log locked;
+- a snapshot at another position accepted.
+
+### Not yet
+
+The node loop is not here yet: ticking, sending messages, applying committed commands to
+the state machine, proposing and waiting. Nor are the transport, taking snapshots and
+compacting. Those are the next parts.
