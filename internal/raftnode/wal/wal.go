@@ -3,8 +3,9 @@
 // change durable before the call returns, so that what a replica has acknowledged
 // survives a crash.
 //
-// The log is a directory of segment files. Each write is one frame, with its length and
-// a CRC-32C checksum, holding records. Save writes one frame and syncs the file before it
+// The log is a directory of segment files. Each write is one frame, holding records,
+// with a header that holds its length and two CRC-32C checksums: one of the body, one
+// that binds the frame to its segment and offset. Save writes one frame and syncs the file before it
 // returns. A snapshot is written to its own file, synced and renamed into place before
 // the log records it, so the log never names a snapshot that is not on disk. Compact
 // starts a new base segment holding everything still needed, written under a temporary
@@ -67,6 +68,12 @@ var ErrCorrupt = errors.New("wal: log is damaged")
 // ErrNoLog is returned, wrapped, by Open when there is no log and Options.Create is not
 // set.
 var ErrNoLog = errors.New("wal: there is no log")
+
+// ErrUnsafe means a sync failed and its bytes could not be removed: until the machine
+// restarts, the log's files may show bytes the disk does not hold, which a reopen would
+// read and return as durable. The replica must not reopen the log before a restart of
+// the machine (a restart of the process is not enough).
+var ErrUnsafe = errors.New("wal: a sync failed; do not reopen the log before the machine restarts")
 
 // Options are the log's settings.
 type Options struct {
@@ -312,9 +319,10 @@ func (l *Log) repair(f fix, tmps []string, snaps []Snap) error {
 	}
 	l.f, l.seq, l.size = file, f.last, f.good
 	// What Open read may have been only in the page cache, written by a process that
-	// was killed before it synced. Raft will treat it as durable, so it must be.
+	// was killed before it synced. Raft will treat it as durable, so it must be. If the
+	// sync fails, a later one may report success without writing those bytes.
 	if err := l.f.Sync(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrUnsafe, err)
 	}
 	// Snapshots older than the one the log names are no longer needed, and a newer one
 	// it does not name was never recorded. They go only now that the log is synced.
@@ -527,7 +535,10 @@ func (l *Log) startSegment(seq uint64, base bool) error {
 		if err != nil {
 			// As in write: the segment must not be found by a reopen in the same boot,
 			// with bytes that may never reach the disk.
-			return errors.Join(err, f.Close(), l.fs.Remove(name))
+			if rerr := l.fs.Remove(name); rerr != nil {
+				return fmt.Errorf("%w: %w", ErrUnsafe, errors.Join(err, f.Close(), rerr))
+			}
+			return errors.Join(err, f.Close())
 		}
 		if err := f.Close(); err != nil {
 			return err
@@ -560,9 +571,11 @@ func (l *Log) write(b []byte) error {
 		// After a failed write or sync, Linux may keep the bytes in its page cache marked
 		// as written, so a reopen in the same boot would read them, sync them "successfully"
 		// and return them as durable. Cutting them off (Truncate syncs) means it can't.
-		// If the cut fails too, the error says so: the replica must not reopen the log
-		// before the machine restarts.
-		return l.fail(errors.Join(err, l.fs.Truncate(path.Join(l.dir, segName(l.seq)), l.size)))
+		// If the cut fails too, the error is ErrUnsafe.
+		if cerr := l.fs.Truncate(path.Join(l.dir, segName(l.seq)), l.size); cerr != nil {
+			return l.fail(fmt.Errorf("%w: %w", ErrUnsafe, errors.Join(err, cerr)))
+		}
+		return l.fail(err)
 	}
 	l.size += int64(len(b))
 	return nil

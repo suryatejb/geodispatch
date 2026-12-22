@@ -659,11 +659,29 @@ func TestFailedSyncIsNotTrusted(t *testing.T) {
 	}
 }
 
+// A sync that fails in Open's repair can't be trusted either: Open returns ErrUnsafe,
+// so that the replica does not reopen the log before the machine restarts.
+func TestFailedSyncInOpenIsUnsafe(t *testing.T) {
+	fsys := newCrashFS()
+	l, _ := open(t, fsys, Options{})
+	save(t, l, HardState{Term: 1, Vote: 1}, ents(1, 1, 2))
+	fsys.calls = 2 // the write goes through; the power fails at the sync
+	if err := l.Save(HardState{Term: 1, Vote: 1}, ents(1, 3, 3)); err == nil {
+		t.Fatal("the cut did not come")
+	}
+	fsys.kill()
+	fsys.failSync = 1 // Open's sync of what the killed process left
+	if _, _, err := Open(fsys, dir, Options{}); !errors.Is(err, ErrUnsafe) {
+		t.Errorf("Open after its sync failed: %v, want ErrUnsafe", err)
+	}
+}
+
 // A crash while a log is created leaves no log, or an empty one, never a damaged one:
 // Open without Create then finds none or the empty one, and Open with Create makes it. A log whose only segment holds no
 // valid frame is damage, refused with its snapshots kept.
 func TestCreateIsAtomic(t *testing.T) {
-	for calls := 1; calls <= 10; calls++ {
+	reached := map[string]bool{} // whether a run got its vote granted, per directory
+	for calls := 1; calls <= 16; calls++ {
 		for _, d := range []string{dir, "/var/lib/wal"} {
 			// A kill, a power cut that keeps only what was synced, and power cuts that
 			// keep some of the rest.
@@ -678,6 +696,7 @@ func TestCreateIsAtomic(t *testing.T) {
 				if err == nil {
 					// A vote the replica grants once Save returns; the cut may come in Save.
 					voted = l.Save(HardState{Term: 1, Vote: 1}, nil) == nil
+					reached[d] = reached[d] || voted
 					closeLog(t, l)
 				}
 				if how == -2 {
@@ -700,6 +719,11 @@ func TestCreateIsAtomic(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+	for _, d := range []string{dir, "/var/lib/wal"} {
+		if !reached[d] {
+			t.Errorf("%s: no run got its vote granted; the loop must go further", d)
 		}
 	}
 	fsys := newCrashFS()
@@ -728,34 +752,45 @@ func TestCreateIsAtomic(t *testing.T) {
 
 // A frame is valid only at its own place: bytes inside a torn write that form a valid
 // frame for another place (a client's data, or a stale block of another segment) don't
-// make the torn write look like damage.
+// make the torn write look like damage. The first inner frame below sits at the very
+// offset it was built for, so only its segment number can reject it.
 func TestFrameIsBoundToItsPlace(t *testing.T) {
-	var fb frameBuf
-	fb.add(recState, encodeState(HardState{Term: 9}))
-	for name, inner := range map[string][]byte{
-		"a frame for the start of this segment": fb.frame(1, 0),
-		"a frame for another segment":           fb.frame(7, 0),
+	for _, c := range []struct {
+		name  string
+		place func(at uint64) (uint64, uint64) // the segment and offset the inner frame is built for
+	}{
+		{"another segment, at this offset", func(at uint64) (uint64, uint64) { return 7, at }},
+		{"this segment, at another offset", func(uint64) (uint64, uint64) { return 1, 0 }},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			fsys := newCrashFS()
 			l, _ := open(t, fsys, Options{})
 			save(t, l, HardState{Term: 1, Commit: 1}, ents(1, 1, 1))
 			closeLog(t, l)
 			seg := dir + "/" + segName(1)
 			good, _ := fsys.ReadFile(seg)
-			// The client's data holds the frame; the crash keeps the Save's bytes up to
-			// the end of it, and loses the Save's own header.
-			e := Entry{Index: 2, Term: 1, Data: append(bytes.Repeat([]byte{'x'}, 40), inner...)}
+			// The client's data holds the frame, after 40 bytes, inside the next Save's
+			// frame: its header, the record's header, the entry's 20 bytes, then the data.
+			at := uint64(len(good) + frameHeader + recHead + 20 + 40)
+			var fb frameBuf
+			fb.add(recState, encodeState(HardState{Term: 9}))
+			inner := fb.frame(c.place(at))
+			data := append(append(bytes.Repeat([]byte{'x'}, 40), inner...), bytes.Repeat([]byte{'y'}, 10)...)
 			l, _ = reopen(t, fsys, Options{})
-			save(t, l, HardState{}, []Entry{e})
+			save(t, l, HardState{}, []Entry{{Index: 2, Term: 1, Data: data}})
 			closeLog(t, l)
 			full, _ := fsys.ReadFile(seg)
-			for _, tear := range []string{"cut", "head zeroed"} {
+			if !bytes.Equal(full[at:at+uint64(len(inner))], inner) {
+				t.Fatal("the inner frame is not at the offset it was built for")
+			}
+			// The crash loses the Save's own header, or its last bytes after the inner
+			// frame; the inner frame survives whole either way.
+			for _, tear := range []string{"cut after the inner frame", "head zeroed"} {
 				b := bytes.Clone(full)
 				if tear == "head zeroed" {
 					clear(b[len(good) : len(good)+frameHeader])
 				} else {
-					b = b[:len(b)-1]
+					b = b[:len(b)-5]
 				}
 				_, st, err := Open(withFile(seg, b), dir, Options{})
 				if err != nil || !reflect.DeepEqual(st.Entries, ents(1, 1, 1)) {
@@ -771,10 +806,18 @@ func TestFrameIsBoundToItsPlace(t *testing.T) {
 func TestCompactIsAtomic(t *testing.T) {
 	defer func(old int) { maxFrame = old }(maxFrame)
 	maxFrame = 300
-	for calls := 1; calls <= 12; calls++ {
-		for _, kill := range []bool{false, true} {
+	frames := 0 // the base segment's frames, after a Compact that finished
+	// Up to the first count of calls at which Compact finishes before the cut.
+	for calls := 1; frames == 0 && calls <= 200; calls++ {
+		// A kill, a power cut keeping only what was synced, and power cuts keeping some
+		// of the rest, directory changes included.
+		for how := -2; how < 8; how++ {
+			kill := how == -2
 			fsys := newCrashFS()
-			l, _ := open(t, fsys, Options{})
+			if how >= 0 {
+				fsys.rnd = rand.New(rand.NewPCG(uint64(how), uint64(calls)))
+			}
+			l, _ := open(t, fsys, Options{SegmentSize: 200})
 			for i := uint64(1); i <= 20; i++ {
 				save(t, l, HardState{Term: 1, Commit: i - 1}, ents(1, i, i))
 			}
@@ -782,9 +825,19 @@ func TestCompactIsAtomic(t *testing.T) {
 				t.Fatal(err)
 			}
 			closeLog(t, l)
-			l, want := reopen(t, fsys, Options{})
+			l, want := reopen(t, fsys, Options{SegmentSize: 200})
 			fsys.calls = calls
 			err := l.Compact()
+			if err == nil && frames == 0 {
+				b, _ := fsys.ReadFile(dir + "/" + segName(l.seq))
+				for off := 0; off < len(b); frames++ {
+					body, ok := frameAt(b, off, l.seq)
+					if !ok {
+						t.Fatalf("the base segment does not parse at %d", off)
+					}
+					off += frameHeader + len(body)
+				}
+			}
 			if kill {
 				fsys.kill()
 			} else {
@@ -793,11 +846,14 @@ func TestCompactIsAtomic(t *testing.T) {
 			if err == nil {
 				closeLog(t, l)
 			}
-			_, st, err := Open(fsys, dir, Options{})
+			_, st, err := Open(fsys, dir, Options{SegmentSize: 200})
 			if err != nil || !sameState(st, want) {
-				t.Errorf("cut at call %d of Compact (kill %v): %+v, %v\nwant %+v", calls, kill, st, err, want)
+				t.Errorf("cut at call %d of Compact (%d): %+v, %v\nwant %+v", calls, how, st, err, want)
 			}
 		}
+	}
+	if frames < 2 {
+		t.Errorf("the base segment took %d frames; the test needs several", frames)
 	}
 }
 
