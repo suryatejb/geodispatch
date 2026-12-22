@@ -1970,7 +1970,7 @@ wrote it (`internal/raftnode/bootmark`), and I have not reviewed it.
 
 ### How it is checked
 
-18 tests on a real disk (a temporary directory) and the machine's tmpfs (`/dev/shm`),
+19 tests on a real disk (a temporary directory) and the machine's tmpfs (`/dev/shm`),
 with a wrapper that makes chosen calls fail. A failed write in that wrapper leaves half
 the data in the file, as a real one may. They cover:
 
@@ -2056,7 +2056,7 @@ A third review found no blockers and four should-fix findings, all fixed:
   replica or boot ID was not valid; that case is now `ErrNotWritten`, with the warning.
 
 Its nits: both directories must be absolute paths; the lock file is opened without
-following a link; the test file builds on Linux only, where its `/dev/shm` and `/proc`
+following a link, with a test; the test file builds on Linux only, where its `/dev/shm` and `/proc`
 are; the replica ID's doc says it must be unique among the replicas sharing the tmpfs,
 shard included; a test checks that an earlier boot's tmpfs marker is removed; and the
 doc names the case of a temporary file that can't be removed, which refuses every start

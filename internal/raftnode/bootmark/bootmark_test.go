@@ -625,3 +625,20 @@ func TestExitWarnsWhenNothingWasWritten(t *testing.T) {
 		t.Fatalf("Exit said %q, want a warning: nothing was written", out.String())
 	}
 }
+
+func TestLockFileIsNotALink(t *testing.T) {
+	m := places(t)
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.MkdirAll(m.StateDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(m.StateDir, lockName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Check(thisBoot); err == nil {
+		t.Fatal("Check took the lock through a link")
+	}
+	if exists(t, elsewhere) {
+		t.Fatal("the link's target was created")
+	}
+}
