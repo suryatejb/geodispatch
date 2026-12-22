@@ -109,10 +109,11 @@ func TestSaveAndOpen(t *testing.T) {
 			}
 			save(t, l, HardState{}, ents(2, 6, 6))
 			closeLog(t, l)
-			_, got, err := Open(fsys, d, Options{})
+			l, got, err := Open(fsys, d, Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
+			closeLog(t, l)
 			want := State{HardState: HardState{Term: 1, Vote: 2, Commit: 3}, Snap: Snap{Index: 3, Term: 1},
 				SnapData: []byte("state up to 3"), Entries: append(ents(1, 4, 5), ents(2, 6, 6)...)}
 			if !sameState(got, want) {
@@ -155,13 +156,20 @@ func TestEmptyDirectoryIsNotNew(t *testing.T) {
 			if _, err := f.Write([]byte("half a header")); err != nil {
 				t.Fatal(err)
 			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		holding := "nothing"
+		if leftover != "" {
+			holding = leftover
 		}
 		before := fsys.dump()
 		if _, _, err := Open(fsys, dir, Options{}); !errors.Is(err, ErrNoLog) {
-			t.Errorf("Open of a directory holding %q, without Create: %v, want ErrNoLog", leftover, err)
+			t.Errorf("Open of a directory holding %s, without Create: %v, want ErrNoLog", holding, err)
 		}
 		if after := fsys.dump(); !reflect.DeepEqual(after, before) {
-			t.Errorf("Open without Create changed the directory holding %q:\n%v\nwas\n%v", leftover, after, before)
+			t.Errorf("Open without Create changed the directory holding %s:\n%v\nwas\n%v", holding, after, before)
 		}
 	}
 
@@ -396,8 +404,8 @@ func TestOpenMakesWhatItReadsDurable(t *testing.T) {
 		// for a process that died there and returned nothing: the reopen below is the
 		// restart of a killed replica, not one that saw an error.
 		fsys.calls = 2
-		if err := l.Save(HardState{Term: 1, Vote: 1, Commit: 2}, ents(1, 3, 3)); err == nil {
-			t.Fatal("the cut did not come")
+		if err := l.Save(HardState{Term: 1, Vote: 1, Commit: 2}, ents(1, 3, 3)); !errors.Is(err, ErrUnsafe) {
+			t.Fatalf("the cut Save: %v, want ErrUnsafe (its cut back fails too)", err)
 		}
 		fsys.kill()
 		_, st := reopen(t, fsys, Options{})
@@ -768,8 +776,13 @@ func TestFailedCutBackIsUnsafe(t *testing.T) {
 				t.Fatal("the cut back or the removal was never tried")
 			}
 			err = l.Save(HardState{Term: 1, Vote: 1}, ents(1, 6, 6))
-			if !errors.Is(err, ErrUnsafe) || strings.Contains(err.Error(), "until it is reopened") {
-				t.Errorf("the next Save: %v, want ErrUnsafe, without advice to reopen", err)
+			// The advice is in the words, so this one check reads them.
+			if !errors.Is(err, ErrUnsafe) || !strings.Contains(err.Error(), "must not be reopened before the machine restarts") {
+				t.Errorf("the next Save: %v, want ErrUnsafe, with the advice not to reopen", err)
+			}
+			_ = l.Close()
+			if err := l.Save(HardState{}, nil); !errors.Is(err, ErrUnsafe) {
+				t.Errorf("after Close: %v; Close must not replace ErrUnsafe", err)
 			}
 		})
 	}
@@ -796,9 +809,25 @@ func TestLogIsLocked(t *testing.T) {
 	}
 	seg.data = seg.data[:len(seg.data)-len("half a frame")]
 	closeLog(t, l)
-	reopen(t, fsys, Options{}) // left open: the kill ends its process, and its lock
+	old, _ := reopen(t, fsys, Options{}) // left open: the kill ends its process, and its lock
 	fsys.kill()
 	reopen(t, fsys, Options{})
+	// The killed process's Log, closed late, must not release the new holder's lock.
+	_ = old.Close()
+	if _, _, err := Open(fsys, dir, Options{}); !errors.Is(err, ErrInUse) {
+		t.Errorf("Open after a killed process's Log was closed: %v, want ErrInUse", err)
+	}
+
+	// A Log whose write failed still releases its lock at Close.
+	fsys = newCrashFS()
+	l, _ = open(t, fsys, Options{})
+	fsys.failSync = 1
+	if err := l.Save(HardState{Term: 1}, nil); err == nil {
+		t.Fatal("the sync did not fail")
+	}
+	_ = l.Close()
+	l, _ = reopen(t, fsys, Options{})
+	closeLog(t, l)
 }
 
 // On disk, a second Open in the same process is refused too: the lock belongs to the
@@ -848,6 +877,7 @@ func TestLockIsHeldByAnotherProcess(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLockIsHeldByAnotherProcess$", "-test.count=1")
 	cmd.Env = append(os.Environ(), holderEnv+"="+d)
+	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -889,8 +919,8 @@ func TestFailedSyncInOpenIsUnsafe(t *testing.T) {
 	// The write goes through, and the process is killed at the sync: its Save's error
 	// stands for a process that returned nothing (see TestOpenMakesWhatItReadsDurable).
 	fsys.calls = 2
-	if err := l.Save(HardState{Term: 1, Vote: 1}, ents(1, 3, 3)); err == nil {
-		t.Fatal("the cut did not come")
+	if err := l.Save(HardState{Term: 1, Vote: 1}, ents(1, 3, 3)); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("the cut Save: %v, want ErrUnsafe (its cut back fails too)", err)
 	}
 	fsys.kill()
 	fsys.failSync = 1 // Open's sync of what the killed process left
@@ -1151,6 +1181,7 @@ func TestReplayRefusesWhatSaveRefuses(t *testing.T) {
 		// records (errEmptyFrame can't be reached from a segment).
 		"frame of length 0":         {[]rec{head(1, true), {raw: []byte{}}, st(1, 0, 0)}, errFrameBeforeValid},
 		"snapshot at index 0":       {[]rec{head(1, true), sn(0, 1)}, errSnapZero},
+		"snapshot of term 0":        {[]rec{head(1, true), sn(1, 0)}, errSnapZero},
 		"snapshot of another term":  {[]rec{head(1, true), sn(2, 1), sn(2, 2)}, errSnapBack},
 		"snapshot against a commit": {[]rec{head(1, true), en(1, 1), en(2, 1), st(1, 0, 2), sn(2, 2)}, errSnapAgainstCommit},
 		"header of another segment": {[]rec{head(2, true)}, errWrongSegment},

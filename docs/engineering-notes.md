@@ -113,7 +113,8 @@ the list doesn't fill up with old entries.
 
 `h3-go` used to need cgo, and a dependency like that would make cross-compiling and static
 builds harder. The outline still assumes it does (section 6); I've left its wording as it
-is. The index pull request adds `h3-go` v4.6.0, and the check then passing with it is the
+is. (On 2026-12-22 I had that line corrected: see "2026-12-22: my answers to the open
+questions".) The index pull request adds `h3-go` v4.6.0, and the check then passing with it is the
 evidence that it has no cgo files. [check-nocgo.sh](../tools/check-nocgo.sh) fails CI if one comes back. A
 build with `CGO_ENABLED=0` alone is not enough: a package can carry a cgo version and a
 pure Go version of the same code, and the build then quietly picks the pure Go one. So the
@@ -1397,22 +1398,23 @@ snapshot.
   10,000 (about 19 s with the race detector, the build included, in a local WSL run the
   AI tool made).
 - **Unit tests:** a round trip on the real file system and on the test one; a missing
-  log refused, and a new log's directory surviving a power cut; a crash at each call
-  while a log is created, nested directories included, leaving no log or an empty one; a
-  failed sync, of a `Save` and of a new segment, not trusted by a reopen in the same
-  boot, and `Open`'s own failed sync returning `ErrUnsafe`; `Compact` cut short at each
-  call, with base segments of several frames, leaving the log as it was; a valid frame
-  inside a torn write, built for another segment at its exact offset or for this segment
-  at another offset, not taken for one; hand-built segments with valid frames that break
-  each rule `Save` keeps, and a bad header, format or record, each refused by `Open`; a
-  replaced tail; each refused `Save` named, writing nothing (the files compared byte for
-  byte) and leaving the memory as the disk; a torn last write cut short, zeroed from, or
-  with one byte changed at every byte of it, and with its first bytes zeroed and its
-  last ones kept; each kind of damage refused with its own message and no file changed;
-  what `Open` returns surviving a power cut after a killed process; compaction; a
-  leader's snapshot past the end and one that disagrees with the log, each raising the
-  commit index; on the real file system, a file cut short, and a directory inside the
-  log's directory refused.
+  log refused, an existing empty directory not taken as a new log (added on 2026-12-22,
+  in "my answers to the open questions"), and a new log's directory surviving a power
+  cut; a crash at each call while a log is created, nested directories included, leaving
+  no log or an empty one; a failed sync, of a `Save` and of a new segment, not trusted
+  by a reopen in the same boot, and `Open`'s own failed sync returning `ErrUnsafe`;
+  `Compact` cut short at each call, with base segments of several frames, leaving the
+  log as it was; a valid frame inside a torn write, built for another segment at its
+  exact offset or for this segment at another offset, not taken for one; hand-built
+  segments with valid frames that break each rule `Save` keeps, and a bad header, format
+  or record, each refused by `Open`; a replaced tail; each refused `Save` named, writing
+  nothing (the files compared byte for byte) and leaving the memory as the disk; a torn
+  last write cut short, zeroed from, or with one byte changed at every byte of it, and
+  with its first bytes zeroed and its last ones kept; each kind of damage refused with
+  its own message and no file changed; what `Open` returns surviving a power cut after a
+  killed process; compaction; a leader's snapshot past the end and one that disagrees
+  with the log, each raising the commit index; on the real file system, a file cut
+  short, and a directory inside the log's directory refused.
 - **Fuzzing:** `FuzzOpen` gives `Open` any bytes as a segment, with a snapshot file at
   any position. It must refuse them, or return a log that takes the next entry and
   reopens to the same state plus that entry.
@@ -1512,9 +1514,11 @@ Not started, in the outline's order:
 
 ## 2026-12-22: my answers to the open questions
 
-The summary at the end of the 2026-12-22 session left me nine questions. These are my
-answers, and what follows from each. The answers are mine; an AI tool wrote this entry,
-the outline fix and the test below from them, and ran the planted faults.
+The AI tool's summary at the end of the 2026-12-22 session, which is not in the repo,
+left me nine questions; each heading below names one. These are my answers, and what
+follows from each. The answers are mine. An AI tool wrote, from them, this entry, the
+outline fix, the change to decision A1, the edits to earlier entries that point here,
+and the test below, and ran the planted faults.
 
 ### The section 2 targets: not approved yet
 
@@ -1526,7 +1530,8 @@ and the update target stated precisely.
 [`bench/results/phase0/summary.md`](../bench/results/phase0/summary.md): one `indexd`
 process on 4 CPUs of WSL's virtual machine (2 where stated), the generator on 4 others,
 over 127.0.0.1; 10,000 vehicles; updates in batches of 100; 70 s runs, the last 60 s
-measured; three runs a setting, and medians of the valid runs. Times in ms, from each
+measured; three runs a setting, and medians of the valid runs (the 4-CPU overhead check
+compares run 1 with run 1, as planned). Times in ms, from each
 request's scheduled time, except the server's own p99.
 
 | Result | Setting | Numbers | What it shows |
@@ -1539,20 +1544,24 @@ request's scheduled time, except the server's own p99.
 | Queries with and without updates | k = 10, 2,000 queries/s, even arrivals | p50 / p99 / p99.9 / server p99: with 10,000 updates/s 0.71 / 1.47 / 1.82 / 0.13; without 0.64 / 1.39 / 1.60 / 0.05 | Updates added 0.08 ms to the p99, end to end and on the server |
 | Poisson against even arrivals | k = 10, 10,000 updates/s, 2,000 queries/s; Poisson seeds 1, 2 and 3 | p50 / p99 / p99.9 / server p99: even 0.71 / 1.47 / 1.82 / 0.13; Poisson 0.62 / 1.48 / 1.89 / 0.14 | Random arrivals moved the p99 by 0.01 ms and the p99.9 by 0.07 ms |
 
-What these numbers do not cover: one machine, one process and no network. At this light
+These numbers come from one machine and one process, with no network between the
+generator and the server. At this light
 load, most of the end-to-end p99 is outside the server (the generator's own lag was
 1.12 ms at p99; the likely cause is CPUs waking from idle, not reproduced). Replication,
 sharding, the gateway and the network between AZs are not measured yet.
 
 **The update target, stated precisely.** The proposal has two parts:
 
-1. **Unchanged from the outline:** the service takes the fleet's 10,000 updates/s
-   (10,000 vehicles, one update each a second), end to end through the gateway, like the
-   proposed query target.
-2. **New, for headroom:** the index tier keeps up with 100,000 updates/s, with updates
-   sent straight to it, not through the gateway. In Phase 0 the index tier is one
-   `indexd` process; once it is sharded, it is all the index shards together, as that
-   phase deploys them.
+1. **The outline's rate, unchanged:** the service keeps up with the fleet's 10,000
+   updates/s (10,000 vehicles, one update each a second).
+2. **New, for headroom:** the index tier keeps up with 100,000 updates/s. In Phase 0 the
+   index tier is one `indexd` process; once it is sharded, it is all the index shards
+   together, as that phase deploys them.
+
+The outline's target names no path. Updates go from the vehicles through the location
+ingester into the index (outline section 3); the gateway takes only queries and
+assigns. The AI tool proposes, and I have not decided: part 1 is measured end to end,
+through the ingester; part 2 with updates sent straight to the index tier.
 
 "Keeps up with R updates/s" means that each of three runs, none retried, meets all of
 these:
@@ -1565,14 +1574,17 @@ these:
   the measured window, every measured request got an OK reply, and the server refused
   no update as invalid.
 - **Added for this target:** the server applied at least 99% of the updates sent in the
-  measured window. The generator's rules alone would pass a server that answers OK but
-  drops updates as older than the vehicle's last `seq`; at 2,560,000 updates/s about a
-  quarter were dropped this way.
+  measured window, by its own counter of applied updates
+  (`geodispatch_updates_applied_total`), which the generator reads at the start and the
+  end of that window. The generator's rules alone would pass a server that answers OK
+  but drops updates as older than the vehicle's last `seq`; at 2,560,000 updates/s, run
+  1 dropped about a quarter this way.
 
-The outline gives no latency bound for updates, and none is proposed. In these terms,
-Phase 0's one process kept up with 1,280,000 updates/s on 4 CPUs: all three runs were
-valid, and the median applied rate was 1,279,987 a second. The applied share was not
-checked run by run then.
+The outline gives no latency bound for updates, and none is proposed. Measured against
+these terms, Phase 0's one process met the generator's rules at 1,280,000 updates/s on 4
+CPUs: all three runs were valid. The added rule was not checked run by run then; the
+median applied rate was 1,279,987 a second, 99.999% of the rate asked, which shows that
+at least two of the three runs met it, not all three.
 
 ### The outline's H3 line
 
@@ -1582,7 +1594,8 @@ change to the outline.
 
 ### Who wrote `internal/assign` and the log
 
-Undecided. Both stay as they are, and the authorship stays recorded as it is, in
+Undecided. Both stay as they are: none of their code changes here (this entry adds one
+test to the log's package). The authorship stays recorded as it is, in
 [lessons learned](lessons-learned.md#who-did-what).
 
 ### Linting both build tags
@@ -1594,10 +1607,13 @@ Kept: `.golangci.yml` lints the files that only the `long` and `faultinject` tag
 This is deliberate, and not an invariant. The outline's invariant 1 limits a vehicle to
 one active assignment; nothing limits a rider. Assignments are sharded by vehicle, so a
 rider's assignments can sit in different shards, and a limit per rider would need those
-shards to agree on every assign. Retries are covered without it: a retried request
-with the same key never makes a second assignment (invariant 3), and a key reused for
-another rider is refused. Two different requests from one rider can each get a vehicle.
-The state machine already behaves this way; no code changed.
+shards to agree on every assign. Within one shard, retries are covered without it: a
+retried request with the same key never makes a second assignment (invariant 3), and a
+key reused for another rider is refused. Across shards, a retry is not covered yet: that
+is the per-key shard record below. Two different requests from one rider can each get a
+vehicle. The state machine already behaves this way, and no code changed; when this was
+written no test pinned it, and `TestRiderMayHoldSeveralAssignments` is added in its own
+pull request.
 
 ### The per-key shard record
 
@@ -1617,12 +1633,17 @@ directory, then one holding only the temporary first segment an interrupted firs
 `Open` leaves, both on the test disk, and an empty directory on a real disk. Each must
 give `ErrNoLog` and leave the directory as it was. It fails with either of two faults
 planted: an existing empty directory taken as new, and a leftover temporary segment
-taken as a log to finish creating.
+taken as a log to finish creating (`evidence/2026-12-22/proofs-nolog`, run on a clean
+copy of commit `f18ba81`).
 
 ### After `ErrUnsafe`: a boot-ID marker, then exit
 
 This replaces "stop serving and wait", written first in "What the Raft node must do with
-it" under "2026-12-22: Phase 1, the write-ahead log". The Raft node's pull request must:
+it" under "2026-12-22: Phase 1, the write-ahead log". I decided the marker, the tmpfs
+when the disk write fails, the exit, and a test of each path. Three details below were
+added by the AI tool, and I have not decided them: syncing the marker and its directory,
+keeping it in a state directory, and removing a marker from an earlier boot. The Raft
+node's pull request must:
 
 - on `ErrUnsafe` from any call, write a marker holding the kernel's boot ID
   (`/proc/sys/kernel/random/boot_id`) to its state directory, outside the log's
@@ -1748,10 +1769,18 @@ test (my evidence folder, `evidence/2026-12-22/proofs-wal-review4`):
   - the compaction test with one frame per base segment;
   - the inner frame moved by one byte.
 
-Four more, for the lock tests, on a clean copy of commit `85e5f7e`, each caught
-(`evidence/2026-12-22/proofs-wal-lock`): no `flock` taken, caught by the same-process
-test and by the other-process test; a shared lock instead of an exclusive one; and a
-lock that `Close` does not release.
+Three more faults, for the lock tests, in four runs on a clean copy of commit `85e5f7e`,
+each caught (`evidence/2026-12-22/proofs-wal-lock`): no `flock` taken (run against the
+same-process test and against the other-process test); a shared lock instead of an
+exclusive one; and a lock that `Close` does not release.
+
+The pull request's own review then found only nits, and these changed: `Close` keeps an
+earlier error, so `ErrUnsafe` stays the answer after it; the advice not to reopen is
+checked by its words, the one check that reads them; the tests that are killed in a
+`Save` check that it returned `ErrUnsafe`; a snapshot of term 0 is refused on replay;
+a killed process's Log, closed late, must not release the new holder's lock; a Log whose
+write failed must still release its lock at `Close`; `Open`'s doc says to close a Log
+before opening it again; and the lock's comment says what to expect on NFS.
 
 Two of the snapshot faults (index 0, and the same index with another term) were caught
 only through the message: with the rule skipped, another rule still refused the log.
