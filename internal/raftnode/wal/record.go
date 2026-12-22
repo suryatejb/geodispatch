@@ -35,6 +35,7 @@ type record struct {
 const (
 	frameHeader = 12 // length and checksums of a frame
 	recHead     = 5  // type and length of a record
+	entryHead   = 20 // index, term and type of an entry record
 )
 
 // maxFrame is the largest frame body: a Save of more than this is refused. A variable,

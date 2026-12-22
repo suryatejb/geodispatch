@@ -25,15 +25,39 @@ var ErrNotNew = errors.New("raftnode: the replica is started as new, but its log
 var ErrNoLog = errors.New("raftnode: the replica is not new, and has no log")
 
 // Storage is etcd Raft's storage for one replica. Raft reads it from memory (a
-// raft.MemoryStorage); every change is made durable in the write-ahead log first.
+// raft.MemoryStorage); every change is made durable in the write-ahead log first. It
+// offers only raft.Storage's reads, Persist and Close, so no change can reach the
+// memory without the log.
 //
 // The log keeps a snapshot's index and term, and the snapshot as bytes; those bytes are
 // the whole Raft snapshot (the cluster's configuration, ConfState, and the state
 // machine's data), so a restart recovers the configuration with it.
 type Storage struct {
-	*raft.MemoryStorage
+	mem *raft.MemoryStorage
 	log *wal.Log
 }
+
+var _ raft.Storage = (*Storage)(nil)
+
+// InitialState is raft.Storage's, read from memory.
+func (s *Storage) InitialState() (*pb.HardState, *pb.ConfState, error) { return s.mem.InitialState() }
+
+// Entries is raft.Storage's, read from memory.
+func (s *Storage) Entries(lo, hi, maxSize uint64) ([]*pb.Entry, error) {
+	return s.mem.Entries(lo, hi, maxSize)
+}
+
+// Term is raft.Storage's, read from memory.
+func (s *Storage) Term(i uint64) (uint64, error) { return s.mem.Term(i) }
+
+// LastIndex is raft.Storage's, read from memory.
+func (s *Storage) LastIndex() (uint64, error) { return s.mem.LastIndex() }
+
+// FirstIndex is raft.Storage's, read from memory.
+func (s *Storage) FirstIndex() (uint64, error) { return s.mem.FirstIndex() }
+
+// Snapshot is raft.Storage's, read from memory.
+func (s *Storage) Snapshot() (*pb.Snapshot, error) { return s.mem.Snapshot() }
 
 // OpenStorage opens the replica's log in dir and loads it. isNew says that the replica
 // is joining for the first time; only then may the log be created. A replica that is
@@ -41,7 +65,13 @@ type Storage struct {
 // Any other error from the log (wal.ErrCorrupt, wal.ErrInUse, wal.ErrUnsafe from its
 // sync) is returned as it is: the replica must stop.
 func OpenStorage(fsys wal.FS, dir string, isNew bool) (*Storage, error) {
-	l, st, err := wal.Open(fsys, dir, wal.Options{Create: isNew})
+	return openStorage(fsys, dir, wal.Options{Create: isNew})
+}
+
+// openStorage is OpenStorage with the log's options, which tests set.
+func openStorage(fsys wal.FS, dir string, opt wal.Options) (*Storage, error) {
+	isNew := opt.Create
+	l, st, err := wal.Open(fsys, dir, opt)
 	if errors.Is(err, wal.ErrNoLog) {
 		return nil, fmt.Errorf("%w: %w", ErrNoLog, err)
 	}
@@ -80,12 +110,14 @@ func load(l *wal.Log, st wal.State, isNew bool) (*Storage, error) {
 	if err := ms.Append(toPBEntries(st.Entries)); err != nil {
 		return nil, err
 	}
-	return &Storage{MemoryStorage: ms, log: l}, nil
+	return &Storage{mem: ms, log: l}, nil
 }
 
 // Persist makes what a Ready asks to be durable durable, before the replica sends the
 // Ready's messages: the leader's snapshot first, then the hard state and the entries.
-// Only once the log has them does it update the memory Raft reads. Any error means the
+// Only once the log has them does it update the memory Raft reads. Entries that one
+// write can't hold are saved in several (wal.SaveAll), with the hard state in the last;
+// Raft's messages wait for all of them. Any error means the
 // replica must stop (and, for wal.ErrUnsafe, not reopen the log before the machine
 // restarts); the memory is then left as it was.
 func (s *Storage) Persist(rd raft.Ready) error {
@@ -104,23 +136,24 @@ func (s *Storage) Persist(rd raft.Ready) error {
 	if hs || len(rd.Entries) > 0 {
 		var w wal.HardState
 		if hs {
-			w = wal.HardState{Term: rd.HardState.GetTerm(), Vote: rd.HardState.GetVote(), Commit: rd.HardState.GetCommit()}
+			h := rd.HardState
+			w = wal.HardState{Term: h.GetTerm(), Vote: h.GetVote(), Commit: h.GetCommit()}
 		}
-		if err := s.log.Save(w, toWALEntries(rd.Entries)); err != nil {
+		if err := s.log.SaveAll(w, toWALEntries(rd.Entries)); err != nil {
 			return err
 		}
 	}
 	if snap {
-		if err := s.ApplySnapshot(rd.Snapshot); err != nil {
+		if err := s.mem.ApplySnapshot(rd.Snapshot); err != nil {
 			return err
 		}
 	}
 	if hs {
-		if err := s.SetHardState(rd.HardState); err != nil {
+		if err := s.mem.SetHardState(rd.HardState); err != nil {
 			return err
 		}
 	}
-	return s.Append(rd.Entries)
+	return s.mem.Append(rd.Entries)
 }
 
 // Close closes the log. The Storage must not be used after it.

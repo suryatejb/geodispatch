@@ -1914,6 +1914,12 @@ have not reviewed it.
 - `Persist(ready)` runs before the Ready's messages are sent. It saves the leader's
   snapshot first, then the hard state and the entries, and only then updates the memory
   Raft reads. If the log fails, the memory is left as it was, and the replica must stop.
+  - Entries that one write can't hold (the log's frames are at most 256 MiB) are saved
+    by the log's new `SaveAll` in several writes, each synced, with the hard state in
+    the last. A crash between two leaves entries without the vote or commit that came
+    with them, which Raft accepts: entries received, not yet acknowledged.
+  - `Storage` offers only Raft's reads, `Persist` and `Close`: the memory is not
+    exposed, so nothing can change it without the log.
 - The snapshot the log keeps is the whole Raft snapshot, encoded: its index and term,
   the cluster's configuration (`ConfState`), and the state machine's data. A restart
   recovers the configuration with it, and refuses (`wal.ErrCorrupt`) a snapshot whose
@@ -1939,7 +1945,13 @@ have not reviewed it.
     `MemoryStorage` that was given the same Readies: hard state, configuration,
     snapshot, and every entry.
   - At the end, all replicas must have applied the same commands in the same order.
-  - Each seed made 17 to 29 restarts, and committed 18 to 56 commands.
+  - In one run, each seed made 19 to 33 restarts and committed 22 to 48 commands. The
+    counts vary between runs of the same seed: etcd Raft draws its election timeouts
+    from its own source, which a test can't seed. So a failure can't be replayed from
+    its seed, and each planted fault is run three times.
+  - What this test does not reach: no snapshot and no configuration change beyond the
+    first ones happen in it, and a follower's tail is overwritten rarely (twice in the
+    12 seeds of one run). The tests below cover those cases one by one.
 - `TestLeadersSnapshotSurvivesARestart`: a follower installing a leader's snapshot
   with a configuration, with entries after it (one of them a configuration change),
   then a newer snapshot past the log's end. It is checked in memory and after each
@@ -1948,8 +1960,16 @@ have not reviewed it.
   started as new, and a new replica whose first start saved nothing.
 - `TestLogErrorsStopTheReplica`: `wal.ErrInUse`, `wal.ErrCorrupt`, and a snapshot naming
   another position, which is refused twice in a row (so the refusal released the log).
-- `TestFailedPersistLeavesMemoryAsItWas`: syncs that fail. Neither the entries nor a
-  snapshot reach the memory Raft reads.
+- `TestFailedPersistLeavesMemoryAsItWas`: syncs that fail, each on a fresh log: the
+  entries', the snapshot's, and the entries' after a snapshot that was saved. None of
+  them reaches the memory Raft reads, and the error is the failed sync (the log cut the
+  bytes off, so it is not `wal.ErrUnsafe`).
+- `TestOverwrittenTailIsReplaced`: entries 1 to 5 in term 1, then 3 and 4 in term 2,
+  as a new leader sends them; checked in memory and after a restart.
+- `TestPersistSplitsWhatOneWriteCannotHold`, and in the log `TestSaveAllSplits...` and
+  `TestSaveAllCutShortLeavesAPrefix`: with the frame limit lowered for the test, 20
+  entries are saved in several writes and read back; a crash or kill at each call
+  leaves the old hard state with the first entries, or everything.
 
 12 planted faults, each caught on a clean copy of `695a865`
 (`evidence/2026-12-22/proofs-pr14`):
@@ -1965,8 +1985,31 @@ have not reviewed it.
 - a refused open keeping the log locked;
 - a snapshot at another position accepted.
 
+### After the first review
+
+An independent review found no blockers, four should-fix findings and four nits, all
+fixed:
+
+- the cluster test reached less than these notes said (no snapshots, two overwritten
+  tails), so the claim is narrowed and the cases have their own tests;
+- its counts are not reproducible from the seed, as said above;
+- a Ready's entries were saved in one write, which the log refuses over 256 MiB; they
+  are now split, and a proposal over 64 MiB (`wal.MaxEntryData`) is to be refused by
+  the node before it reaches Raft;
+- the memory Raft reads was exposed, so a caller could change it without the log;
+- the failure cases share no log, assert the error, and include a snapshot saved
+  before the entries fail.
+
+19 planted faults, each run three times on a clean copy of the final commit
+(`evidence/2026-12-22/proofs-pr14b`): the 12 of `proofs-pr14`, plus Persist in one
+write, an overwritten tail not saved, the snapshot in memory before the entries are
+saved, and in `SaveAll` the hard state saved first (two tests), no split, and the frame
+limit ignored.
+
 ### Not yet
 
 The node loop is not here yet: ticking, sending messages, applying committed commands to
 the state machine, proposing and waiting. Nor are the transport, taking snapshots and
-compacting. Those are the next parts.
+compacting. Those are the next parts. The boot-ID marker that keeps the log closed
+after `wal.ErrUnsafe` is a separate part (part 1); the process that uses it comes with
+`cmd/assignd`.

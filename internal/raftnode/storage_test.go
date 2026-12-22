@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -89,6 +90,8 @@ type member struct {
 	rn      *raft.RawNode
 	mirror  *raft.MemoryStorage
 	applied [][]byte // the normal entries' data, in the order applied
+	// overwrites counts the Readies whose entries replaced some already persisted.
+	overwrites int
 }
 
 func config(id uint64, st *Storage) *raft.Config {
@@ -100,6 +103,11 @@ func config(id uint64, st *Storage) *raft.Config {
 func (m *member) handle(t *testing.T, out *[]*pb.Message) {
 	t.Helper()
 	rd := m.rn.Ready()
+	if len(rd.Entries) > 0 {
+		if last, _ := m.mirror.LastIndex(); rd.Entries[0].GetIndex() <= last {
+			m.overwrites++
+		}
+	}
 	if err := m.st.Persist(rd); err != nil {
 		t.Fatalf("replica %d: Persist: %v", m.id, err)
 	}
@@ -136,7 +144,7 @@ func (m *member) restart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replica %d: reopen: %v", m.id, err)
 	}
-	if d := sameStorage(st.MemoryStorage, m.mirror); d != "" {
+	if d := sameStorage(st.mem, m.mirror); d != "" {
 		t.Fatalf("replica %d after a restart: %s", m.id, d)
 	}
 	rn, err := raft.NewRawNode(config(m.id, st))
@@ -223,7 +231,13 @@ func TestReplicasRestartFromTheirLogs(t *testing.T) {
 			if len(longest) == 0 {
 				t.Fatal("nothing was committed")
 			}
-			t.Logf("%d proposed, %d committed, %d restarts", proposed, len(longest), restarts)
+			overwrites := 0
+			for _, m := range ms {
+				overwrites += m.overwrites
+			}
+			// The counts vary between runs of the same seed: etcd Raft draws its election
+			// timeouts from its own source, which a test can't seed.
+			t.Logf("%d proposed, %d committed, %d restarts, %d tails overwritten", proposed, len(longest), restarts, overwrites)
 			for _, m := range ms {
 				if !slices.EqualFunc(m.applied, longest, bytes.Equal) {
 					t.Fatalf("replica %d applied %d commands; another applied %d, or the same position differs", m.id, len(m.applied), len(longest))
@@ -268,7 +282,7 @@ func TestLeadersSnapshotSurvivesARestart(t *testing.T) {
 		if err := mirror(want, rd); err != nil {
 			t.Fatal(err)
 		}
-		if d := sameStorage(st.MemoryStorage, want); d != "" {
+		if d := sameStorage(st.mem, want); d != "" {
 			t.Fatalf("in memory: %s", d)
 		}
 		if err := st.Close(); err != nil {
@@ -277,7 +291,7 @@ func TestLeadersSnapshotSurvivesARestart(t *testing.T) {
 		if st, err = OpenStorage(wal.OS{}, dir, false); err != nil {
 			t.Fatal(err)
 		}
-		if d := sameStorage(st.MemoryStorage, want); d != "" {
+		if d := sameStorage(st.mem, want); d != "" {
 			t.Fatalf("after a restart: %s", d)
 		}
 	}
@@ -390,60 +404,156 @@ func TestLogErrorsStopTheReplica(t *testing.T) {
 	}
 }
 
-// syncFailFS is the real file system whose file syncs fail once failing is set.
+// syncFailFS is the real file system whose file syncs fail once failing is set: those
+// of every file, or only of the files whose names end in suffix.
 type syncFailFS struct {
 	wal.OS
 	failing *atomic.Bool
+	suffix  string
 }
 
 type syncFailFile struct {
 	wal.File
-	failing *atomic.Bool
+	fail func() bool
+}
+
+func (f syncFailFS) wrap(name string, file wal.File) syncFailFile {
+	return syncFailFile{file, func() bool { return f.failing.Load() && strings.HasSuffix(name, f.suffix) }}
 }
 
 func (f syncFailFS) Create(name string) (wal.File, error) {
 	file, err := f.OS.Create(name)
-	return syncFailFile{file, f.failing}, err
+	return f.wrap(name, file), err
 }
 
 func (f syncFailFS) OpenAppend(name string) (wal.File, error) {
 	file, err := f.OS.OpenAppend(name)
-	return syncFailFile{file, f.failing}, err
+	return f.wrap(name, file), err
 }
 
+// errSyncFailed is the error syncFailFS's syncs fail with.
+var errSyncFailed = errors.New("syncFailFS: input/output error")
+
 func (f syncFailFile) Sync() error {
-	if f.failing.Load() {
-		return errors.New("syncFailFS: input/output error")
+	if f.fail() {
+		return errSyncFailed
 	}
 	return f.File.Sync()
 }
 
 var _ io.Closer = syncFailFile{}
 
+// A Persist that fails leaves the memory Raft reads as it was, and returns the log's
+// error, which wraps the failed sync: the replica must stop. (The log cuts the failed
+// bytes off, so this is not wal.ErrUnsafe: a restart of the process may reopen it.)
 func TestFailedPersistLeavesMemoryAsItWas(t *testing.T) {
-	var failing atomic.Bool
-	st, err := OpenStorage(syncFailFS{failing: &failing}, filepath.Join(t.TempDir(), "wal"), true)
+	hs1 := &pb.HardState{Term: proto.Uint64(1), Vote: proto.Uint64(1), Commit: proto.Uint64(1)}
+	for _, c := range []struct {
+		name   string
+		suffix string // the files whose syncs fail
+		rd     raft.Ready
+	}{
+		{"entries", "", raft.Ready{HardState: &pb.HardState{Term: proto.Uint64(2), Vote: proto.Uint64(2), Commit: proto.Uint64(2)},
+			Entries: []*pb.Entry{entry(2, 2, "b")}}},
+		{"snapshot", "", snapReady(5, 2, 0, []uint64{1}, "state")},
+		// The snapshot is saved, then the entries after it fail: the memory keeps the
+		// old state, snapshot included.
+		{"entries after a saved snapshot", ".wal", snapReady(5, 2, 0, []uint64{1}, "state", entry(6, 2, "c"))},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var failing atomic.Bool
+			st, err := OpenStorage(syncFailFS{failing: &failing, suffix: c.suffix}, filepath.Join(t.TempDir(), "wal"), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			if err := st.Persist(raft.Ready{HardState: hs1, Entries: []*pb.Entry{entry(1, 1, "a")}}); err != nil {
+				t.Fatal(err)
+			}
+			want := raft.NewMemoryStorage()
+			_ = want.SetHardState(hs1)
+			_ = want.Append([]*pb.Entry{entry(1, 1, "a")})
+			failing.Store(true)
+			if err := st.Persist(c.rd); !errors.Is(err, errSyncFailed) || errors.Is(err, wal.ErrUnsafe) {
+				t.Fatalf("Persist with the disk failing: %v, want the failed sync, not wal.ErrUnsafe", err)
+			}
+			if d := sameStorage(st.mem, want); d != "" {
+				t.Fatalf("after a failed Persist, the memory Raft reads changed: %s", d)
+			}
+		})
+	}
+}
+
+// A follower's tail that a new leader overwrites is replaced, in memory and on disk.
+func TestOverwrittenTailIsReplaced(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "wal")
+	st, err := OpenStorage(wal.OS{}, dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := raft.NewMemoryStorage()
+	for _, rd := range []raft.Ready{
+		{HardState: &pb.HardState{Term: proto.Uint64(1), Vote: proto.Uint64(1), Commit: proto.Uint64(2)},
+			Entries: []*pb.Entry{entry(1, 1, "a"), entry(2, 1, "b"), entry(3, 1, "c"), entry(4, 1, "d"), entry(5, 1, "e")}},
+		{HardState: &pb.HardState{Term: proto.Uint64(2), Vote: proto.Uint64(2), Commit: proto.Uint64(2)},
+			Entries: []*pb.Entry{entry(3, 2, "x"), entry(4, 2, "y")}},
+	} {
+		if err := st.Persist(rd); err != nil {
+			t.Fatal(err)
+		}
+		if err := mirror(want, rd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last, _ := want.LastIndex(); last != 4 {
+		t.Fatalf("the mirror ends at %d, want 4: the test is wrong", last)
+	}
+	if d := sameStorage(st.mem, want); d != "" {
+		t.Fatalf("after the overwrite: %s", d)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = OpenStorage(wal.OS{}, dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	if err := st.Persist(raft.Ready{HardState: &pb.HardState{Term: proto.Uint64(1), Vote: proto.Uint64(1), Commit: proto.Uint64(1)},
-		Entries: []*pb.Entry{entry(1, 1, "a")}}); err != nil {
+	if d := sameStorage(st.mem, want); d != "" {
+		t.Fatalf("after the overwrite and a restart: %s", d)
+	}
+}
+
+// Entries one write can't hold are saved in several, and all are read back.
+func TestPersistSplitsWhatOneWriteCannotHold(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "wal")
+	opt := wal.Options{Create: true, MaxFrame: 300}
+	st, err := openStorage(wal.OS{}, dir, opt)
+	if err != nil {
 		t.Fatal(err)
 	}
+	var ents []*pb.Entry
+	for i := uint64(1); i <= 20; i++ {
+		ents = append(ents, entry(i, 1, fmt.Sprintf("command %d", i)))
+	}
+	rd := raft.Ready{HardState: &pb.HardState{Term: proto.Uint64(1), Vote: proto.Uint64(1), Commit: proto.Uint64(20)}, Entries: ents}
 	want := raft.NewMemoryStorage()
-	_ = want.SetHardState(&pb.HardState{Term: proto.Uint64(1), Vote: proto.Uint64(1), Commit: proto.Uint64(1)})
-	_ = want.Append([]*pb.Entry{entry(1, 1, "a")})
-	failing.Store(true)
-	for _, rd := range []raft.Ready{
-		{HardState: &pb.HardState{Term: proto.Uint64(2), Vote: proto.Uint64(2), Commit: proto.Uint64(2)}, Entries: []*pb.Entry{entry(2, 2, "b")}},
-		snapReady(5, 2, 0, []uint64{1}, "state"),
-	} {
-		if err := st.Persist(rd); err == nil {
-			t.Fatal("Persist with the disk failing returned nil")
-		}
-		if d := sameStorage(st.MemoryStorage, want); d != "" {
-			t.Fatalf("after a failed Persist, the memory Raft reads changed: %s", d)
-		}
+	if err := mirror(want, rd); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Persist(rd); err != nil {
+		t.Fatalf("Persist of 20 entries with frames of at most 300 bytes: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opt.Create = false
+	st, err = openStorage(wal.OS{}, dir, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if d := sameStorage(st.mem, want); d != "" {
+		t.Fatalf("after a restart: %s", d)
 	}
 }

@@ -98,6 +98,9 @@ type Options struct {
 	// Create makes Open start a new log if there is none. Set it only when the replica
 	// is new; a replica that has run before must find its log.
 	Create bool
+	// MaxFrame lowers the largest frame the log writes, 256 MiB, for tests of what
+	// SaveAll splits. 0, or more than 256 MiB, means 256 MiB.
+	MaxFrame int
 }
 
 const (
@@ -116,10 +119,11 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
 // Log is an open write-ahead log.
 type Log struct {
-	fs      FS
-	dir     string
-	segSize int64
-	lock    io.Closer // the directory's lock, held from Open to Close
+	fs       FS
+	dir      string
+	segSize  int64
+	maxFrame int       // Options.MaxFrame
+	lock     io.Closer // the directory's lock, held from Open to Close
 
 	f    File   // the last segment, open for appending
 	seq  uint64 // its number
@@ -147,7 +151,7 @@ func Open(fsys FS, dir string, opt Options) (*Log, State, error) {
 	if opt.SegmentSize <= 0 {
 		opt.SegmentSize = 64 << 20
 	}
-	l := &Log{fs: fsys, dir: path.Clean(dir), segSize: opt.SegmentSize}
+	l := &Log{fs: fsys, dir: path.Clean(dir), segSize: opt.SegmentSize, maxFrame: opt.MaxFrame}
 	// The lock comes first, so that nothing below reads or changes a log that is open
 	// elsewhere. A missing directory holds no log; it is made only for a new one.
 	lock, err := fsys.Lock(l.dir)
@@ -410,6 +414,44 @@ func (l *Log) apply(r record) error {
 	}
 }
 
+// MaxEntryData is the most data an entry may hold: Save refuses a larger one.
+const MaxEntryData = maxData
+
+// frameLimit is the largest frame the log writes.
+func (l *Log) frameLimit() int {
+	if l.maxFrame > 0 && l.maxFrame < maxFrame {
+		return l.maxFrame
+	}
+	return maxFrame
+}
+
+// SaveAll saves hs and ents as Save does, in as many Saves as the frame limit needs,
+// with the hard state in the last. Each Save is synced before the next, so a crash
+// between two leaves the first entries without the hard state that came with them: a
+// log Raft accepts, as entries received but not yet acknowledged. If one Save fails,
+// the ones before it stay saved.
+func (l *Log) SaveAll(hs HardState, ents []Entry) error {
+	limit := l.frameLimit()
+	for {
+		n, size := 0, recHead+len(encodeState(hs)) // room for the hard state
+		for n < len(ents) {
+			next := recHead + entryHead + len(ents[n].Data)
+			if n > 0 && size+next > limit {
+				break
+			}
+			size += next
+			n++
+		}
+		if n == len(ents) {
+			return l.Save(hs, ents)
+		}
+		if err := l.Save(HardState{}, ents[:n]); err != nil {
+			return err
+		}
+		ents = ents[n:]
+	}
+}
+
 // Save makes the entries and the hard state durable, in that order, and returns once
 // they are synced. A zero hard state means it is unchanged. An entry that matches the log
 // (the same index, term and contents) is kept as it is; from the first that differs on,
@@ -443,8 +485,8 @@ func (l *Log) Save(hs HardState, ents []Entry) error {
 	if hs != (HardState{}) {
 		fb.add(recState, encodeState(hs))
 	}
-	if fb.Len() > maxFrame {
-		return fmt.Errorf("%w: %d bytes; the limit is %d, so save fewer entries at once", errSaveTooBig, fb.Len(), maxFrame)
+	if fb.Len() > l.frameLimit() {
+		return fmt.Errorf("%w: %d bytes; the limit is %d, so save fewer entries at once (SaveAll splits them)", errSaveTooBig, fb.Len(), l.frameLimit())
 	}
 	if err := l.write(fb.frame(l.seq, uint64(l.size))); err != nil { //nolint:gosec // G115: a size is never negative
 		return err
@@ -545,7 +587,7 @@ func (l *Log) startSegment(seq uint64, base bool) error {
 	var buf []byte
 	var fb frameBuf
 	add := func(typ byte, payload []byte) {
-		if fb.Len() > 0 && fb.Len()+recHead+len(payload) > maxFrame {
+		if fb.Len() > 0 && fb.Len()+recHead+len(payload) > l.frameLimit() {
 			buf = append(buf, fb.frame(seq, uint64(len(buf)))...)
 			fb.Reset()
 		}
