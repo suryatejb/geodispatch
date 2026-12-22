@@ -1,0 +1,13 @@
+name: Install Go
+description: >-
+  Install the Go version in go.mod, checked against the SHA-256 in tools/go.sha256, and
+  stop Go from switching to another toolchain on its own.
+runs:
+  using: composite
+  steps:
+    - name: Download, check and install Go
+      shell: bash
+      run: |
+        bash tools/install-go.sh "$RUNNER_TEMP/go-dist"
+        echo "$RUNNER_TEMP/go-dist/go/bin" >> "$GITHUB_PATH"
+        echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"

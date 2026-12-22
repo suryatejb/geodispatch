@@ -1,0 +1,19 @@
+version: v2
+modules:
+  - path: api
+lint:
+  use:
+    - STANDARD
+breaking:
+  # WIRE_JSON: anything that stops an old and a new binary understanding each other's
+  # messages fails. That is the promise rolling upgrades need (Phase 7). A field may
+  # still be removed if its number and name are reserved, which is safe on the wire.
+  # The stricter FILE set would also ban that, to protect generated source code used in
+  # other repositories; all the code generated from this API lives in this one.
+  #
+  # WIRE_JSON covers messages, fields and enums, but not the removal of a method or a
+  # service, which breaks an old client just as badly; those two rules are added by name.
+  use:
+    - WIRE_JSON
+    - RPC_NO_DELETE
+    - PACKAGE_SERVICE_NO_DELETE
