@@ -22,6 +22,10 @@
 // Open takes an exclusive lock on the log's directory, held until Close, so that no
 // second Open, in this process or another, changes the files under a running log. A Log
 // is not safe for concurrent use.
+//
+// The log needs a local file system on Linux: it relies on Linux's rules for syncing
+// files and directories, and on flock(2), which network file systems emulate with other
+// rules.
 package wal
 
 import (

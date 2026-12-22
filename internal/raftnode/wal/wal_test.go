@@ -1,17 +1,22 @@
 package wal
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"pgregory.net/rapid"
 )
@@ -773,6 +778,7 @@ func TestFailedCutBackIsUnsafe(t *testing.T) {
 // Open locks the log's directory until Close: a second Open, with or without Create,
 // fails with ErrInUse and changes nothing, even where the running log is in the middle
 // of a write that a second Open would cut off as torn. A killed process holds no lock.
+// (On the test disk; the real one is checked below.)
 func TestLogIsLocked(t *testing.T) {
 	fsys := newCrashFS()
 	l, _ := open(t, fsys, Options{})
@@ -793,19 +799,83 @@ func TestLogIsLocked(t *testing.T) {
 	reopen(t, fsys, Options{}) // left open: the kill ends its process, and its lock
 	fsys.kill()
 	reopen(t, fsys, Options{})
+}
 
+// On disk, a second Open in the same process is refused too: the lock belongs to the
+// open directory, not to the process, as a classic POSIX fcntl lock would. Close
+// releases it.
+func TestSecondOpenInTheSameProcessFails(t *testing.T) {
 	d := t.TempDir()
 	l, _, err := Open(OS{}, d, Options{Create: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := Open(OS{}, d, Options{}); !errors.Is(err, ErrInUse) {
-		t.Errorf("a second Open on disk: %v, want ErrInUse", err)
+		t.Errorf("a second Open in the same process: %v, want ErrInUse", err)
 	}
 	closeLog(t, l)
 	l, _, err = Open(OS{}, d, Options{})
 	if err != nil {
 		t.Fatalf("Open after Close: %v", err)
+	}
+	closeLog(t, l)
+}
+
+// holderEnv, when set to a directory, makes TestLockIsHeldByAnotherProcess the other
+// process: it opens the log there, says so, and waits to be killed.
+const holderEnv = "WAL_TEST_LOCK_HOLDER"
+
+// A log open in another process can't be opened here, and once that process is killed,
+// without closing anything, the kernel has released its lock.
+func TestLockIsHeldByAnotherProcess(t *testing.T) {
+	if d := os.Getenv(holderEnv); d != "" {
+		if _, _, err := Open(OS{}, d, Options{}); err != nil {
+			fmt.Println("holder:", err)
+			os.Exit(1)
+		}
+		fmt.Println("locked")
+		_, _ = io.Copy(io.Discard, os.Stdin) // until the parent kills it
+		os.Exit(0)
+	}
+	d := t.TempDir()
+	l, _, err := Open(OS{}, d, Options{Create: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeLog(t, l)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLockIsHeldByAnotherProcess$", "-test.count=1")
+	cmd.Env = append(os.Environ(), holderEnv+"="+d)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close() }()
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil || line != "locked\n" {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("the other process: %q, %v", line, err)
+	}
+	if _, _, err := Open(OS{}, d, Options{}); !errors.Is(err, ErrInUse) {
+		t.Errorf("Open while another process holds the log: %v, want ErrInUse", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait() // killed: its error is expected
+	l, _, err = Open(OS{}, d, Options{})
+	if err != nil {
+		t.Fatalf("Open after the other process was killed: %v", err)
 	}
 	closeLog(t, l)
 }

@@ -1494,8 +1494,8 @@ Not started, in the outline's order:
     record-level damage cases the log's tests don't yet cover (a short entry, a
     snapshot record of the wrong size, a base flag above 1, each framing error, logs of
     several hand-built segments);
-  - that the log's directory is not the root of a volume, where `lost+found` would make
-    `Open` refuse it;
+  - that the log's directory is on a local disk, and not the root of a volume, where
+    `lost+found` would make `Open` refuse it;
   - the cluster configuration kept inside the snapshot's data.
 - **The Phase 1 measurements:** commit latency with and without batching, assignments
   per second, and snapshot time, with the size at which to take a snapshot and compact.
@@ -1678,11 +1678,20 @@ and ran the checks; I have not reviewed them.
   nothing. Without the lock, a second `Open` on a running log could cut off as torn a
   frame the running log was writing; the running log's next frame would then land at an
   offset its header was not built for, and the next `Open` would drop it, although it
-  was acknowledged. The kernel releases the lock when the process ends. `OS.Lock` works
-  only on Linux and refuses elsewhere. Whether `flock` holds on a network file system is
-  not checked: the log is meant for a local disk (anticipated, not yet encountered).
-  `TestLogIsLocked` checks it on both disks. Two tests left a log open, and the lock
-  caught them; they now close it.
+  was acknowledged. The lock is a `flock`, which belongs to the open directory, not to
+  the process. A classic POSIX `fcntl` lock belongs to the process: it would let a
+  second `Open` in the same process through, and closing any descriptor of the directory
+  would drop it. The kernel releases a `flock` when the process ends. `OS.Lock` works
+  only on Linux and refuses elsewhere. `TestLogIsLocked` checks the lock on the test
+  disk, `TestSecondOpenInTheSameProcessFails` on the real one, and
+  `TestLockIsHeldByAnotherProcess` starts the test binary again as a second process that
+  holds the log: `Open` here is refused, and once that process is killed, without
+  closing anything, `Open` succeeds. Two tests left a log open, and the lock caught
+  them; they now close it.
+- **The log needs a local file system.** It relies on Linux's rules for syncing files
+  and directories, and on `flock`, which Linux emulates on NFS with locks on the server,
+  under other rules. The log is not checked on a network file system, and the Raft node
+  must keep it on a local disk (on AWS, an EBS volume, not EFS).
 - **A seed reproduces a power cut.** The test disk drew its random numbers while going
   through its files in Go's map order, which changes from run to run; it now goes in
   name order. `TestCrashIsReproducible` cuts the power with the same seed 20 times over
@@ -1705,10 +1714,16 @@ and ran the checks; I have not reviewed them.
 ### Limits found
 
 - **A kill between a failed sync and the cut back.** The process dies before it can
-  return `ErrUnsafe`, so no marker is written. On restart, `Open` reads the failed bytes
-  from the page cache, and its own sync may report success, so it returns them as
-  durable. The boot-ID marker the Raft node writes (see "2026-12-22: my answers to the
-  open questions") can't cover this window.
+  return `ErrUnsafe`, so no marker is written. The restarted process reads the log
+  through the page cache, where the bytes the failed sync did not write still are,
+  marked as written; `Open`'s own sync may then report success, so it returns them as
+  durable although the disk does not hold them. The boot-ID marker the Raft node writes
+  (see "2026-12-22: my answers to the open questions") can't cover this window. A
+  possible later fix: `Open` reads the log with `O_DIRECT`, which reads from the disk
+  rather than the page cache, so the unwritten bytes would look like a torn write and be
+  dropped. Not built or measured: `O_DIRECT` needs aligned buffers, reading the whole
+  log uncached costs time at start, and some file systems (tmpfs among them) refuse it
+  (anticipated, not yet encountered).
 - **Segment numbers are used again.** After a failed `Compact` or a failed new segment,
   the next segment takes the same number. A stale block of the earlier file, at a
   matching offset, would then pass for a frame. That needs a file system that shows a
