@@ -10,16 +10,25 @@ import (
 )
 
 // The server's call-time histogram must include time spent waiting for the index lock:
-// the baseline relies on it to decide whether the lock has to change.
+// the baseline relies on it to decide whether the lock has to change. The hold reports
+// when it has the lock; the call is issued at once, so it must wait at least until the
+// hold ends, and the server's own time for it must show most of that wait.
 func TestCallTimeIncludesLockWait(t *testing.T) {
 	f := start(t)
-	done := make(chan struct{})
-	go func() { f.index.HoldReadLock(100 * time.Millisecond); close(done) }()
-	time.Sleep(10 * time.Millisecond) // let the hold begin
+	const hold = 200 * time.Millisecond
+	acquired := make(chan time.Time, 1)
+	go f.index.HoldReadLock(hold, func() { acquired <- time.Now() })
+	got := <-acquired
+	issued := time.Now()
+	if issued.Sub(got) > hold/2 {
+		t.Skipf("the call was issued %v after the hold began; too late to test the wait", issued.Sub(got))
+	}
 	if _, err := f.location.UpdateLocations(t.Context(), &pb.UpdateLocationsRequest{Updates: []*pb.LocationUpdate{valid()}}); err != nil {
 		t.Fatal(err)
 	}
-	<-done
+	// At least half of the wait left when the call was issued. The rest allows for the
+	// time between issuing the call and the server starting its clock.
+	want := got.Add(hold).Sub(issued) / 2
 	families, err := f.reg.Gather()
 	if err != nil {
 		t.Fatal(err)
@@ -30,10 +39,10 @@ func TestCallTimeIncludesLockWait(t *testing.T) {
 		}
 		for _, m := range fam.GetMetric() {
 			h := m.GetHistogram()
-			if h.GetSampleCount() == 1 && h.GetSampleSum() >= 0.080 {
+			if h.GetSampleCount() == 1 && h.GetSampleSum() >= want.Seconds() {
 				return
 			}
-			t.Errorf("recorded %d calls taking %.1f ms in all; want 1 call of about 90 ms", h.GetSampleCount(), 1000*h.GetSampleSum())
+			t.Errorf("recorded %d calls taking %.1f ms in all; want 1 call of at least %v", h.GetSampleCount(), 1000*h.GetSampleSum(), want)
 		}
 		return
 	}

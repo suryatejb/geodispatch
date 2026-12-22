@@ -54,7 +54,7 @@ func TestPoissonScheduleHasTheRateAndGapsItShould(t *testing.T) {
 	const rate = 2000.0
 	length := 100 * time.Second
 	for seed := range uint64(5) {
-		offsets := PoissonSchedule(Profile{Base: rate, Length: length}, rand.New(rand.NewPCG(seed, 4)))
+		offsets := poisson(t, Profile{Base: rate, Length: length}, rand.New(rand.NewPCG(seed, 4)))
 		// The number of requests has standard deviation sqrt(200,000), 0.22% of the mean.
 		want := rate * length.Seconds()
 		if math.Abs(float64(len(offsets))-want) > 4*math.Sqrt(want) {
@@ -83,9 +83,9 @@ func TestGapTestRejectsOtherSchedules(t *testing.T) {
 		uniformGaps[i] = rng.Float64() * 2 / rate
 	}
 	for name, gaps := range map[string][]float64{
-		"evenly spaced": gapsOf(Schedule(p)),
+		"evenly spaced": gapsOf(even(t, p, 0)),
 		"uniform gaps":  uniformGaps,
-		"rate 5% off":   gapsOf(PoissonSchedule(Profile{Base: rate * 1.05, Length: p.Length}, rng)),
+		"rate 5% off":   gapsOf(poisson(t, Profile{Base: rate * 1.05, Length: p.Length}, rng)),
 	} {
 		if d := exponentialDistance(gaps, rate); d <= ksLimit {
 			t.Errorf("%s passed as Poisson: distance %.2f", name, d)
@@ -95,14 +95,14 @@ func TestGapTestRejectsOtherSchedules(t *testing.T) {
 
 func TestPoissonScheduleComesFromTheSeed(t *testing.T) {
 	p := Profile{Base: 500, Length: 10 * time.Second}
-	draw := func(seed uint64) []time.Duration { return PoissonSchedule(p, rand.New(rand.NewPCG(seed, 4))) }
+	draw := func(seed uint64) []time.Duration { return poisson(t, p, rand.New(rand.NewPCG(seed, 4))) }
 	if !slices.Equal(draw(1), draw(1)) {
 		t.Error("the same seed gave two schedules")
 	}
 	if slices.Equal(draw(1), draw(2)) {
 		t.Error("two seeds gave the same schedule")
 	}
-	if got := PoissonSchedule(Profile{Base: 0, Length: time.Second}, rng0()); len(got) != 0 {
+	if got := poisson(t, Profile{Base: 0, Length: time.Second}, rng0()); len(got) != 0 {
 		t.Errorf("rate 0 scheduled %d requests", len(got))
 	}
 }
@@ -111,7 +111,7 @@ func TestPoissonScheduleComesFromTheSeed(t *testing.T) {
 func TestPoissonScheduleFollowsTheRushHour(t *testing.T) {
 	p := Profile{Base: 500, Peak: 1500, RushHour: true, Length: 80 * time.Second}
 	var quarters [4]float64
-	for _, off := range PoissonSchedule(p, rand.New(rand.NewPCG(9, 9))) {
+	for _, off := range poisson(t, p, rand.New(rand.NewPCG(9, 9))) {
 		quarters[int(4*off/p.Length)]++
 	}
 	for i, want := range [4]float64{20_000, 30_000, 30_000, 20_000} {
@@ -124,7 +124,7 @@ func TestPoissonScheduleFollowsTheRushHour(t *testing.T) {
 // The 99% rule holds for Poisson arrivals too: a generator that keeps up is valid, and
 // one that needs twice the time it has is not.
 func TestValidityRuleAppliesToPoissonArrivals(t *testing.T) {
-	offsets := PoissonSchedule(Profile{Base: 100, Length: 60 * time.Second}, rand.New(rand.NewPCG(5, 4)))
+	offsets := poisson(t, Profile{Base: 100, Length: 60 * time.Second}, rand.New(rand.NewPCG(5, 4)))
 	for _, tt := range []struct {
 		service time.Duration
 		valid   bool

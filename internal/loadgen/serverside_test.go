@@ -1,16 +1,20 @@
 package loadgen
 
 import (
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/suryatejb/geodispatch/internal/server"
 )
 
 // The server's times are read twice, and only calls in between count: not the warm-up,
@@ -18,9 +22,15 @@ import (
 func TestWatchServerMeasuresOnlyTheWindow(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	h := prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name: serverHistogram, Buckets: prometheus.ExponentialBuckets(50e-6, math.Pow(2, 0.25), 64),
+		Name: serverHistogram, Buckets: server.DurationBuckets(),
 	}, []string{"method", "code"})
-	reg.MustRegister(h)
+	info := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: serverInfo, Help: "x", ConstLabels: prometheus.Labels{"resolution": "8", "faults": "none"},
+	})
+	info.Set(1)
+	applied := prometheus.NewCounter(prometheus.CounterOpts{Name: "geodispatch_updates_applied_total", Help: "x"})
+	dropped := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "geodispatch_updates_dropped_total", Help: "x"}, []string{"reason"})
+	reg.MustRegister(h, info, applied, dropped)
 	scraped := make(chan struct{}, 2)
 	metrics := promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,6 +42,7 @@ func TestWatchServerMeasuresOnlyTheWindow(t *testing.T) {
 	updates := h.WithLabelValues("/geodispatch.v1.LocationService/UpdateLocations", "OK")
 	for range 5000 {
 		updates.Observe(1) // warm-up: must not count
+		applied.Inc()
 	}
 	finish := WatchServer(srv.URL, time.Now())
 	<-scraped
@@ -39,11 +50,21 @@ func TestWatchServerMeasuresOnlyTheWindow(t *testing.T) {
 		updates.Observe(float64(i+1) / 1000 * 0.010) // 0.01 to 10 ms
 		h.WithLabelValues("/geodispatch.v1.LocationService/UpdateLocations", "Unavailable").Observe(2)
 		h.WithLabelValues("/geodispatch.v1.QueryService/FindNearest", "OK").Observe(0.5)
+		applied.Add(100)
 	}
-	got, err := finish()
+	dropped.WithLabelValues("stale").Add(3)
+	dropped.WithLabelValues("duplicate").Add(4)
+	report, err := finish()
 	if err != nil {
 		t.Fatal(err)
 	}
+	if report.Info["resolution"] != "8" || report.Info["faults"] != "none" {
+		t.Errorf("server info %v", report.Info)
+	}
+	if u := report.Updates; u["applied"] != 100_000 || u["dropped"] != 7 || u["rejected"] != 0 {
+		t.Errorf("update counts %v, want 100000 applied, 7 dropped, 0 rejected", u)
+	}
+	got := report.Times
 	u := got["UpdateLocations"]
 	if u.Count != 1000 {
 		t.Errorf("%v calls counted, want 1000", u.Count)
@@ -75,8 +96,55 @@ func TestServerHistogramEdges(t *testing.T) {
 	if q := (histogram{bounds: h.bounds, counts: []float64{0, 0, 0}}).quantile(0.99); q != (BucketQuantile{}) {
 		t.Errorf("no calls: %+v", q)
 	}
+	if _, err := h.since(histogram{bounds: []float64{0.001, 0.003, math.Inf(1)}, counts: []float64{0, 0, 0}}); err == nil {
+		t.Error("buckets with other bounds were accepted")
+	}
 	if _, err := WatchServer("http://127.0.0.1:1/metrics", time.Now())(); err == nil {
 		t.Error("an unreachable server gave no error")
+	}
+}
+
+// Within a bucket, calls are taken to be spread evenly: a rank a quarter of the way
+// through the bucket's calls gets the value a quarter of the way through its range.
+func TestServerQuantileInterpolates(t *testing.T) {
+	h := histogram{bounds: []float64{0.001, 0.002, 0.004, math.Inf(1)}, counts: []float64{10, 30, 100, 100}}
+	for _, tt := range []struct{ q, want, low, high float64 }{
+		{0.05, 0.5, 0, 1},  // rank 5 of the first 10, from 0 to 1 ms
+		{0.15, 1.25, 1, 2}, // rank 15: 5 of the 20 calls between 1 and 2 ms
+		{0.65, 3, 2, 4},    // rank 65: 35 of the 70 calls between 2 and 4 ms
+		{1, 4, 2, 4},       // the last call: the top of its bucket
+	} {
+		got := h.quantile(tt.q)
+		if math.Abs(got.Estimate-tt.want) > 1e-9 || got.Low != tt.low || got.High == nil || *got.High != tt.high {
+			t.Errorf("q %v: %+v, want estimate %v within %v to %v ms", tt.q, got, tt.want, tt.low, tt.high)
+		}
+	}
+}
+
+// A server without the info metric, or one that restarted, gives no report.
+func TestWatchServerNeedsAStableServer(t *testing.T) {
+	var body atomic.Value // the handler runs on the server's goroutines
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body.Load().(string))) }))
+	defer srv.Close()
+	const info = "# TYPE geodispatch_server_info gauge\ngeodispatch_server_info{resolution=\"%d\"} 1\n"
+	body.Store("")
+	finish := WatchServer(srv.URL, time.Now())
+	time.Sleep(100 * time.Millisecond) // the first read happens now
+	if _, err := finish(); err == nil {
+		t.Error("a server without geodispatch_server_info was accepted")
+	}
+	body.Store(fmt.Sprintf(info, 9))
+	finish = WatchServer(srv.URL, time.Now())
+	time.Sleep(100 * time.Millisecond)
+	body.Store(fmt.Sprintf(info, 10))
+	if _, err := finish(); err == nil {
+		t.Error("a server whose description changed during the run was accepted")
+	}
+	body.Store(fmt.Sprintf(info, 9))
+	finish = WatchServer(srv.URL, time.Now())
+	time.Sleep(100 * time.Millisecond)
+	if _, err := finish(); err != nil {
+		t.Errorf("a stable server: %v", err)
 	}
 }
 

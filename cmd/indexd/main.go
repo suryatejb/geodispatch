@@ -16,6 +16,7 @@ import (
 	"net/http/pprof"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
+	"github.com/suryatejb/geodispatch/internal/buildinfo"
 	"github.com/suryatejb/geodispatch/internal/index"
 	"github.com/suryatejb/geodispatch/internal/server"
 )
@@ -79,6 +81,7 @@ func run(ctx context.Context, stop func(), o options) error {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	metrics := server.NewMetrics(reg, ix.Len)
+	reg.MustRegister(serverInfo(o))
 
 	grpcLis, err := net.Listen("tcp", listen)
 	if err != nil {
@@ -153,6 +156,27 @@ func run(ctx context.Context, stop func(), o options) error {
 	}
 	fmt.Println("indexd: stopped")
 	return nil
+}
+
+// serverInfo is always 1. Its labels say how this server was built and started, so that a
+// measurement can record the server it ran against, read from the server itself.
+func serverInfo(o options) prometheus.Gauge {
+	g := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "geodispatch_server_info",
+		Help: "Always 1. The labels describe how this server was built and started.",
+		ConstLabels: prometheus.Labels{
+			"resolution":         strconv.Itoa(o.resolution),
+			"faults":             faults(),
+			"mutex_profile_rate": strconv.Itoa(o.mutexRate),
+			"shutdown_drain":     o.drain.String(),
+			"gomaxprocs":         strconv.Itoa(runtime.GOMAXPROCS(0)),
+			"cpus":               buildinfo.CPUAffinity(),
+			"git_commit":         buildinfo.Commit(),
+			"go_version":         runtime.Version(),
+		},
+	})
+	g.Set(1)
+	return g
 }
 
 // endingWatches is the health service, with Watch streams that end once over is done.

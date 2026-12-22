@@ -456,8 +456,9 @@ The generator on one CPU, asked for 400,000 queries per second for 15 seconds, s
 of its schedule (from the same commit, 2026-12-21). The run is marked invalid and the
 command exits 3. Its numbers (a p99 lag of 11.4 s) are the generator's, not the server's.
 
-The three results are saved in `evidence/2026-12-21` as `loadgen-*.json` and `.hlog`, and
-the first, uncommitted runs in `evidence/2026-12-20`. These are proof runs only. The
+The three results are saved outside the repo, in my evidence folder
+(`%LOCALAPPDATA%\geodispatch\evidence\2026-12-21`), as `loadgen-*.json` and `.hlog`, and
+the first, uncommitted runs in `evidence\2026-12-20` there. These are proof runs only. The
 baseline comes in the next pull request.
 
 ## 2026-12-20: end of the load-generator session
@@ -503,7 +504,8 @@ How it is measured:
   ratio look smaller than it is.
 - **The server's timer must see lock waits:** shown before the baseline, with a planted
   reader that holds the lock (see "Does the server's timer see lock waits?" below).
-- **Enough calls:** at least 5,000 update calls in the measured part of every run, so that 50
+- **Enough calls:** at least 5,000 update calls in the measured part of every run of this
+  rule (not of the other baseline settings), so that 50
   of them lie above the p99. Updates go in batches, so the measured time must be at least
   5,000 × batch size ÷ update rate: 50 s for 10,000 updates/s in batches of 100. If the batch
   size changes, the runs get longer. Every run stops after 2 minutes; if a setting would need
@@ -571,8 +573,8 @@ server's clock: its p99 says 0.41 ms while the p99 from the scheduled time is 15
 server's times are right for comparing time spent on the lock, but they are no measure of
 what a client sees, and only hold if requests aren't being held back.
 
-Update calls were too few here for a useful p99 (about 300 per run), which is why the
-baseline asks for 5,000.
+Update calls were too few here for a useful p99 (about 300 per run), which is why the lock
+rule asks for 5,000 in each of its runs.
 
 ## 2026-12-21: does the server's timer see lock waits?
 

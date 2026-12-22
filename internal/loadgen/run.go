@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/status"
@@ -22,48 +23,73 @@ type Stream struct {
 
 	result            Result
 	scheduledMeasured int
-	sentMeasured      int
+	sentMeasured      atomic.Int64
 }
 
-// Run drives the streams side by side from start until start+length, records only
-// requests scheduled at or after start+warmup, and then waits up to drain for replies.
-// Requests still unanswered after that are counted as "unfinished".
-func Run(ctx context.Context, start time.Time, length, warmup, drain time.Duration, maxInFlight int, streams []*Stream) {
-	stop := start.Add(length)
+// RunConfig is the timing of a run.
+type RunConfig struct {
+	Start  time.Time
+	Length time.Duration // the whole run, warm-up included
+	Warmup time.Duration // requests scheduled before Start+Warmup are not measured
+	// RequestTimeout is each request's deadline, from when it is sent.
+	RequestTimeout time.Duration
+	// Drain is how long to wait for replies once the last request is sent. Requests still
+	// running then are cancelled and recorded as unfinished. Main makes it longer than
+	// RequestTimeout, so that normally every request has ended by its own deadline first.
+	Drain       time.Duration
+	MaxInFlight int // per stream
+}
+
+// Run drives the streams side by side from Start until Start+Length and records the
+// requests scheduled at or after Start+Warmup: every one of them, sent or not, answered
+// or not (see Recorder). It returns only when no request is running any more, so the
+// recorders can be read safely afterwards.
+func Run(ctx context.Context, c RunConfig, streams []*Stream) {
+	runCtx, cancelAll := context.WithCancel(ctx)
+	defer cancelAll()
+	stop := c.Start.Add(c.Length)
+	measureFrom := c.Start.Add(c.Warmup)
 	var wg, inFlight sync.WaitGroup
 	for _, s := range streams {
 		for _, off := range s.Offsets {
-			if off >= warmup {
+			if off >= c.Warmup {
 				s.scheduledMeasured++
 			}
 		}
-		slots := make(chan struct{}, maxInFlight)
-		var mu sync.Mutex
-		d := Dispatcher{Clock: RealClock{}, Slots: slots, Launch: func(f func()) {
+		slots := make(chan struct{}, c.MaxInFlight)
+		d := Dispatcher{Clock: RealClock{}, Slots: slots, MeasureFrom: measureFrom, Launch: func(f func()) {
 			inFlight.Add(1)
 			go func() { defer inFlight.Done(); f() }()
 		}}
 		wg.Go(func() {
-			s.result = d.Run(start, stop, s.Offsets, func(sent Sent) {
+			s.result = d.Run(c.Start, stop, s.Offsets, func(sent Sent) {
 				defer func() { <-slots }()
-				measured := sent.Scheduled.Sub(start) >= warmup
+				measured := !sent.Scheduled.Before(measureFrom)
 				if measured {
-					mu.Lock()
-					s.sentMeasured++
-					mu.Unlock()
+					s.sentMeasured.Add(1)
 				}
-				reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				defer cancel()
+				reqCtx, cancel := context.WithTimeout(runCtx, c.RequestTimeout)
 				err := s.Send(reqCtx)
-				if !measured {
-					return
+				cancel()
+				done := time.Now()
+				switch {
+				case !measured:
+					if err == nil {
+						s.Recorder.WarmupOK(done)
+					}
+				case err == nil:
+					s.Recorder.Record(sent, done, "")
+				case runCtx.Err() != nil:
+					s.Recorder.RecordUnfinished(sent, done)
+				default:
+					s.Recorder.Record(sent, done, status.Code(err).String())
 				}
-				code := ""
-				if err != nil {
-					code = status.Code(err).String()
-				}
-				s.Recorder.Record(sent, time.Now(), code)
 			})
+			for _, off := range s.Offsets[len(s.Offsets)-s.result.Unsent:] {
+				if off >= c.Warmup {
+					s.Recorder.RecordUnsent(c.Start.Add(off), stop)
+				}
+			}
 		})
 	}
 	wg.Wait()
@@ -71,18 +97,15 @@ func Run(ctx context.Context, start time.Time, length, warmup, drain time.Durati
 	go func() { inFlight.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(drain):
-		for _, s := range streams {
-			s.Recorder.mu.Lock()
-			s.Recorder.Errors["unfinished"]++ // at least one; the exact number is unknown here
-			s.Recorder.mu.Unlock()
-		}
+	case <-time.After(c.Drain):
+		cancelAll()
+		<-done
 	}
 }
 
 // Outcome returns the dispatch result and the measured-window counts of a stream.
 func (s *Stream) Outcome() (r Result, scheduled, sent int) {
-	return s.result, s.scheduledMeasured, s.sentMeasured
+	return s.result, s.scheduledMeasured, int(s.sentMeasured.Load())
 }
 
 // UpdateSender sends batches of fleet updates. Building a batch is serialized, because

@@ -13,8 +13,30 @@ type fakeClock struct{ now time.Time }
 func (c *fakeClock) Now() time.Time        { return c.now }
 func (c *fakeClock) Sleep(d time.Duration) { c.now = c.now.Add(d) }
 
+// After never fires: the tests that use the fake clock never wait for a slot.
+func (c *fakeClock) After(time.Duration) <-chan time.Time { return nil }
+
+// even and poisson are Schedule and PoissonSchedule for profiles that must be valid.
+func even(t *testing.T, p Profile, phase float64) []time.Duration {
+	t.Helper()
+	out, err := Schedule(p, phase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func poisson(t *testing.T, p Profile, rng *rand.Rand) []time.Duration {
+	t.Helper()
+	out, err := PoissonSchedule(p, rng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func TestScheduleMatchesTheRate(t *testing.T) {
-	steady := Schedule(Profile{Base: 200, Length: 10 * time.Second})
+	steady := even(t, Profile{Base: 200, Length: 10 * time.Second}, 0)
 	if len(steady) != 2000 {
 		t.Errorf("200/s for 10 s scheduled %d requests, want 2000", len(steady))
 	}
@@ -25,7 +47,7 @@ func TestScheduleMatchesTheRate(t *testing.T) {
 	}
 	// Rush hour: base 100, peak 300 over 20 s. The average rate is 100 + 200*(0.25/2 +
 	// 0.5 + 0.25/2) = 250, so about 5,000 requests, with the peak in the middle half.
-	rush := Schedule(Profile{Base: 100, Peak: 300, RushHour: true, Length: 20 * time.Second})
+	rush := even(t, Profile{Base: 100, Peak: 300, RushHour: true, Length: 20 * time.Second}, 0)
 	if n := len(rush); math.Abs(float64(n)-5000) > 25 {
 		t.Errorf("rush hour scheduled %d requests, want about 5000", n)
 	}
@@ -38,8 +60,35 @@ func TestScheduleMatchesTheRate(t *testing.T) {
 	if math.Abs(float64(inMiddle)-3000) > 5 {
 		t.Errorf("%d requests in the peak half, want about 3000", inMiddle)
 	}
-	if len(Schedule(Profile{Base: 0, Length: time.Second})) != 0 {
+	if len(even(t, Profile{Base: 0, Length: time.Second}, 0)) != 0 {
 		t.Error("rate 0 scheduled requests")
+	}
+	// The "without queries" side of the lock rule, in a rush-hour run: no requests, and
+	// no endless first gap.
+	if len(even(t, Profile{Base: 0, Peak: 0, RushHour: true, Length: time.Second}, 0.5)) != 0 {
+		t.Error("rate 0 at rush hour scheduled requests")
+	}
+}
+
+// The phase moves the whole schedule by a share of the first gap, and nothing else.
+func TestScheduleStartsAtThePhase(t *testing.T) {
+	p := Profile{Base: 100, Length: time.Second}
+	plain, shifted := even(t, p, 0), even(t, p, 0.25)
+	if shifted[0] != 2500*time.Microsecond {
+		t.Errorf("first request at %v, want 2.5ms (a quarter of the 10 ms gap)", shifted[0])
+	}
+	if len(shifted) != len(plain) {
+		t.Fatalf("%d requests with the phase, %d without", len(shifted), len(plain))
+	}
+	for i := range plain {
+		if shifted[i]-plain[i] != 2500*time.Microsecond {
+			t.Fatalf("request %d moved by %v, want 2.5ms", i, shifted[i]-plain[i])
+		}
+	}
+	for _, bad := range []float64{-0.1, 1, math.NaN()} {
+		if _, err := Schedule(p, bad); err == nil {
+			t.Errorf("phase %v was accepted", bad)
+		}
 	}
 }
 
@@ -47,15 +96,32 @@ func TestProfileValidate(t *testing.T) {
 	for _, bad := range []Profile{
 		{Base: 1, Length: 0},
 		{Base: -1, Length: time.Second},
-		{Base: 10, Peak: 5, RushHour: true, Length: time.Second},
+		{Base: math.NaN(), Length: time.Second},
+		{Base: math.Inf(1), Length: time.Second},
+		{Base: 10, Peak: 5, RushHour: true, Length: time.Second}, // a peak factor below 1
+		{Base: 10, Peak: math.NaN(), RushHour: true, Length: time.Second},
 		{Base: 0, Peak: 5, RushHour: true, Length: time.Second},
 	} {
 		if bad.Validate() == nil {
 			t.Errorf("%+v was accepted", bad)
 		}
+		// The schedules refuse it too, instead of hanging or drawing the wrong process.
+		if _, err := Schedule(bad, 0); err == nil {
+			t.Errorf("Schedule accepted %+v", bad)
+		}
+		if _, err := PoissonSchedule(bad, rand.New(rand.NewPCG(1, 1))); err == nil {
+			t.Errorf("PoissonSchedule accepted %+v", bad)
+		}
 	}
-	if err := (Profile{Base: 10, Peak: 20, RushHour: true, Length: time.Second}).Validate(); err != nil {
-		t.Error(err)
+	for _, good := range []Profile{
+		{Base: 10, Peak: 20, RushHour: true, Length: time.Second},
+		{Base: 10, Peak: 10, RushHour: true, Length: time.Second},
+		{Base: 0, Peak: 0, RushHour: true, Length: time.Second},
+		{Base: 0, Length: time.Second},
+	} {
+		if err := good.Validate(); err != nil {
+			t.Errorf("%+v: %v", good, err)
+		}
 	}
 }
 
@@ -66,10 +132,10 @@ func TestDispatcherKeepsTheScheduleAndCountsDelay(t *testing.T) {
 	clock := &fakeClock{now: time.Unix(1000, 0)}
 	start := clock.now
 	slots := make(chan struct{}, 1)
-	rec := NewRecorder()
+	rec := NewRecorder(start, time.Hour)
 	const service = 50 * time.Millisecond // each request takes this long, one at a time
 	d := Dispatcher{Clock: clock, Slots: slots, Launch: func(f func()) { f() }}
-	offsets := Schedule(Profile{Base: 100, Length: time.Second}) // every 10 ms
+	offsets := even(t, Profile{Base: 100, Length: time.Second}, 0) // every 10 ms
 	res := d.Run(start, start.Add(time.Hour), offsets, func(s Sent) {
 		clock.Sleep(service)
 		rec.Record(s, clock.Now(), "")
@@ -90,12 +156,12 @@ func TestDispatcherKeepsTheScheduleAndCountsDelay(t *testing.T) {
 	}
 }
 
-func TestDispatcherStopsAtTheEndAndCountsBoundHits(t *testing.T) {
+func TestDispatcherStopsAtTheEnd(t *testing.T) {
 	clock := &fakeClock{now: time.Unix(1000, 0)}
 	start := clock.now
 	slots := make(chan struct{}, 2)
 	d := Dispatcher{Clock: clock, Slots: slots, Launch: func(f func()) { f() }}
-	offsets := Schedule(Profile{Base: 100, Length: time.Second})
+	offsets := even(t, Profile{Base: 100, Length: time.Second}, 0)
 	var held int
 	res := d.Run(start, start.Add(500*time.Millisecond), offsets, func(Sent) {
 		held++
@@ -205,8 +271,8 @@ func TestFleetMovesWithinTheBox(t *testing.T) {
 }
 
 func TestResultCalculations(t *testing.T) {
-	r := NewRecorder()
 	base := time.Unix(0, 0)
+	r := NewRecorder(base, time.Minute)
 	for i := range 1000 {
 		s := Sent{Scheduled: base, Sent: base.Add(time.Millisecond)}
 		r.Record(s, base.Add(time.Duration(i+1)*time.Millisecond), "")
@@ -214,10 +280,11 @@ func TestResultCalculations(t *testing.T) {
 	r.Record(Sent{Scheduled: base, Sent: base}, base.Add(time.Second), "Unavailable")
 	r.Record(Sent{Scheduled: base, Sent: base}, base.Add(2*time.Minute), "") // beyond the range
 	p := Summarize(r.FromScheduled)
-	// 1,001 values: 1 to 1,000 ms and one clamped at 60 s. The median is the 501st; values
-	// read back within the histograms' 0.1% precision.
+	// 1,002 values: 1 to 1,000 ms, the failed call at 1,000 ms (a failure counts with the
+	// time it took), and one clamped at 60 s. The median is the 501st; values read back
+	// within the histograms' 0.1% precision.
 	near := func(got, want float64) bool { return math.Abs(got-want) <= want*0.001 }
-	if p.Count != 1001 || !near(p.P50, 501) || !near(p.P99, 991) || !near(p.P999, 1000) {
+	if p.Count != 1002 || !near(p.P50, 501) || !near(p.P99, 992) || !near(p.P999, 1000) {
 		t.Errorf("got %+v", p)
 	}
 	if p.Max < 59_000 || r.Clamped != 2 { // the 2-minute value, clamped in both histograms

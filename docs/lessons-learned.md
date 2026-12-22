@@ -74,8 +74,9 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **How it was found:** it is a known trap (coordinated omission), so the generator was
   built to record both measures, and the planted pause shows the difference.
 - **Fix:** every request has a scheduled time, and latency starts there.
-- **Prevention:** a run is valid only if the generator kept to at least 99% of its
-  schedule; a starved run is marked invalid.
+- **Prevention:** a run is valid only if the generator sent at least 99% of its scheduled
+  requests before the stop time (the rule counts what was sent, not how late it went out;
+  lateness shows in the latency from the scheduled time). A starved run is marked invalid.
 - **Who did what:** I set the requirements: open loop, the 99% rule, and the pause proof. An
   AI tool wrote the load generator and its tests.
 - **Takeaway:** a latency number is only as honest as the clock it starts from.

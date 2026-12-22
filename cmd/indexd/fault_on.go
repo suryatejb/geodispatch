@@ -31,7 +31,7 @@ var (
 func faultInterceptors(ctx context.Context, ix *index.Index) []grpc.UnaryServerInterceptor {
 	if *holdEvery > 0 {
 		fmt.Printf("indexd: FAULT INJECTION ON: holding the index read lock %v every %v\n", *holdFor, *holdEvery)
-		go every(ctx, *holdEvery, func() { ix.HoldReadLock(*holdFor) })
+		go every(ctx, *holdEvery, func() { ix.HoldReadLock(*holdFor, nil) })
 	}
 	if *pauseEvery <= 0 {
 		return nil
@@ -43,6 +43,18 @@ func faultInterceptors(ctx context.Context, ix *index.Index) []grpc.UnaryServerI
 		pauseGate.Unlock()
 	})
 	return []grpc.UnaryServerInterceptor{pauseRequests}
+}
+
+// faults describes the fault injection of this build and run, for geodispatch_server_info.
+func faults() string {
+	pause, hold := "off", "off"
+	if *pauseEvery > 0 {
+		pause = fmt.Sprintf("%v every %v", *pauseFor, *pauseEvery)
+	}
+	if *holdEvery > 0 {
+		hold = fmt.Sprintf("%v every %v", *holdFor, *holdEvery)
+	}
+	return fmt.Sprintf("faultinject build; pause %s; read-lock hold %s", pause, hold)
 }
 
 // every runs f at each interval until ctx ends.
