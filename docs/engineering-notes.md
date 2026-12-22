@@ -2431,7 +2431,7 @@ Raft's own panic rather than fail an assertion: ignoring an error from `Persist`
 | an entry that doesn't decode, or is too short, skipped | `TestBadEntryStopsTheReplicas` |
 | Raft's index given to the state machine | `TestReplicasAgree` |
 | the start's random number not checked | `TestOldEntryAnswersNoNewProposal` |
-| other rules, a missing rules file, a bad configuration (5 kinds) accepted | `TestStartRefusals` |
+| other rules, a missing rules file, a bad configuration (4 faults) accepted | `TestStartRefusals` |
 | no Expire commands | `TestExpireEndsLeases` |
 | abandoned proposals kept | `TestAbandonedProposalsAreForgotten` |
 | an entry over the limit accepted | `TestTooBigIsRefused` |
