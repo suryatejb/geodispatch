@@ -77,10 +77,22 @@ runs_of() { # runs_of <label>: how many runs a setting has
   case "$1" in overhead-4cpu-queries-noprof) echo 1 ;; *) echo 3 ;; esac
 }
 
+commit_of() { # commit_of <file>: the clean commit both programs of a result were built from
+  python3 - "$1" <<'PY' 2>/dev/null
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+gen, srv = d["git_commit"], d["server"]["info"]["git_commit"]
+# A build from a dirty tree, or with no commit at all, says so in its commit; both programs
+# must name the same clean commit, and the server must have no fault injection.
+ok = re.fullmatch(r"[0-9a-f]{40}", gen) and srv == gen and d["server"]["info"]["faults"].startswith("none")
+print(gen if ok else "")
+PY
+}
+
 reusable() { # reusable <file>: the file is a complete result from a commit with this code
   local commit
-  commit="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["git_commit"])' "$1" 2>/dev/null)" || return 1
-  case "$commit" in *uncommitted*|unknown|"") return 1 ;; esac
+  commit="$(commit_of "$1")" || return 1
+  [ -n "$commit" ] || return 1
   git cat-file -e "$commit^{commit}" 2>/dev/null || return 1
   git diff --quiet "$commit" "$head" -- cmd internal api go.mod go.sum tools/loadtest.sh
 }
@@ -91,6 +103,10 @@ run_one() { # run_one <label> <run> <server cpus> <indexd flags> <loadgen flags.
   if [ -f "$out" ] && reusable "$out"; then
     echo "skip $label run $n (result already there)"
     return 0
+  fi
+  if [ -n "$(git status --porcelain)" ] || [ "$(git rev-parse HEAD)" != "$head" ]; then
+    echo "baseline.sh: the tree changed during the runs; stopping (run again once it is clean)" >&2
+    exit 1
   fi
   avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
   if [ "$avail" -lt 3072 ]; then
@@ -111,6 +127,12 @@ run_one() { # run_one <label> <run> <server cpus> <indexd flags> <loadgen flags.
     echo "baseline.sh: $label run $n left no result (exit $status); see $evidence/$label/run$n.txt" >&2
     rm -rf "$tmp"
     return 1
+  fi
+  if [ -z "$(commit_of "$json")" ]; then
+    # The tree changed between the check above and the build: keep the run as evidence only.
+    mv "$json" "$evidence/$label/run$n-not-clean.json"
+    echo "baseline.sh: $label run $n was not built from one clean commit; stopping" >&2
+    exit 1
   fi
   mv "$json" "$out"
   for f in "$tmp"/*; do mv "$f" "$evidence/$label/run$n-${f##*/}"; done

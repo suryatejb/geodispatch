@@ -26,6 +26,23 @@ OVERHEAD_FLOOR_MS = 0.1  # ... or 0.1 ms, whichever is larger
 MIN_UPDATE_CALLS = 5000  # per run of the lock rule
 
 UPD, QRY = "UpdateLocations", "FindNearest"
+COMMIT = re.compile(r"[0-9a-f]{40}")
+NO_FAULTS = "none (built without faultinject)"
+
+
+class BadResult(Exception):
+    pass
+
+
+def check_provenance(d, path):
+    """A result counts only if both programs were built from one clean commit, without faults."""
+    gen, srv = d.get("git_commit", ""), d.get("server", {}).get("info", {})
+    if not COMMIT.fullmatch(gen):
+        raise BadResult(f"{path}: the generator's commit is {gen!r}, not a clean commit")
+    if srv.get("git_commit") != gen:
+        raise BadResult(f"{path}: the server's commit {srv.get('git_commit')!r} is not the generator's {gen!r}")
+    if srv.get("faults") != NO_FAULTS:
+        raise BadResult(f"{path}: the server was built with fault injection ({srv.get('faults')!r})")
 
 
 def load(setting):
@@ -34,6 +51,7 @@ def load(setting):
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
         d["_file"] = os.path.relpath(path, HERE).replace(os.sep, "/")
+        check_provenance(d, d["_file"])
         runs.append(d)
     return runs
 
@@ -126,6 +144,9 @@ def overhead(rows):
             continue
         if cpus == "4":  # one run each way on the normal CPUs: compare run 1 with run 1
             ra, rb = load(on)[0], load(off)[0]
+            if not (ra["valid"] and rb["valid"]):
+                out.append({"cpus": cpus, "verdict": "incomplete: run 1 is invalid on a side"})
+                continue
             pairs = {k: (server_p(ra, s), server_p(rb, s)) for k, s in (("update", UPD), ("query", QRY))}
         else:
             pairs = {k: (a[f"{k}_server_p99"], b[f"{k}_server_p99"]) for k in ("update", "query")}
@@ -145,25 +166,45 @@ def lock_rule(rows):
     for cpus in ("2", "4"):
         w, wo = rows[f"lock-{cpus}cpu-queries"], rows[f"lock-{cpus}cpu-noqueries"]
         r = {"cpus": cpus, "with": w, "without": wo}
+        if w["runs"] < 3 or wo["runs"] < 3:
+            r["verdict"] = "inconclusive: fewer than three runs on a side"
+            out.append(r)
+            continue
+        # Condition 1 is about the share of updates sent, so it reads every run: a run that
+        # sends under 99% is invalid by definition, and must still count here.
+        r["condition_1"] = w["update_share"] < 0.99 and wo["update_share"] >= 0.99
+        # Condition 2 reads the server's times, which only valid, unthrottled runs give.
         if w["valid_runs"] < 3 or wo["valid_runs"] < 3:
-            r["verdict"] = "inconclusive: fewer than three valid runs on a side"
+            why = "fewer than three valid runs on a side"
         elif w["update_bound_hits"] or wo["update_bound_hits"]:
-            r["verdict"] = "inconclusive: updates were held back by the in-flight limit"
+            why = "updates were held back by the in-flight limit"
         elif min(w["update_calls_measured"] + wo["update_calls_measured"]) < MIN_UPDATE_CALLS:
-            r["verdict"] = f"inconclusive: a run had fewer than {MIN_UPDATE_CALLS} update calls"
+            why = f"a run had fewer than {MIN_UPDATE_CALLS} update calls"
         else:
-            ratio = w["update_server_p99"] / wo["update_server_p99"]
-            r["ratio"] = ratio
-            keeps_up = w["update_share"] >= 0.99 or wo["update_share"] < 0.99
-            slower = ratio > LOCK_RATIO and w["update_server_p99"] > LOCK_FLOOR_MS
-            r["condition_1"] = not keeps_up
-            r["condition_2"] = slower
-            r["verdict"] = "triggers" if (r["condition_1"] or slower) else "does not trigger"
+            why = None
+            r["ratio"] = w["update_server_p99"] / wo["update_server_p99"]
+            r["condition_2"] = r["ratio"] > LOCK_RATIO and w["update_server_p99"] > LOCK_FLOOR_MS
+        if r["condition_1"]:
+            r["verdict"] = "triggers (condition 1: updates don't keep up)"
+        elif why:
+            r["verdict"] = "inconclusive: " + why
+        elif r["condition_2"]:
+            r["verdict"] = "triggers (condition 2: updates much slower)"
+        else:
+            r["verdict"] = "does not trigger"
         out.append(r)
     return out
 
 
 def main():
+    try:
+        return summarize()
+    except BadResult as e:
+        print(f"summarize.py: {e}", file=sys.stderr)
+        return 1
+
+
+def summarize():
     names = sorted(d for d in os.listdir(RESULTS) if os.path.isdir(os.path.join(RESULTS, d)))
     rows = {n: setting_row(n) for n in names}
     commits = sorted({r["git_commit"] for n in names for r in load(n)})
