@@ -7,9 +7,13 @@
 # stay in the staging folder; a run without prefixes copies them all into the repo at the end.
 #
 # Resumable: a run whose result file is already in the staging folder (see below) is
-# skipped, as long as it was built from a clean commit with the same code as this one
-# (cmd/, internal/, api/, go.mod, go.sum, tools/loadtest.sh). Runs are taken in rounds (run 1 of every setting, then
-# run 2, ...), so that a slow drift of the machine spreads over all settings alike.
+# skipped, as long as bench/runcheck.py finds it was run with this setting's flags and built
+# from one clean commit, in this commit's history, with the same code as this one (cmd/,
+# internal/, api/, go.mod, go.sum, tools/loadtest.sh). A run that left no result is recorded
+# as failed and not retried. The settings are taken in rounds (run 1 of every setting, then
+# run 2, ...), so that a slow drift of the machine spreads over all settings alike; the
+# update-rate steps come after them, three runs in a row each, because each step decides
+# whether the next one runs.
 #
 # Every run is 70 s: a 10 s warm-up, then 60 s measured. The common settings: 10,000
 # vehicles, updates in batches of 100, seed 1, at most 256 calls in flight per stream,
@@ -18,9 +22,11 @@
 #
 # The result files go into the repo at the end, so that the charts can be drawn from
 # them; until then they are kept in the evidence folder. The rest of each run (HDR log,
-# server output, mutex profile, the script's output) stays in the evidence folder. Only 127.0.0.1 is used. Before each run, the script stops if
-# less than 3 GB of memory is available.
+# server output, mutex profile, the script's output) stays in the evidence folder. Only
+# 127.0.0.1 is used. Before each run, the script stops if less than 3 GB of memory is
+# available.
 set -euo pipefail
+shopt -s nullglob
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -35,7 +41,11 @@ head="$(git rev-parse HEAD)"
 if [ -n "${BASELINE_EVIDENCE:-}" ]; then
   base="$BASELINE_EVIDENCE"
 else
-  windows="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
+  windows="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r' || true)"
+  if [ -z "$windows" ]; then
+    echo "baseline.sh: not in WSL; set BASELINE_EVIDENCE to the evidence folder" >&2
+    exit 1
+  fi
   base="$(wslpath "$windows")/geodispatch/evidence"
 fi
 evidence="$base/$(date -u +%F)/baseline"
@@ -84,31 +94,29 @@ runs_of() { # runs_of <label>: how many runs a setting has
   case "$1" in overhead-4cpu-queries-noprof) echo 1 ;; *) echo 3 ;; esac
 }
 
-commit_of() { # commit_of <file>: the clean commit both programs of a result were built from
-  python3 - "$1" <<'PY' 2>/dev/null
-import json, re, sys
-d = json.load(open(sys.argv[1]))
-gen, srv = d["git_commit"], d["server"]["info"]["git_commit"]
-# A build from a dirty tree, or with no commit at all, says so in its commit; both programs
-# must name the same clean commit, and the server must have no fault injection.
-ok = re.fullmatch(r"[0-9a-f]{40}", gen) and srv == gen and d["server"]["info"]["faults"].startswith("none")
-print(gen if ok else "")
-PY
+same_code() { # same_code <commit>: a commit in this one's history, with this code
+  git merge-base --is-ancestor "$1" "$head" 2>/dev/null &&
+    git diff --quiet "$1" "$head" -- cmd internal api go.mod go.sum tools/loadtest.sh
 }
 
-reusable() { # reusable <file>: the file is a complete result from a commit with this code
+reusable() { # reusable <file> <server cpus> <indexd flags> <loadgen flags...>
   local commit
-  commit="$(commit_of "$1")" || return 1
-  [ -n "$commit" ] || return 1
-  git cat-file -e "$commit^{commit}" 2>/dev/null || return 1
-  git diff --quiet "$commit" "$head" -- cmd internal api go.mod go.sum tools/loadtest.sh
+  commit="$(python3 bench/runcheck.py "$@" 2>/dev/null)" || return 1
+  same_code "$commit"
 }
 
+labels=() # the settings this call ran or reused, the only ones copied into the repo
 run_one() { # run_one <label> <run> <server cpus> <indexd flags> <loadgen flags...>
   local label=$1 n=$2 cpus=$3 sflags=$4 out="$results/$1/run$2.json" tmp avail
   shift 4
-  if [ -f "$out" ] && reusable "$out"; then
+  local flags=("${common[@]}" "${@//\{run\}/$n}")
+  [[ " ${labels[*]} " == *" $label "* ]] || labels+=("$label")
+  if [ -f "$out" ] && reusable "$out" "$cpus" "$sflags" "${flags[@]}"; then
     echo "skip $label run $n (result already there)"
+    return 0
+  fi
+  if [ -f "$out.failed" ] && same_code "$(head -1 "$out.failed")"; then
+    echo "skip $label run $n (it failed before, and runs are not retried)"
     return 0
   fi
   if [ -n "$(git status --porcelain)" ] || [ "$(git rev-parse HEAD)" != "$head" ]; then
@@ -123,25 +131,23 @@ run_one() { # run_one <label> <run> <server cpus> <indexd flags> <loadgen flags.
   tmp="$(mktemp -d)"
   mkdir -p "$results/$label" "$evidence/$label"
   echo "$(date -u +%H:%M:%S) run $label $n: server CPUs $cpus, indexd '$sflags', loadgen ${*//\{run\}/$n}; $avail MB available"
-  local status=0
-  # shellcheck disable=SC2068 # the flags are words
+  local status=0 json f
   SERVER_CPUS="$cpus" LOADGEN_CPUS=4-7 SERVER_FLAGS="$sflags" GEODISPATCH_EVIDENCE="$tmp" \
     /usr/bin/time -v -o "$evidence/$label/run$n.time" \
-    bash tools/loadtest.sh "$label-run$n" "${common[@]}" ${@//\{run\}/$n} > "$evidence/$label/run$n.txt" 2>&1 || status=$?
-  local json
-  json="$(ls "$tmp"/loadgen-*.json 2>/dev/null | head -1 || true)"
-  if [ -z "$json" ]; then
-    echo "baseline.sh: $label run $n left no result (exit $status); see $evidence/$label/run$n.txt" >&2
-    rm -rf "$tmp"
-    return 1
-  fi
-  if [ -z "$(commit_of "$json")" ]; then
-    # The tree changed between the check above and the build: keep the run as evidence only.
-    mv "$json" "$evidence/$label/run$n-not-clean.json"
-    echo "baseline.sh: $label run $n was not built from one clean commit; stopping" >&2
+    bash tools/loadtest.sh "$label-run$n" "${flags[@]}" > "$evidence/$label/run$n.txt" 2>&1 || status=$?
+  json=("$tmp"/loadgen-*.json)
+  if [ ${#json[@]} = 0 ]; then
+    # Recorded, with its commit, and counted as an invalid run; runs are not retried.
+    printf '%s\nno result, exit status %s; see %s\n' "$head" "$status" "$evidence/$label/run$n.txt" > "$out.failed"
+    echo "baseline.sh: $label run $n left no result (exit $status); recorded as failed" >&2
+  elif ! python3 bench/runcheck.py "${json[0]}" "$cpus" "$sflags" "${flags[@]}" > /dev/null; then
+    # Built from a changed tree, or run with other settings: keep it as evidence only.
+    mv "${json[0]}" "$evidence/$label/run$n-not-counted.json"
+    echo "baseline.sh: $label run $n can't count (see above); stopping" >&2
     exit 1
+  else
+    mv "${json[0]}" "$out"
   fi
-  mv "$json" "$out"
   for f in "$tmp"/*; do mv "$f" "$evidence/$label/run$n-${f##*/}"; done
   rmdir "$tmp"
   echo "  exit $status, peak RSS $(awk -F': ' '/Maximum resident/{printf "%.0f MB", $2/1024}' "$evidence/$label/run$n.time")"
@@ -167,7 +173,9 @@ for ((rate = 20000; rate <= step_cap; rate *= 2)); do
   done
   invalid=$(python3 - "$results/$label" <<'PY'
 import glob, json, sys
-print(sum(not json.load(open(f))["valid"] for f in glob.glob(sys.argv[1] + "/run*.json")))
+# A failed run (no result) counts as invalid.
+print(sum(not json.load(open(f))["valid"] for f in glob.glob(sys.argv[1] + "/run*.json"))
+      + len(glob.glob(sys.argv[1] + "/run*.json.failed")))
 PY
 )
   echo "$label: $invalid of 3 runs invalid"
@@ -183,6 +191,8 @@ if [ ${#only[@]} -gt 0 ]; then
   echo "baseline.sh: done with the settings asked for; results stay in $results"
   exit 0
 fi
+# Only this matrix's settings: a folder left in the staging area by an older matrix stays out.
+rm -rf "$root/bench/results/phase0"
 mkdir -p "$root/bench/results/phase0"
-cp -r "$results"/. "$root/bench/results/phase0/"
+for label in "${labels[@]}"; do cp -r "$results/$label" "$root/bench/results/phase0/"; done
 echo "baseline.sh: done; results copied into bench/results/phase0 (commit them before running again)"

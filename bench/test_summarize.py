@@ -34,7 +34,8 @@ def run(update_p99=0.4, query_p99=0.11, valid=True, share=1.0, bound_hits=0, upd
         }
     return {
         "config": {"duration": "1m10s", "warmup": "10s", "batch_size": 100, "arrivals": "even",
-                   "update_rate_per_sec": 10000, "query_rate_per_sec": 2000, "k": 10, "seed": 1},
+                   "update_rate_per_sec": 10000, "query_rate_per_sec": 2000, "k": 10, "seed": 1,
+                   "vehicles": 10000, "max_in_flight_per_stream": 256},
         "valid": valid,
         "invalid_because": [] if valid else ["planted"],
         "git_commit": commit,
@@ -60,14 +61,18 @@ CLEAN = {
 
 
 class Rules(unittest.TestCase):
-    def summarise(self, settings):
-        """Write the settings' runs, summarise them, and return (exit status, summary.json)."""
+    def summarise(self, settings, failed=None):
+        """Write the settings' runs, summarise them, and return (exit status, summary.json).
+        failed names, per setting, run numbers that left no result."""
         with tempfile.TemporaryDirectory() as d:
             for name, runs in settings.items():
                 os.makedirs(os.path.join(d, name))
                 for i, r in enumerate(runs, 1):
                     with open(os.path.join(d, name, f"run{i}.json"), "w", encoding="utf-8") as f:
                         json.dump(r, f)
+                for i in (failed or {}).get(name, []):
+                    with open(os.path.join(d, name, f"run{i}.json.failed"), "w", encoding="utf-8") as f:
+                        f.write(COMMIT + "\nno result\n")
             old = summarize.RESULTS
             summarize.RESULTS = d
             err = io.StringIO()
@@ -78,10 +83,12 @@ class Rules(unittest.TestCase):
                 summarize.RESULTS = old
             self.stderr = err.getvalue()
             path = os.path.join(d, "summary.json")
-            report = None
+            report, self.markdown = None, None
             if os.path.exists(path):
                 with open(path, encoding="utf-8") as f:
                     report = json.load(f)
+                with open(os.path.join(d, "summary.md"), encoding="utf-8") as f:
+                    self.markdown = f.read()
             return status, report
 
     def with_runs(self, **changes):
@@ -123,7 +130,36 @@ class Rules(unittest.TestCase):
         # 1 with it, the one it is compared with, is not.
         overhead, _ = self.verdicts(self.with_runs(
             lock_4cpu_queries=[run(valid=False, update_p99=9.0), run(), run()]))
-        self.assertEqual(overhead["4"], "incomplete: run 1 is invalid on a side")
+        self.assertEqual(overhead["4"], "incomplete: run 1 is missing or invalid on a side")
+
+    def test_overhead_on_four_cpus_compares_run_1(self):
+        # Runs 2 and 3 with the profile are slow, run 1 is not: run 1 against run 1 is small,
+        # where the medians would not be.
+        overhead, _ = self.verdicts(self.with_runs(
+            lock_4cpu_queries=[run(), run(update_p99=9.0), run(update_p99=9.0)]))
+        self.assertEqual(overhead["4"], "small")
+
+    def test_overhead_on_four_cpus_not_small(self):
+        overhead, _ = self.verdicts(self.with_runs(lock_4cpu_queries=[run(update_p99=2.0), run(), run()]))
+        self.assertEqual(overhead["4"], "not small")
+
+    def test_overhead_share_decides(self):
+        # 5.4 against 5.0 ms: 0.4 ms is above the 0.1 ms floor but under 10% of 5 ms.
+        overhead, _ = self.verdicts(self.with_runs(lock_2cpu_queries=[run(update_p99=5.4)] * 3,
+                                                   overhead_2cpu_queries_noprof=[run(update_p99=5.0)] * 3))
+        self.assertEqual(overhead["2"], "small")
+
+    def test_overhead_reads_the_queries(self):
+        # Updates alike; queries 0.4 against 0.2 ms.
+        overhead, _ = self.verdicts(self.with_runs(
+            overhead_2cpu_queries_noprof=[run(update_p99=0.4, query_p99=0.2)] * 3,
+            lock_2cpu_queries=[run(update_p99=0.4, query_p99=0.4)] * 3))
+        self.assertEqual(overhead["2"], "not small")
+
+    def test_overhead_needs_three_valid_runs(self):
+        overhead, _ = self.verdicts(self.with_runs(
+            overhead_2cpu_queries_noprof=[run(update_p99=0.39), run(update_p99=0.39), run(valid=False)]))
+        self.assertEqual(overhead["2"], "incomplete: fewer than three valid runs on a side")
 
     def test_condition_2_triggers(self):
         # 6 ms with queries against 1 ms without: over 3 times and over 5 ms.
@@ -160,7 +196,30 @@ class Rules(unittest.TestCase):
     def test_condition_1_needs_the_other_side_to_keep_up(self):
         behind = [run(valid=False, share=0.95)] * 3
         _, lock = self.verdicts(self.with_runs(lock_2cpu_queries=behind, lock_2cpu_noqueries=behind))
-        self.assertTrue(lock["2"].startswith("inconclusive"), lock["2"])
+        self.assertEqual(lock["2"], "inconclusive: fewer than three valid runs on a side")
+
+    def test_condition_1_uses_the_median(self):
+        # One run of three behind: the median run kept up.
+        _, lock = self.verdicts(self.with_runs(lock_2cpu_queries=[run(valid=False, share=0.95), run(), run()]))
+        self.assertEqual(lock["2"], "inconclusive: fewer than three valid runs on a side")
+
+    def test_condition_1_boundary(self):
+        # Exactly 99% sent keeps up.
+        _, lock = self.verdicts(self.with_runs(lock_2cpu_queries=[run(share=0.99)] * 3))
+        self.assertEqual(lock["2"], "does not trigger")
+
+    def test_held_back_updates_outrank_condition_1(self):
+        behind = [run(valid=False, share=0.95, bound_hits=10)] * 3
+        _, lock = self.verdicts(self.with_runs(lock_2cpu_queries=behind))
+        self.assertEqual(lock["2"], "inconclusive: updates were held back by the in-flight limit")
+
+    def test_condition_2_boundaries(self):
+        # Exactly 3 times (15 against 5 ms), and exactly 5 ms (5 against 1 ms): neither is above.
+        _, lock = self.verdicts(self.with_runs(lock_2cpu_queries=[run(update_p99=15.0)] * 3,
+                                               lock_2cpu_noqueries=[run(update_p99=5.0)] * 3,
+                                               lock_4cpu_queries=[run(update_p99=5.0)] * 3,
+                                               lock_4cpu_noqueries=[run(update_p99=1.0)] * 3))
+        self.assertEqual(lock, {"2": "does not trigger", "4": "does not trigger"})
 
     def test_held_back_updates_are_inconclusive(self):
         _, lock = self.verdicts(self.with_runs(lock_2cpu_queries=[run(bound_hits=3), run(), run()]))
@@ -194,6 +253,36 @@ class Rules(unittest.TestCase):
         status, _ = self.summarise(self.with_runs(k10=[run(faults="hold-read-lock")]))
         self.assertEqual(status, 1)
         self.assertIn("fault injection", self.stderr)
+
+
+    def test_medians_use_only_valid_runs(self):
+        status, report = self.summarise(self.with_runs(k10=[run(), run(), run(valid=False, update_p99=50.0)]))
+        self.assertFalse(status, self.stderr)
+        row = report["rows"]["k10"]
+        self.assertEqual(row["update_server_p99"], 0.4)
+        self.assertEqual(row["update_server_p99_range"], [0.4, 0.4])
+        self.assertEqual((row["runs"], row["valid_runs"]), (3, 2))
+
+    def test_failed_runs_count_as_invalid(self):
+        status, report = self.summarise(self.with_runs(k10=[run(), run()]), failed={"k10": [3]})
+        self.assertFalse(status, self.stderr)
+        row = report["rows"]["k10"]
+        self.assertEqual((row["runs"], row["valid_runs"], row["failed_runs"]), (3, 2, 1))
+
+    def test_refuses_runs_of_one_setting_that_differ(self):
+        other = run()
+        other["config"]["k"] = 50
+        status, _ = self.summarise(self.with_runs(k10=[run(), other]))
+        self.assertEqual(status, 1)
+        self.assertIn("k differs", self.stderr)
+
+    def test_shares_are_rounded_down(self):
+        self.assertEqual(summarize.share(0.98999), "98.99%")
+        self.assertEqual(summarize.share(0.99), "99.00%")
+        self.assertEqual(summarize.share(1.0), "100.00%")
+        status, _ = self.summarise(self.with_runs(**{"updates-20000": [run(share=0.98999, valid=False)] * 3}))
+        self.assertFalse(status, self.stderr)
+        self.assertIn("98.99%, 98.99%, 98.99%", self.markdown)
 
 
 class Durations(unittest.TestCase):

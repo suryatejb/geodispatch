@@ -10,10 +10,12 @@ reads what the runs saved.
 
 import glob
 import json
+import math
 import os
-import re
 import statistics
 import sys
+
+import runcheck
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESULTS = os.path.join(HERE, "results", "phase0")
@@ -26,23 +28,17 @@ OVERHEAD_FLOOR_MS = 0.1  # ... or 0.1 ms, whichever is larger
 MIN_UPDATE_CALLS = 5000  # per run of the lock rule
 
 UPD, QRY = "UpdateLocations", "FindNearest"
-COMMIT = re.compile(r"[0-9a-f]{40}")
-NO_FAULTS = "none (built without faultinject)"
+NO_FAULTS = runcheck.NO_FAULTS
+seconds = runcheck.seconds
+# What the runs of one setting must share: everything but the seed, which differs between
+# the runs of poisson-k10.
+SHARED = ("update_rate_per_sec", "query_rate_per_sec", "k", "duration", "warmup", "vehicles",
+          "batch_size", "max_in_flight_per_stream", "arrivals")
+SHARED_SERVER = ("cpus", "resolution", "mutex_profile_rate")
 
 
 class BadResult(Exception):
     pass
-
-
-def check_provenance(d, path):
-    """A result counts only if both programs were built from one clean commit, without faults."""
-    gen, srv = d.get("git_commit", ""), d.get("server", {}).get("info", {})
-    if not COMMIT.fullmatch(gen):
-        raise BadResult(f"{path}: the generator's commit is {gen!r}, not a clean commit")
-    if srv.get("git_commit") != gen:
-        raise BadResult(f"{path}: the server's commit {srv.get('git_commit')!r} is not the generator's {gen!r}")
-    if srv.get("faults") != NO_FAULTS:
-        raise BadResult(f"{path}: the server was built with fault injection ({srv.get('faults')!r})")
 
 
 def load(setting):
@@ -51,17 +47,22 @@ def load(setting):
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
         d["_file"] = os.path.relpath(path, HERE).replace(os.sep, "/")
-        check_provenance(d, d["_file"])
+        problem = runcheck.provenance_problem(d)
+        if problem:
+            raise BadResult(f"{d['_file']}: {problem}")
         runs.append(d)
+    for d in runs[1:]:
+        for key in SHARED:
+            if d["config"][key] != runs[0]["config"][key]:
+                raise BadResult(f"{d['_file']}: {key} differs from run 1's in the same setting")
+        if any(d["server"]["info"][k] != runs[0]["server"]["info"][k] for k in SHARED_SERVER):
+            raise BadResult(f"{d['_file']}: the server's settings differ from run 1's in the same setting")
     return runs
 
 
-def seconds(go_duration):
-    """Seconds in a Go duration string such as "1m10s" or "500ms"."""
-    total, units = 0.0, {"h": 3600, "m": 60, "s": 1, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9}
-    for number, unit in re.findall(r"([0-9.]+)(h|ms|us|µs|ns|m|s)", go_duration):
-        total += float(number) * units[unit]
-    return total
+def failed(setting):
+    """Runs that left no result (baseline.sh records them, and they count as invalid)."""
+    return len(glob.glob(os.path.join(RESULTS, setting, "run*.json.failed")))
 
 
 def window(run):
@@ -110,22 +111,34 @@ def describe(run):
     }
 
 
+def spread(values):
+    values = [v for v in values if v is not None]
+    return [min(values), max(values)] if values else None
+
+
 def setting_row(name):
     runs = load(name)
     ok = valid(runs)
-    row = {"setting": name, "runs": len(runs), "valid_runs": len(ok)}
+    row = {"setting": name, "runs": len(runs) + failed(name), "valid_runs": len(ok), "failed_runs": failed(name)}
     if runs:
         row.update(describe(runs[0]))
         row["config"] = {k: runs[0]["config"][k] for k in
-                         ("update_rate_per_sec", "query_rate_per_sec", "k", "duration", "warmup", "seed")}
+                         ("update_rate_per_sec", "query_rate_per_sec", "k", "duration", "warmup")}
+        row["config"]["seeds"] = [r["config"]["seed"] for r in runs]
+        row["commits"] = sorted({r["git_commit"] for r in runs})
         row["invalid_because"] = [p for r in runs for p in r["invalid_because"]]
         row["update_bound_hits"] = sum(r["streams"][UPD]["in_flight_bound_hits"] for r in runs)
         row["update_calls_measured"] = [r["streams"][UPD]["server_side"]["count"]
                                         if r["streams"][UPD].get("server_side") else 0 for r in runs]
+    # Latencies and rates: medians of the valid runs only. The share sent and the
+    # generator's lag: medians of every run, because an invalid run's are what show why.
     for stream, key in ((UPD, "update"), (QRY, "query")):
         for q, cq in (("p50", "p50_ms"), ("p99", "p99_ms"), ("p99_9", "p99_9_ms")):
             row[f"{key}_server_{q}"] = med(server_p(r, stream, q) for r in ok)
             row[f"{key}_client_{q}"] = med(client_p(r, stream, cq) for r in ok)
+            row[f"{key}_server_{q}_range"] = spread(server_p(r, stream, q) for r in ok)
+            row[f"{key}_client_{q}_range"] = spread(client_p(r, stream, cq) for r in ok)
+        row[f"{key}_shares"] = [r["streams"][stream]["rates"]["achieved_share"] for r in runs]
         row[f"{key}_achieved_per_sec"] = med(r["streams"][stream]["rates"]["achieved_per_sec"] for r in ok)
         row[f"{key}_share"] = med(r["streams"][stream]["rates"]["achieved_share"] for r in runs)
         row[f"{key}_lag_p99"] = med(r["streams"][stream]["generator_lag"]["p99_ms"] for r in runs)
@@ -139,25 +152,30 @@ def overhead(rows):
     for cpus, on, off in (("2", "lock-2cpu-queries", "overhead-2cpu-queries-noprof"),
                           ("4", "lock-4cpu-queries", "overhead-4cpu-queries-noprof")):
         a, b = rows[on], rows[off]
-        if not a["valid_runs"] or not b["valid_runs"]:
-            out.append({"cpus": cpus, "verdict": "incomplete"})
-            continue
         if cpus == "4":  # one run each way on the normal CPUs: compare run 1 with run 1
-            ra, rb = load(on)[0], load(off)[0]
-            if not (ra["valid"] and rb["valid"]):
-                out.append({"cpus": cpus, "verdict": "incomplete: run 1 is invalid on a side"})
+            ra, rb = (load(on) or [None])[0], (load(off) or [None])[0]
+            if not (ra and rb and ra["valid"] and rb["valid"]):
+                out.append({"cpus": cpus, "verdict": "incomplete: run 1 is missing or invalid on a side"})
                 continue
             pairs = {k: (server_p(ra, s), server_p(rb, s)) for k, s in (("update", UPD), ("query", QRY))}
-        else:
+            basis = "run 1 with the profile against run 1 without"
+        else:  # three runs each way: compare the medians
+            if a["valid_runs"] < 3 or b["valid_runs"] < 3:
+                out.append({"cpus": cpus, "verdict": "incomplete: fewer than three valid runs on a side"})
+                continue
             pairs = {k: (a[f"{k}_server_p99"], b[f"{k}_server_p99"]) for k in ("update", "query")}
-        verdicts = {}
+            basis = "medians of three valid runs each way"
+        if any(None in p for p in pairs.values()):
+            out.append({"cpus": cpus, "verdict": "incomplete: a server time is missing"})
+            continue
+        verdicts = {"basis": basis}
         for k, (with_p, without_p) in pairs.items():
             diff = abs(with_p - without_p)
             limit = max(OVERHEAD_SHARE * without_p, OVERHEAD_FLOOR_MS)
             verdicts[k] = {"with_ms": with_p, "without_ms": without_p, "diff_ms": diff,
                            "limit_ms": limit, "small": diff < limit}
-        out.append({"cpus": cpus, "verdict": "small" if all(v["small"] for v in verdicts.values()) else "not small",
-                    **verdicts})
+        small = all(verdicts[k]["small"] for k in ("update", "query"))
+        out.append({"cpus": cpus, "verdict": "small" if small else "not small", **verdicts})
     return out
 
 
@@ -170,18 +188,23 @@ def lock_rule(rows):
             r["verdict"] = "inconclusive: fewer than three runs on a side"
             out.append(r)
             continue
+        # Held-back updates make the whole rule inconclusive for the setting (decided on
+        # 2026-12-21): the server's times are then too low, and the share sent is the
+        # generator's limit as much as the server's.
+        if w["update_bound_hits"] or wo["update_bound_hits"]:
+            r["verdict"] = "inconclusive: updates were held back by the in-flight limit"
+            out.append(r)
+            continue
         # Condition 1 is about the share of updates sent, so it reads every run: a run that
         # sends under 99% is invalid by definition, and must still count here.
-        r["condition_1"] = w["update_share"] < 0.99 and wo["update_share"] >= 0.99
-        # Condition 2 reads the server's times, which only valid, unthrottled runs give.
+        r["condition_1"] = w["update_share"] < 0.99 <= wo["update_share"]
+        # Condition 2 reads the server's times, which only valid runs with enough calls give.
+        why = None
         if w["valid_runs"] < 3 or wo["valid_runs"] < 3:
             why = "fewer than three valid runs on a side"
-        elif w["update_bound_hits"] or wo["update_bound_hits"]:
-            why = "updates were held back by the in-flight limit"
         elif min(w["update_calls_measured"] + wo["update_calls_measured"]) < MIN_UPDATE_CALLS:
             why = f"a run had fewer than {MIN_UPDATE_CALLS} update calls"
         else:
-            why = None
             r["ratio"] = w["update_server_p99"] / wo["update_server_p99"]
             r["condition_2"] = r["ratio"] > LOCK_RATIO and w["update_server_p99"] > LOCK_FLOOR_MS
         if r["condition_1"]:
@@ -222,12 +245,29 @@ def summarize():
     print(f"{len(names)} settings, {sum(r['runs'] for r in rows.values())} runs, from commits {', '.join(c[:7] for c in commits)}")
 
 
+def share(x):
+    """A share as a percentage, rounded down, so that 98.999% never shows as 99%."""
+    return "n/a" if x is None else f"{math.floor(x * 10000) / 100:.2f}%"
+
+
+def shares(xs):
+    return ", ".join(share(x) for x in xs)
+
+
+def span(r, key):
+    v = r.get(key + "_range")
+    return f"{fmt(v[0])}–{fmt(v[1])}" if v else "n/a"
+
+
 def markdown(rep):
     rows = rep["rows"]
     L = ["# Phase 0 baseline: summary", "",
          "Generated by `bench/summarize.py` from the result files beside it; don't edit by hand.",
-         "Medians of the valid runs. Server times are `indexd`'s own (bucket estimates); client times",
-         "are the generator's, from each request's scheduled time. All in ms.", "",
+         "Latencies, rates and applied updates are medians of the valid runs, with the range of",
+         "the valid runs where shown; the share sent is each run's, and the generator's lag the",
+         "median of every run, valid or not. Times are in ms. Server times are `indexd`'s own,",
+         "estimated within histogram buckets about 19% wide; client times are the generator's,",
+         "from each request's scheduled time.", "",
          "Runs from commits: " + ", ".join(f"`{c[:7]}`" for c in rep["commits"]), ""]
 
     def table(title, names, cols):
@@ -242,8 +282,10 @@ def markdown(rep):
             ("Batch", lambda r: r.get("batch", "")), ("Server CPUs", lambda r: r.get("server_cpus", "")),
             ("Resolution", lambda r: r.get("resolution", ""))]
     query = [("Query p50", lambda r: fmt(r["query_client_p50"])), ("Query p99", lambda r: fmt(r["query_client_p99"])),
+             ("Query p99 range", lambda r: span(r, "query_client_p99")),
              ("Query p99.9", lambda r: fmt(r["query_client_p99_9"])),
              ("Server query p99", lambda r: fmt(r["query_server_p99"])),
+             ("Server query p99 range", lambda r: span(r, "query_server_p99")),
              ("Update p99", lambda r: fmt(r["update_client_p99"])),
              ("Server update p99", lambda r: fmt(r["update_server_p99"]))]
     table("Query latency by k (10,000 updates/s, 2,000 queries/s)", ["k1", "k5", "k10", "k50"],
@@ -256,30 +298,33 @@ def markdown(rep):
     table("Update rate in steps (2,000 queries/s, k = 10)", ["k10"] + steps,
           base + [("Updates/s asked", lambda r: r["config"]["update_rate_per_sec"]),
                   ("Applied/s (server)", lambda r: fmt(r["updates_applied_per_sec"], 0)),
-                  ("Update calls sent", lambda r: fmt(100 * r["update_share"], 1) + "%" if r["update_share"] is not None else "n/a"),
+                  ("Update calls sent, each run", lambda r: shares(r["update_shares"])),
                   ("Update p99", lambda r: fmt(r["update_client_p99"])),
                   ("Server update p99", lambda r: fmt(r["update_server_p99"])),
                   ("Generator lag p99", lambda r: fmt(r["update_lag_p99"])),
-                  ("Why invalid", lambda r: "; ".join(sorted(set(r.get("invalid_because", []))))[:160] or "")])
+                  ("Failed runs", lambda r: r["failed_runs"]),
+                  ("Why invalid", lambda r: "; ".join(r.get("invalid_because", [])) or "")])
     if "overhead" in rep:
         L.extend(["## Profiling overhead (server p99, 10,000 updates/s, 2,000 queries/s, k = 10)", "",
-                  "| Server CPUs | Stream | With profile | Without | Difference | Small if under | Verdict |",
-                  "|---|---|---|---|---|---|---|"])
+                  "| Server CPUs | Compared | Stream | With profile | Without | Difference | Small if under | Verdict |",
+                  "|---|---|---|---|---|---|---|---|"])
         for o in rep["overhead"]:
+            if "update" not in o:
+                L.append(f'| {o["cpus"]} | | | | | | | {o["verdict"]} |')
             for k in ("update", "query"):
                 if k in o:
                     v = o[k]
-                    L.append(f'| {o["cpus"]} | {k} | {fmt(v["with_ms"])} | {fmt(v["without_ms"])} | '
-                             f'{fmt(v["diff_ms"])} | {fmt(v["limit_ms"])} | {"small" if v["small"] else "not small"} |')
+                    L.append(f'| {o["cpus"]} | {o["basis"]} | {k} | {fmt(v["with_ms"], 3)} | {fmt(v["without_ms"], 3)} | '
+                             f'{fmt(v["diff_ms"], 3)} | {fmt(v["limit_ms"])} | {"small" if v["small"] else "not small"} |')
         L.append("")
         L.extend(["## The lock rule (server update p99, 10,000 updates/s, batches of 100)", "",
-                  "| Server CPUs | Without queries | With queries | Ratio | Generator p99 without / with | Updates sent with queries | Verdict |",
+                  "| Server CPUs | Without queries | With queries | Ratio | Generator p99 without / with | Updates sent with queries, each run | Verdict |",
                   "|---|---|---|---|---|---|---|"])
         for r in rep["lock_rule"]:
             w, wo = r["with"], r["without"]
             L.append(f'| {r["cpus"]} | {fmt(wo["update_server_p99"])} | {fmt(w["update_server_p99"])} | '
                      f'{fmt(r.get("ratio"))} | {fmt(wo["update_client_p99"])} / {fmt(w["update_client_p99"])} | '
-                     f'{fmt(100 * w["update_share"], 1) if w["update_share"] is not None else "n/a"}% | {r["verdict"]} |')
+                     f'{shares(w["update_shares"])} | {r["verdict"]} |')
         L.append("")
     return "\n".join(L) + "\n"
 

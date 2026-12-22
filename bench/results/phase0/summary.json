@@ -17,26 +17,65 @@
         "arrivals": "even",
         "batch": 100,
         "commit": "e07b338",
+        "commits": [
+          "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd",
+          "e07b338fbfe581d404cae3879e3677c960fd97c0",
+          "fcb33bded48e03ed63975aea7b840bd1342174e9"
+        ],
         "config": {
           "duration": "1m10s",
           "k": 10,
           "query_rate_per_sec": 2000,
-          "seed": 1,
+          "seeds": [
+            1,
+            1,
+            1
+          ],
           "update_rate_per_sec": 10000,
           "warmup": "10s"
         },
+        "failed_runs": 0,
         "generator_cpus": "4-7",
         "invalid_because": [],
         "mutex_profile_rate": "1",
         "query_achieved_per_sec": 1999.9833333333333,
         "query_client_p50": 0.712,
+        "query_client_p50_range": [
+          0.698,
+          0.72
+        ],
         "query_client_p99": 1.498,
         "query_client_p99_9": 1.773,
+        "query_client_p99_9_range": [
+          1.764,
+          1.804
+        ],
+        "query_client_p99_range": [
+          1.474,
+          1.507
+        ],
         "query_lag_p99": 1.122,
         "query_server_p50": 0.034914921846812774,
+        "query_server_p50_range": [
+          0.034191360838842035,
+          0.03597782548210688
+        ],
         "query_server_p99": 0.115235165765016,
         "query_server_p99_9": 0.22781538649119606,
+        "query_server_p99_9_range": [
+          0.22285584482477305,
+          0.34759127918456706
+        ],
+        "query_server_p99_range": [
+          0.11070816933996983,
+          0.12073435407270071
+        ],
         "query_share": 0.9999916666666666,
+        "query_shares": [
+          0.9999916666666666,
+          0.9999916666666666,
+          0.9999916666666666
+        ],
         "resolution": "9",
         "runs": 3,
         "server_cpus": "0-1",
@@ -49,13 +88,42 @@
           6000
         ],
         "update_client_p50": 0.893,
+        "update_client_p50_range": [
+          0.872,
+          0.894
+        ],
         "update_client_p99": 1.643,
         "update_client_p99_9": 2.024,
+        "update_client_p99_9_range": [
+          2.023,
+          2.057
+        ],
+        "update_client_p99_range": [
+          1.641,
+          1.704
+        ],
         "update_lag_p99": 1.163,
         "update_server_p50": 0.139009684922953,
+        "update_server_p50_range": [
+          0.13276516159939583,
+          0.14045740527901476
+        ],
         "update_server_p99": 0.39625638624126375,
         "update_server_p99_9": 0.7151447548019809,
+        "update_server_p99_9_range": [
+          0.6268464005227999,
+          0.7363585661014855
+        ],
+        "update_server_p99_range": [
+          0.3655275566383047,
+          0.40582175738469894
+        ],
         "update_share": 1,
+        "update_shares": [
+          1,
+          1,
+          1
+        ],
         "updates_applied_per_sec": 10000.0,
         "valid_runs": 3
       },
@@ -63,26 +131,45 @@
         "arrivals": "even",
         "batch": 100,
         "commit": "20ffc7a",
+        "commits": [
+          "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+        ],
         "config": {
           "duration": "1m10s",
           "k": 10,
           "query_rate_per_sec": 0,
-          "seed": 1,
+          "seeds": [
+            1,
+            1,
+            1
+          ],
           "update_rate_per_sec": 10000,
           "warmup": "10s"
         },
+        "failed_runs": 0,
         "generator_cpus": "4-7",
         "invalid_because": [],
         "mutex_profile_rate": "1",
         "query_achieved_per_sec": 0,
         "query_client_p50": null,
+        "query_client_p50_range": null,
         "query_client_p99": null,
         "query_client_p99_9": null,
+        "query_client_p99_9_range": null,
+        "query_client_p99_range": null,
         "query_lag_p99": 0,
         "query_server_p50": null,
+        "query_server_p50_range": null,
         "query_server_p99": null,
         "query_server_p99_9": null,
+        "query_server_p99_9_range": null,
+        "query_server_p99_range": null,
         "query_share": 1,
+        "query_shares": [
+          1,
+          1,
+          1
+        ],
         "resolution": "9",
         "runs": 3,
         "server_cpus": "0-1",
@@ -95,13 +182,42 @@
           6000
         ],
         "update_client_p50": 3.107,
+        "update_client_p50_range": [
+          2.599,
+          3.185
+        ],
         "update_client_p99": 4.887,
         "update_client_p99_9": 6.275,
+        "update_client_p99_9_range": [
+          5.955,
+          6.787
+        ],
+        "update_client_p99_range": [
+          4.575,
+          5.075
+        ],
         "update_lag_p99": 1.542,
         "update_server_p50": 0.649972894411553,
+        "update_server_p50_range": [
+          0.5110347361727299,
+          0.6612605678430605
+        ],
         "update_server_p99": 1.2740797929034537,
         "update_server_p99_9": 2.369773407050685,
+        "update_server_p99_9_range": [
+          2.262741699796951,
+          2.4462246265176373
+        ],
+        "update_server_p99_range": [
+          1.118738908993472,
+          1.2802845295558443
+        ],
         "update_share": 1,
+        "update_shares": [
+          1,
+          1,
+          1
+        ],
         "updates_applied_per_sec": 10000.0,
         "valid_runs": 3
       }
@@ -116,26 +232,63 @@
         "arrivals": "even",
         "batch": 100,
         "commit": "20ffc7a",
+        "commits": [
+          "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+        ],
         "config": {
           "duration": "1m10s",
           "k": 10,
           "query_rate_per_sec": 2000,
-          "seed": 1,
+          "seeds": [
+            1,
+            1,
+            1
+          ],
           "update_rate_per_sec": 10000,
           "warmup": "10s"
         },
+        "failed_runs": 0,
         "generator_cpus": "4-7",
         "invalid_because": [],
         "mutex_profile_rate": "1",
         "query_achieved_per_sec": 1999.9833333333333,
         "query_client_p50": 0.716,
+        "query_client_p50_range": [
+          0.699,
+          0.72
+        ],
         "query_client_p99": 1.487,
         "query_client_p99_9": 1.823,
+        "query_client_p99_9_range": [
+          1.789,
+          1.838
+        ],
+        "query_client_p99_range": [
+          1.481,
+          1.49
+        ],
         "query_lag_p99": 1.12,
         "query_server_p50": 0.039594084495888714,
+        "query_server_p50_range": [
+          0.03753879073026679,
+          0.04305782810885291
+        ],
         "query_server_p99": 0.13571630145941896,
         "query_server_p99_9": 0.3254269459794454,
+        "query_server_p99_9_range": [
+          0.3199296684753487,
+          0.3572711412805312
+        ],
+        "query_server_p99_range": [
+          0.13279376527095163,
+          0.1498400532579772
+        ],
         "query_share": 0.9999916666666666,
+        "query_shares": [
+          0.9999916666666666,
+          0.9999916666666666,
+          0.9999916666666666
+        ],
         "resolution": "9",
         "runs": 3,
         "server_cpus": "0-3",
@@ -148,13 +301,42 @@
           6000
         ],
         "update_client_p50": 0.882,
+        "update_client_p50_range": [
+          0.866,
+          0.886
+        ],
         "update_client_p99": 1.671,
         "update_client_p99_9": 2.057,
+        "update_client_p99_9_range": [
+          1.991,
+          2.239
+        ],
+        "update_client_p99_range": [
+          1.643,
+          1.718
+        ],
         "update_lag_p99": 1.171,
         "update_server_p50": 0.1326730495743867,
+        "update_server_p50_range": [
+          0.12739399557563494,
+          0.13516498884755568
+        ],
         "update_server_p99": 0.39999999999999986,
         "update_server_p99_9": 0.7236302793217828,
+        "update_server_p99_9_range": [
+          0.6727171322029715,
+          0.7363585661014855
+        ],
+        "update_server_p99_range": [
+          0.39434298365346526,
+          0.4329055852178644
+        ],
         "update_share": 1,
+        "update_shares": [
+          1,
+          1,
+          1
+        ],
         "updates_applied_per_sec": 10000.0,
         "valid_runs": 3
       },
@@ -162,26 +344,45 @@
         "arrivals": "even",
         "batch": 100,
         "commit": "20ffc7a",
+        "commits": [
+          "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+        ],
         "config": {
           "duration": "1m10s",
           "k": 10,
           "query_rate_per_sec": 0,
-          "seed": 1,
+          "seeds": [
+            1,
+            1,
+            1
+          ],
           "update_rate_per_sec": 10000,
           "warmup": "10s"
         },
+        "failed_runs": 0,
         "generator_cpus": "4-7",
         "invalid_because": [],
         "mutex_profile_rate": "1",
         "query_achieved_per_sec": 0,
         "query_client_p50": null,
+        "query_client_p50_range": null,
         "query_client_p99": null,
         "query_client_p99_9": null,
+        "query_client_p99_9_range": null,
+        "query_client_p99_range": null,
         "query_lag_p99": 0,
         "query_server_p50": null,
+        "query_server_p50_range": null,
         "query_server_p99": null,
         "query_server_p99_9": null,
+        "query_server_p99_9_range": null,
+        "query_server_p99_range": null,
         "query_share": 1,
+        "query_shares": [
+          1,
+          1,
+          1
+        ],
         "resolution": "9",
         "runs": 3,
         "server_cpus": "0-3",
@@ -194,13 +395,42 @@
           6000
         ],
         "update_client_p50": 3.233,
+        "update_client_p50_range": [
+          2.611,
+          3.235
+        ],
         "update_client_p99": 4.919,
         "update_client_p99_9": 6.587,
+        "update_client_p99_9_range": [
+          6.531,
+          7.155
+        ],
+        "update_client_p99_range": [
+          4.767,
+          4.991
+        ],
         "update_lag_p99": 1.54,
         "update_server_p50": 0.7269521041654721,
+        "update_server_p50_range": [
+          0.5474541333161511,
+          0.7316161961421667
+        ],
         "update_server_p99": 1.2790007909381083,
         "update_server_p99_9": 2.4768051143044185,
+        "update_server_p99_9_range": [
+          2.433992431402925,
+          2.690868528811886
+        ],
+        "update_server_p99_range": [
+          1.257862867561979,
+          1.2940590449241507
+        ],
         "update_share": 1,
+        "update_shares": [
+          1,
+          1,
+          1
+        ],
         "updates_applied_per_sec": 10000.0,
         "valid_runs": 3
       }
@@ -208,6 +438,7 @@
   ],
   "overhead": [
     {
+      "basis": "medians of three valid runs each way",
       "cpus": "2",
       "query": {
         "diff_ms": 0.011652819485324956,
@@ -226,6 +457,7 @@
       "verdict": "small"
     },
     {
+      "basis": "run 1 with the profile against run 1 without",
       "cpus": "4",
       "query": {
         "diff_ms": 0.003951795465108987,
@@ -249,26 +481,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 1,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9666666666667,
       "query_client_p50": 0.679,
+      "query_client_p50_range": [
+        0.665,
+        0.694
+      ],
       "query_client_p99": 1.458,
       "query_client_p99_9": 1.769,
+      "query_client_p99_9_range": [
+        1.697,
+        1.771
+      ],
+      "query_client_p99_range": [
+        1.444,
+        1.463
+      ],
       "query_lag_p99": 1.126,
       "query_server_p50": 0.028416119651804916,
+      "query_server_p50_range": [
+        0.028247881355932206,
+        0.02881523211249748
+      ],
       "query_server_p99": 0.0838581039245862,
       "query_server_p99_9": 0.21795928280404034,
+      "query_server_p99_9_range": [
+        0.21459759921833682,
+        0.2268207514884331
+      ],
+      "query_server_p99_range": [
+        0.0822050245812895,
+        0.10451703764050642
+      ],
       "query_share": 0.9999833333333333,
+      "query_shares": [
+        0.9999833333333333,
+        0.9999833333333333,
+        0.9999916666666666
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -281,13 +550,42 @@
         6000
       ],
       "update_client_p50": 0.858,
+      "update_client_p50_range": [
+        0.836,
+        0.864
+      ],
       "update_client_p99": 1.655,
       "update_client_p99_9": 2.071,
+      "update_client_p99_9_range": [
+        2.025,
+        2.169
+      ],
+      "update_client_p99_range": [
+        1.646,
+        1.695
+      ],
       "update_lag_p99": 1.172,
       "update_server_p50": 0.11798967594257691,
+      "update_server_p50_range": [
+        0.11719087372364596,
+        0.12371183506936038
+      ],
       "update_server_p99": 0.3469654717512381,
       "update_server_p99_9": 0.645959205389538,
+      "update_server_p99_9_range": [
+        0.5656854249492378,
+        0.6513107907522248
+      ],
+      "update_server_p99_range": [
+        0.34513669491507387,
+        0.3926567576270944
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 3
     },
@@ -295,26 +593,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9666666666667,
       "query_client_p50": 0.713,
+      "query_client_p50_range": [
+        0.702,
+        0.717
+      ],
       "query_client_p99": 1.465,
       "query_client_p99_9": 1.823,
+      "query_client_p99_9_range": [
+        1.809,
+        1.855
+      ],
+      "query_client_p99_range": [
+        1.459,
+        1.486
+      ],
       "query_lag_p99": 1.119,
       "query_server_p50": 0.03925351651946353,
+      "query_server_p50_range": [
+        0.0375853514915369,
+        0.04041956911303036
+      ],
       "query_server_p99": 0.12892238697875424,
       "query_server_p99_9": 0.33239641086444516,
+      "query_server_p99_9_range": [
+        0.3298728770932482,
+        0.33389929733366297
+      ],
+      "query_server_p99_range": [
+        0.12671096968859913,
+        0.15767404767440002
+      ],
       "query_share": 0.9999833333333333,
+      "query_shares": [
+        0.9999833333333333,
+        0.9999833333333333,
+        0.9999833333333333
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -327,13 +662,42 @@
         6000
       ],
       "update_client_p50": 0.878,
+      "update_client_p50_range": [
+        0.862,
+        0.881
+      ],
       "update_client_p99": 1.669,
       "update_client_p99_9": 2.083,
+      "update_client_p99_9_range": [
+        2.075,
+        2.113
+      ],
+      "update_client_p99_range": [
+        1.666,
+        1.699
+      ],
       "update_lag_p99": 1.171,
       "update_server_p50": 0.12799268459743618,
+      "update_server_p50_range": [
+        0.126503696186693,
+        0.13260593776213528
+      ],
       "update_server_p99": 0.4135147939287656,
       "update_server_p99_9": 0.6727171322029715,
+      "update_server_p99_9_range": [
+        0.6608247202858899,
+        0.6981737057623771
+      ],
+      "update_server_p99_range": [
+        0.37642909855610573,
+        0.4195310570325388
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 3
     },
@@ -341,26 +705,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 5,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9666666666667,
       "query_client_p50": 0.696,
+      "query_client_p50_range": [
+        0.694,
+        0.703
+      ],
       "query_client_p99": 1.465,
       "query_client_p99_9": 1.74,
+      "query_client_p99_9_range": [
+        1.702,
+        1.794
+      ],
+      "query_client_p99_range": [
+        1.464,
+        1.481
+      ],
       "query_lag_p99": 1.126,
       "query_server_p50": 0.03250067710308218,
+      "query_server_p50_range": [
+        0.03200302972113764,
+        0.03315045030112161
+      ],
       "query_server_p99": 0.09977393718148363,
       "query_server_p99_9": 0.2708809140231515,
+      "query_server_p99_9_range": [
+        0.25545323199993475,
+        0.27268209875013577
+      ],
+      "query_server_p99_range": [
+        0.09856625412129139,
+        0.11398083212250294
+      ],
       "query_share": 0.9999833333333333,
+      "query_shares": [
+        0.9999833333333333,
+        0.9999833333333333,
+        0.9999916666666666
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -373,13 +774,42 @@
         6000
       ],
       "update_client_p50": 0.862,
+      "update_client_p50_range": [
+        0.854,
+        0.869
+      ],
       "update_client_p99": 1.681,
       "update_client_p99_9": 2.065,
+      "update_client_p99_9_range": [
+        1.979,
+        2.113
+      ],
+      "update_client_p99_range": [
+        1.652,
+        1.688
+      ],
       "update_lag_p99": 1.17,
       "update_server_p50": 0.12310966131833756,
+      "update_server_p50_range": [
+        0.12061411470706274,
+        0.1233792047133936
+      ],
       "update_server_p99": 0.3599968129780767,
       "update_server_p99_9": 0.5528279136709308,
+      "update_server_p99_9_range": [
+        0.5386846512647929,
+        0.6397842992018227
+      ],
+      "update_server_p99_range": [
+        0.35871906990366637,
+        0.36817928305074277
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 3
     },
@@ -387,26 +817,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 50,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9666666666667,
       "query_client_p50": 0.784,
+      "query_client_p50_range": [
+        0.777,
+        0.785
+      ],
       "query_client_p99": 1.546,
       "query_client_p99_9": 1.928,
+      "query_client_p99_9_range": [
+        1.906,
+        1.953
+      ],
+      "query_client_p99_range": [
+        1.535,
+        1.551
+      ],
       "query_lag_p99": 1.128,
       "query_server_p50": 0.0770288247712563,
+      "query_server_p50_range": [
+        0.07650311865740321,
+        0.07775021145828881
+      ],
       "query_server_p99": 0.31758662385413844,
       "query_server_p99_9": 0.5187730168838818,
+      "query_server_p99_9_range": [
+        0.5151262234088826,
+        0.5488938990260755
+      ],
+      "query_server_p99_range": [
+        0.3082349478916204,
+        0.319054544029707
+      ],
       "query_share": 0.9999833333333333,
+      "query_shares": [
+        0.9999833333333333,
+        0.9999833333333333,
+        1
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -419,13 +886,42 @@
         6000
       ],
       "update_client_p50": 0.927,
+      "update_client_p50_range": [
+        0.927,
+        0.933
+      ],
       "update_client_p99": 1.783,
       "update_client_p99_9": 2.189,
+      "update_client_p99_9_range": [
+        2.123,
+        2.299
+      ],
+      "update_client_p99_range": [
+        1.753,
+        1.795
+      ],
       "update_lag_p99": 1.18,
       "update_server_p50": 0.16745307626874992,
+      "update_server_p50_range": [
+        0.16551336414313145,
+        0.1723674863405846
+      ],
       "update_server_p99": 0.6304022711956814,
       "update_server_p99_9": 0.9813665516515596,
+      "update_server_p99_9_range": [
+        0.9376051745474331,
+        1.041368270950326
+      ],
+      "update_server_p99_range": [
+        0.6227690021512291,
+        0.6519054113480788
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 3
     },
@@ -433,26 +929,45 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 0,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "1",
       "query_achieved_per_sec": 0,
       "query_client_p50": null,
+      "query_client_p50_range": null,
       "query_client_p99": null,
       "query_client_p99_9": null,
+      "query_client_p99_9_range": null,
+      "query_client_p99_range": null,
       "query_lag_p99": 0,
       "query_server_p50": null,
+      "query_server_p50_range": null,
       "query_server_p99": null,
       "query_server_p99_9": null,
+      "query_server_p99_9_range": null,
+      "query_server_p99_range": null,
       "query_share": 1,
+      "query_shares": [
+        1,
+        1,
+        1
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-1",
@@ -465,13 +980,42 @@
         6000
       ],
       "update_client_p50": 3.107,
+      "update_client_p50_range": [
+        2.599,
+        3.185
+      ],
       "update_client_p99": 4.887,
       "update_client_p99_9": 6.275,
+      "update_client_p99_9_range": [
+        5.955,
+        6.787
+      ],
+      "update_client_p99_range": [
+        4.575,
+        5.075
+      ],
       "update_lag_p99": 1.542,
       "update_server_p50": 0.649972894411553,
+      "update_server_p50_range": [
+        0.5110347361727299,
+        0.6612605678430605
+      ],
       "update_server_p99": 1.2740797929034537,
       "update_server_p99_9": 2.369773407050685,
+      "update_server_p99_9_range": [
+        2.262741699796951,
+        2.4462246265176373
+      ],
+      "update_server_p99_range": [
+        1.118738908993472,
+        1.2802845295558443
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 3
     },
@@ -479,26 +1023,65 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "e07b338",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd",
+        "e07b338fbfe581d404cae3879e3677c960fd97c0",
+        "fcb33bded48e03ed63975aea7b840bd1342174e9"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "1",
       "query_achieved_per_sec": 1999.9833333333333,
       "query_client_p50": 0.712,
+      "query_client_p50_range": [
+        0.698,
+        0.72
+      ],
       "query_client_p99": 1.498,
       "query_client_p99_9": 1.773,
+      "query_client_p99_9_range": [
+        1.764,
+        1.804
+      ],
+      "query_client_p99_range": [
+        1.474,
+        1.507
+      ],
       "query_lag_p99": 1.122,
       "query_server_p50": 0.034914921846812774,
+      "query_server_p50_range": [
+        0.034191360838842035,
+        0.03597782548210688
+      ],
       "query_server_p99": 0.115235165765016,
       "query_server_p99_9": 0.22781538649119606,
+      "query_server_p99_9_range": [
+        0.22285584482477305,
+        0.34759127918456706
+      ],
+      "query_server_p99_range": [
+        0.11070816933996983,
+        0.12073435407270071
+      ],
       "query_share": 0.9999916666666666,
+      "query_shares": [
+        0.9999916666666666,
+        0.9999916666666666,
+        0.9999916666666666
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-1",
@@ -511,13 +1094,42 @@
         6000
       ],
       "update_client_p50": 0.893,
+      "update_client_p50_range": [
+        0.872,
+        0.894
+      ],
       "update_client_p99": 1.643,
       "update_client_p99_9": 2.024,
+      "update_client_p99_9_range": [
+        2.023,
+        2.057
+      ],
+      "update_client_p99_range": [
+        1.641,
+        1.704
+      ],
       "update_lag_p99": 1.163,
       "update_server_p50": 0.139009684922953,
+      "update_server_p50_range": [
+        0.13276516159939583,
+        0.14045740527901476
+      ],
       "update_server_p99": 0.39625638624126375,
       "update_server_p99_9": 0.7151447548019809,
+      "update_server_p99_9_range": [
+        0.6268464005227999,
+        0.7363585661014855
+      ],
+      "update_server_p99_range": [
+        0.3655275566383047,
+        0.40582175738469894
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 3
     },
@@ -525,26 +1137,45 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 0,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "1",
       "query_achieved_per_sec": 0,
       "query_client_p50": null,
+      "query_client_p50_range": null,
       "query_client_p99": null,
       "query_client_p99_9": null,
+      "query_client_p99_9_range": null,
+      "query_client_p99_range": null,
       "query_lag_p99": 0,
       "query_server_p50": null,
+      "query_server_p50_range": null,
       "query_server_p99": null,
       "query_server_p99_9": null,
+      "query_server_p99_9_range": null,
+      "query_server_p99_range": null,
       "query_share": 1,
+      "query_shares": [
+        1,
+        1,
+        1
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -557,13 +1188,42 @@
         6000
       ],
       "update_client_p50": 3.233,
+      "update_client_p50_range": [
+        2.611,
+        3.235
+      ],
       "update_client_p99": 4.919,
       "update_client_p99_9": 6.587,
+      "update_client_p99_9_range": [
+        6.531,
+        7.155
+      ],
+      "update_client_p99_range": [
+        4.767,
+        4.991
+      ],
       "update_lag_p99": 1.54,
       "update_server_p50": 0.7269521041654721,
+      "update_server_p50_range": [
+        0.5474541333161511,
+        0.7316161961421667
+      ],
       "update_server_p99": 1.2790007909381083,
       "update_server_p99_9": 2.4768051143044185,
+      "update_server_p99_9_range": [
+        2.433992431402925,
+        2.690868528811886
+      ],
+      "update_server_p99_range": [
+        1.257862867561979,
+        1.2940590449241507
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 3
     },
@@ -571,26 +1231,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "1",
       "query_achieved_per_sec": 1999.9833333333333,
       "query_client_p50": 0.716,
+      "query_client_p50_range": [
+        0.699,
+        0.72
+      ],
       "query_client_p99": 1.487,
       "query_client_p99_9": 1.823,
+      "query_client_p99_9_range": [
+        1.789,
+        1.838
+      ],
+      "query_client_p99_range": [
+        1.481,
+        1.49
+      ],
       "query_lag_p99": 1.12,
       "query_server_p50": 0.039594084495888714,
+      "query_server_p50_range": [
+        0.03753879073026679,
+        0.04305782810885291
+      ],
       "query_server_p99": 0.13571630145941896,
       "query_server_p99_9": 0.3254269459794454,
+      "query_server_p99_9_range": [
+        0.3199296684753487,
+        0.3572711412805312
+      ],
+      "query_server_p99_range": [
+        0.13279376527095163,
+        0.1498400532579772
+      ],
       "query_share": 0.9999916666666666,
+      "query_shares": [
+        0.9999916666666666,
+        0.9999916666666666,
+        0.9999916666666666
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -603,13 +1300,42 @@
         6000
       ],
       "update_client_p50": 0.882,
+      "update_client_p50_range": [
+        0.866,
+        0.886
+      ],
       "update_client_p99": 1.671,
       "update_client_p99_9": 2.057,
+      "update_client_p99_9_range": [
+        1.991,
+        2.239
+      ],
+      "update_client_p99_range": [
+        1.643,
+        1.718
+      ],
       "update_lag_p99": 1.171,
       "update_server_p50": 0.1326730495743867,
+      "update_server_p50_range": [
+        0.12739399557563494,
+        0.13516498884755568
+      ],
       "update_server_p99": 0.39999999999999986,
       "update_server_p99_9": 0.7236302793217828,
+      "update_server_p99_9_range": [
+        0.6727171322029715,
+        0.7363585661014855
+      ],
+      "update_server_p99_range": [
+        0.39434298365346526,
+        0.4329055852178644
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 3
     },
@@ -617,26 +1343,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 0,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9833333333333,
       "query_client_p50": 0.644,
+      "query_client_p50_range": [
+        0.634,
+        0.668
+      ],
       "query_client_p99": 1.39,
       "query_client_p99_9": 1.604,
+      "query_client_p99_9_range": [
+        1.594,
+        1.666
+      ],
+      "query_client_p99_range": [
+        1.388,
+        1.402
+      ],
       "query_lag_p99": 1.102,
       "query_server_p50": 0.025104183228592234,
+      "query_server_p50_range": [
+        0.025098514955030328,
+        0.025119106429653943
+      ],
       "query_server_p99": 0.04970628279261261,
       "query_server_p99_9": 0.12934838834535828,
+      "query_server_p99_9_range": [
+        0.12178442992134957,
+        0.1368209971451647
+      ],
+      "query_server_p99_range": [
+        0.049695059610960046,
+        0.0497358307307148
+      ],
       "query_share": 0.9999916666666666,
+      "query_shares": [
+        1,
+        0.9999833333333333,
+        0.9999916666666666
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -649,13 +1412,24 @@
         0
       ],
       "update_client_p50": null,
+      "update_client_p50_range": null,
       "update_client_p99": null,
       "update_client_p99_9": null,
+      "update_client_p99_9_range": null,
+      "update_client_p99_range": null,
       "update_lag_p99": 0,
       "update_server_p50": null,
+      "update_server_p50_range": null,
       "update_server_p99": null,
       "update_server_p99_9": null,
+      "update_server_p99_9_range": null,
+      "update_server_p99_range": null,
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 0.0,
       "valid_runs": 3
     },
@@ -663,26 +1437,64 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "d938d15",
+      "commits": [
+        "d938d15eef95d266cefd3dc70acf15497e97e955",
+        "fcb33bded48e03ed63975aea7b840bd1342174e9"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9833333333333,
       "query_client_p50": 0.721,
+      "query_client_p50_range": [
+        0.71,
+        0.728
+      ],
       "query_client_p99": 1.513,
       "query_client_p99_9": 1.842,
+      "query_client_p99_9_range": [
+        1.75,
+        1.851
+      ],
+      "query_client_p99_range": [
+        1.487,
+        1.516
+      ],
       "query_lag_p99": 1.121,
       "query_server_p50": 0.03540946164469258,
+      "query_server_p50_range": [
+        0.03489357371328875,
+        0.03656023398939736
+      ],
       "query_server_p99": 0.12688798525034095,
       "query_server_p99_9": 0.23784292304352145,
+      "query_server_p99_9_range": [
+        0.22758030425691256,
+        0.2611010220690507
+      ],
+      "query_server_p99_range": [
+        0.11649513255571115,
+        0.1281809981679545
+      ],
       "query_share": 0.9999916666666666,
+      "query_shares": [
+        0.9999916666666666,
+        0.9999916666666666,
+        0.9999916666666666
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-1",
@@ -695,13 +1507,42 @@
         6000
       ],
       "update_client_p50": 0.897,
+      "update_client_p50_range": [
+        0.883,
+        0.899
+      ],
       "update_client_p99": 1.7,
       "update_client_p99_9": 2.133,
+      "update_client_p99_9_range": [
+        1.909,
+        2.433
+      ],
+      "update_client_p99_range": [
+        1.661,
+        1.707
+      ],
       "update_lag_p99": 1.172,
       "update_server_p50": 0.13729664968288002,
+      "update_server_p50_range": [
+        0.1356216673790755,
+        0.1373451524805998
+      ],
       "update_server_p99": 0.3980112051906713,
       "update_server_p99_9": 0.830273138400435,
+      "update_server_p99_9_range": [
+        0.6981737057623771,
+        0.8504552306673919
+      ],
+      "update_server_p99_range": [
+        0.3878778221145686,
+        0.4047301778750679
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 3
     },
@@ -709,26 +1550,59 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 2000,
       "query_client_p50": 0.709,
+      "query_client_p50_range": [
+        0.709,
+        0.709
+      ],
       "query_client_p99": 1.48,
       "query_client_p99_9": 1.922,
+      "query_client_p99_9_range": [
+        1.922,
+        1.922
+      ],
+      "query_client_p99_range": [
+        1.48,
+        1.48
+      ],
       "query_lag_p99": 1.119,
       "query_server_p50": 0.039706038065489585,
+      "query_server_p50_range": [
+        0.039706038065489585,
+        0.039706038065489585
+      ],
       "query_server_p99": 0.15379184872308618,
       "query_server_p99_9": 0.33737076795491233,
+      "query_server_p99_9_range": [
+        0.33737076795491233,
+        0.33737076795491233
+      ],
+      "query_server_p99_range": [
+        0.15379184872308618,
+        0.15379184872308618
+      ],
       "query_share": 1,
+      "query_shares": [
+        1
+      ],
       "resolution": "9",
       "runs": 1,
       "server_cpus": "0-3",
@@ -739,13 +1613,40 @@
         6000
       ],
       "update_client_p50": 0.873,
+      "update_client_p50_range": [
+        0.873,
+        0.873
+      ],
       "update_client_p99": 1.669,
       "update_client_p99_9": 2.219,
+      "update_client_p99_9_range": [
+        2.219,
+        2.219
+      ],
+      "update_client_p99_range": [
+        1.669,
+        1.669
+      ],
       "update_lag_p99": 1.163,
       "update_server_p50": 0.12843034881177243,
+      "update_server_p50_range": [
+        0.12843034881177243,
+        0.12843034881177243
+      ],
       "update_server_p99": 0.398408964152537,
       "update_server_p99_9": 0.7999999999999997,
+      "update_server_p99_9_range": [
+        0.7999999999999997,
+        0.7999999999999997
+      ],
+      "update_server_p99_range": [
+        0.398408964152537,
+        0.398408964152537
+      ],
       "update_share": 1,
+      "update_shares": [
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 1
     },
@@ -753,26 +1654,63 @@
       "arrivals": "poisson",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          2,
+          3
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 2003.85,
       "query_client_p50": 0.621,
+      "query_client_p50_range": [
+        0.62,
+        0.622
+      ],
       "query_client_p99": 1.479,
       "query_client_p99_9": 1.893,
+      "query_client_p99_9_range": [
+        1.831,
+        1.931
+      ],
+      "query_client_p99_range": [
+        1.477,
+        1.483
+      ],
       "query_lag_p99": 1.119,
       "query_server_p50": 0.04308541899601503,
+      "query_server_p50_range": [
+        0.042729809773322705,
+        0.04309844040635284
+      ],
       "query_server_p99": 0.1440893300439339,
       "query_server_p99_9": 0.3729044630935253,
+      "query_server_p99_9_range": [
+        0.34622904944469146,
+        0.38463404415270086
+      ],
+      "query_server_p99_range": [
+        0.1439032508982662,
+        0.16103039901949673
+      ],
       "query_share": 1,
+      "query_shares": [
+        1,
+        1,
+        1
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -785,13 +1723,42 @@
         6055
       ],
       "update_client_p50": 0.747,
+      "update_client_p50_range": [
+        0.731,
+        0.749
+      ],
       "update_client_p99": 1.698,
       "update_client_p99_9": 2.247,
+      "update_client_p99_9_range": [
+        2.135,
+        2.305
+      ],
+      "update_client_p99_range": [
+        1.664,
+        1.73
+      ],
       "update_lag_p99": 1.145,
       "update_server_p50": 0.1257462208870303,
+      "update_server_p50_range": [
+        0.12554944672929866,
+        0.1283167810536942
+      ],
       "update_server_p99": 0.4343965486308401,
       "update_server_p99_9": 0.8231589508763243,
+      "update_server_p99_9_range": [
+        0.7476867413354137,
+        0.9504574978501504
+      ],
+      "update_server_p99_range": [
+        0.4216860462580035,
+        0.4546080842684781
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10090.583333333334,
       "valid_runs": 3
     },
@@ -799,26 +1766,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9833333333333,
       "query_client_p50": 0.705,
+      "query_client_p50_range": [
+        0.701,
+        0.714
+      ],
       "query_client_p99": 1.475,
       "query_client_p99_9": 1.801,
+      "query_client_p99_9_range": [
+        1.784,
+        1.824
+      ],
+      "query_client_p99_range": [
+        1.472,
+        1.485
+      ],
       "query_lag_p99": 1.124,
       "query_server_p50": 0.032649590788385356,
+      "query_server_p50_range": [
+        0.03262340006742282,
+        0.03322093396675637
+      ],
       "query_server_p99": 0.10905509034539392,
       "query_server_p99_9": 0.2964357392958372,
+      "query_server_p99_9_range": [
+        0.2960174923167228,
+        0.3035362227550585
+      ],
+      "query_server_p99_range": [
+        0.10342857572167223,
+        0.11554607380123312
+      ],
       "query_share": 0.9999916666666666,
+      "query_shares": [
+        1,
+        0.9999916666666666,
+        0.9999833333333333
+      ],
       "resolution": "10",
       "runs": 3,
       "server_cpus": "0-3",
@@ -831,13 +1835,42 @@
         6000
       ],
       "update_client_p50": 0.868,
+      "update_client_p50_range": [
+        0.863,
+        0.882
+      ],
       "update_client_p99": 1.68,
       "update_client_p99_9": 2.143,
+      "update_client_p99_9_range": [
+        2.129,
+        2.157
+      ],
+      "update_client_p99_range": [
+        1.67,
+        1.712
+      ],
       "update_lag_p99": 1.174,
       "update_server_p50": 0.13015549474949725,
+      "update_server_p50_range": [
+        0.12937875764565565,
+        0.13017103386879078
+      ],
       "update_server_p99": 0.3983252254237232,
       "update_server_p99_9": 0.7045378491522285,
+      "update_server_p99_9_range": [
+        0.6727171322029715,
+        0.7999999999999997
+      ],
+      "update_server_p99_range": [
+        0.36436079701683194,
+        0.4141905336252039
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 3
     },
@@ -845,26 +1878,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 10000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 2000,
       "query_client_p50": 0.757,
+      "query_client_p50_range": [
+        0.747,
+        0.76
+      ],
       "query_client_p99": 1.485,
       "query_client_p99_9": 1.8,
+      "query_client_p99_9_range": [
+        1.785,
+        1.831
+      ],
+      "query_client_p99_range": [
+        1.483,
+        1.497
+      ],
       "query_lag_p99": 1.126,
       "query_server_p50": 0.06375909455243246,
+      "query_server_p50_range": [
+        0.06215915459389657,
+        0.0646064103741721
+      ],
       "query_server_p99": 0.19838628997016966,
       "query_server_p99_9": 0.3979960465026777,
+      "query_server_p99_9_range": [
+        0.39734827358756175,
+        0.42336264051125017
+      ],
+      "query_server_p99_range": [
+        0.19299598349758196,
+        0.21098927130846395
+      ],
       "query_share": 1,
+      "query_shares": [
+        0.9999833333333333,
+        1,
+        1
+      ],
       "resolution": "8",
       "runs": 3,
       "server_cpus": "0-3",
@@ -877,13 +1947,42 @@
         6000
       ],
       "update_client_p50": 0.914,
+      "update_client_p50_range": [
+        0.913,
+        0.916
+      ],
       "update_client_p99": 1.663,
       "update_client_p99_9": 2.01,
+      "update_client_p99_9_range": [
+        1.965,
+        2.151
+      ],
+      "update_client_p99_range": [
+        1.658,
+        1.697
+      ],
       "update_lag_p99": 1.174,
       "update_server_p50": 0.16019184221091204,
+      "update_server_p50_range": [
+        0.15789255392734397,
+        0.16171528949468875
+      ],
       "update_server_p99": 0.4582175738469909,
       "update_server_p99_9": 0.7840896415253712,
+      "update_server_p99_9_range": [
+        0.7363585661014855,
+        0.7999999999999997
+      ],
+      "update_server_p99_range": [
+        0.4295347691711563,
+        0.48722163817392794
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 10000.0,
       "valid_runs": 3
     },
@@ -891,26 +1990,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 1280000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9833333333333,
       "query_client_p50": 0.277,
+      "query_client_p50_range": [
+        0.273,
+        0.281
+      ],
       "query_client_p99": 0.779,
       "query_client_p99_9": 1.211,
+      "query_client_p99_9_range": [
+        1.192,
+        1.308
+      ],
+      "query_client_p99_range": [
+        0.765,
+        0.819
+      ],
       "query_lag_p99": 0.217,
       "query_server_p50": 0.03631843054647588,
+      "query_server_p50_range": [
+        0.03623902250462052,
+        0.037161827370924584
+      ],
       "query_server_p99": 0.20513720074101852,
       "query_server_p99_9": 0.38063155969864926,
+      "query_server_p99_9_range": [
+        0.37982178487893614,
+        0.38116733078513343
+      ],
+      "query_server_p99_range": [
+        0.20135729330422664,
+        0.20973590009237297
+      ],
       "query_share": 0.9999916666666666,
+      "query_shares": [
+        0.9999916666666666,
+        1,
+        0.9999916666666666
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -923,13 +2059,42 @@
         767997
       ],
       "update_client_p50": 0.343,
+      "update_client_p50_range": [
+        0.342,
+        0.349
+      ],
       "update_client_p99": 0.961,
       "update_client_p99_9": 1.528,
+      "update_client_p99_9_range": [
+        1.484,
+        1.686
+      ],
+      "update_client_p99_range": [
+        0.956,
+        1.007
+      ],
       "update_lag_p99": 0.209,
       "update_server_p50": 0.09395850680666878,
+      "update_server_p50_range": [
+        0.09314875464430489,
+        0.09448574364562487
+      ],
       "update_server_p99": 0.39875551321103464,
       "update_server_p99_9": 0.7742247630601118,
+      "update_server_p99_9_range": [
+        0.7356877073500688,
+        0.7988660253596214
+      ],
+      "update_server_p99_range": [
+        0.3900253126377341,
+        0.4039871412776544
+      ],
       "update_share": 0.9999986979166666,
+      "update_shares": [
+        0.99999609375,
+        1,
+        0.9999986979166666
+      ],
       "updates_applied_per_sec": 1279986.7,
       "valid_runs": 3
     },
@@ -937,26 +2102,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 160000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9833333333333,
       "query_client_p50": 0.6,
+      "query_client_p50_range": [
+        0.599,
+        0.602
+      ],
       "query_client_p99": 1.511,
       "query_client_p99_9": 1.766,
+      "query_client_p99_9_range": [
+        1.76,
+        1.786
+      ],
+      "query_client_p99_range": [
+        1.509,
+        1.517
+      ],
       "query_lag_p99": 1.171,
       "query_server_p50": 0.041557114755915114,
+      "query_server_p50_range": [
+        0.04143360265175057,
+        0.042319330220485556
+      ],
       "query_server_p99": 0.18822861306173064,
       "query_server_p99_9": 0.37735833601687463,
+      "query_server_p99_9_range": [
+        0.3765538258419593,
+        0.38128353561221423
+      ],
+      "query_server_p99_range": [
+        0.18818856771623363,
+        0.1906849685770364
+      ],
       "query_share": 0.9999916666666666,
+      "query_shares": [
+        0.9999916666666666,
+        1,
+        0.9999916666666666
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -969,13 +2171,42 @@
         95999
       ],
       "update_client_p50": 0.718,
+      "update_client_p50_range": [
+        0.717,
+        0.72
+      ],
       "update_client_p99": 1.661,
       "update_client_p99_9": 1.987,
+      "update_client_p99_9_range": [
+        1.972,
+        2.006
+      ],
+      "update_client_p99_range": [
+        1.655,
+        1.674
+      ],
       "update_lag_p99": 1.169,
       "update_server_p50": 0.11991879291100503,
+      "update_server_p50_range": [
+        0.11846198133438308,
+        0.12077159193611652
+      ],
       "update_server_p99": 0.38338475222586244,
       "update_server_p99_9": 0.6422769218831023,
+      "update_server_p99_9_range": [
+        0.6331432827285461,
+        0.6451316406427309
+      ],
+      "update_server_p99_range": [
+        0.38227398885238373,
+        0.38745677716378224
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 160000.0,
       "valid_runs": 3
     },
@@ -983,26 +2214,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 20000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9833333333333,
       "query_client_p50": 0.657,
+      "query_client_p50_range": [
+        0.656,
+        0.665
+      ],
       "query_client_p99": 1.445,
       "query_client_p99_9": 1.745,
+      "query_client_p99_9_range": [
+        1.732,
+        1.801
+      ],
+      "query_client_p99_range": [
+        1.443,
+        1.466
+      ],
       "query_lag_p99": 1.106,
       "query_server_p50": 0.03712640619778969,
+      "query_server_p50_range": [
+        0.03663196776359973,
+        0.03722406968520058
+      ],
       "query_server_p99": 0.12114771877618834,
       "query_server_p99_9": 0.3173696450925312,
+      "query_server_p99_9_range": [
+        0.303379732442611,
+        0.35275394944355004
+      ],
+      "query_server_p99_range": [
+        0.11980392186130231,
+        0.14946652134251598
+      ],
       "query_share": 0.9999916666666666,
+      "query_shares": [
+        0.9999916666666666,
+        0.9999916666666666,
+        0.9999916666666666
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -1015,13 +2283,42 @@
         12000
       ],
       "update_client_p50": 0.353,
+      "update_client_p50_range": [
+        0.343,
+        0.359
+      ],
       "update_client_p99": 1.52,
       "update_client_p99_9": 1.862,
+      "update_client_p99_9_range": [
+        1.818,
+        1.879
+      ],
+      "update_client_p99_range": [
+        1.514,
+        1.52
+      ],
       "update_lag_p99": 1.16,
       "update_server_p50": 0.09913053710072253,
+      "update_server_p50_range": [
+        0.09830484414059808,
+        0.10069565666713245
+      ],
       "update_server_p99": 0.3042490539253656,
       "update_server_p99_9": 0.5790643883559545,
+      "update_server_p99_9_range": [
+        0.5656854249492378,
+        0.6013626607004824
+      ],
+      "update_server_p99_range": [
+        0.28919205104051837,
+        0.3320427714541578
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 20000.0,
       "valid_runs": 3
     },
@@ -1029,14 +2326,22 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "1a1849f",
+      "commits": [
+        "1a1849fb46bae35cd4c442012d21446122c61392"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 2560000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [
         "UpdateLocations: sent 98.99% of its schedule in the measured window, below 99%",
@@ -1045,13 +2350,42 @@
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 2000,
       "query_client_p50": 1.942,
+      "query_client_p50_range": [
+        1.942,
+        1.942
+      ],
       "query_client_p99": 7.383,
       "query_client_p99_9": 10.263,
+      "query_client_p99_9_range": [
+        10.263,
+        10.263
+      ],
+      "query_client_p99_range": [
+        7.383,
+        7.383
+      ],
       "query_lag_p99": 1.042,
       "query_server_p50": 0.050402059808154785,
+      "query_server_p50_range": [
+        0.050402059808154785,
+        0.050402059808154785
+      ],
       "query_server_p99": 2.0929319757426366,
       "query_server_p99_9": 4.909915080202606,
+      "query_server_p99_9_range": [
+        4.909915080202606,
+        4.909915080202606
+      ],
+      "query_server_p99_range": [
+        2.0929319757426366,
+        2.0929319757426366
+      ],
       "query_share": 1,
+      "query_shares": [
+        1,
+        0.9999916666666666,
+        1
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -1064,13 +2398,42 @@
         1522759
       ],
       "update_client_p50": 431.359,
+      "update_client_p50_range": [
+        431.359,
+        431.359
+      ],
       "update_client_p99": 596.479,
       "update_client_p99_9": 607.231,
+      "update_client_p99_9_range": [
+        607.231,
+        607.231
+      ],
+      "update_client_p99_range": [
+        596.479,
+        596.479
+      ],
       "update_lag_p99": 608.255,
       "update_server_p50": 6.437858079120366,
+      "update_server_p50_range": [
+        6.437858079120366,
+        6.437858079120366
+      ],
       "update_server_p99": 25.916842203566627,
       "update_server_p99_9": 35.14607494552989,
+      "update_server_p99_9_range": [
+        35.14607494552989,
+        35.14607494552989
+      ],
+      "update_server_p99_range": [
+        25.916842203566627,
+        25.916842203566627
+      ],
       "update_share": 0.9899115896928425,
+      "update_shares": [
+        0.9899115896928425,
+        0.9642446061900236,
+        0.990577596645877
+      ],
       "updates_applied_per_sec": 1919466.3833333333,
       "valid_runs": 1
     },
@@ -1078,26 +2441,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 320000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9833333333333,
       "query_client_p50": 0.265,
+      "query_client_p50_range": [
+        0.265,
+        0.267
+      ],
       "query_client_p99": 1.474,
       "query_client_p99_9": 1.77,
+      "query_client_p99_9_range": [
+        1.747,
+        1.783
+      ],
+      "query_client_p99_range": [
+        1.474,
+        1.488
+      ],
       "query_lag_p99": 1.1,
       "query_server_p50": 0.038968305514061184,
+      "query_server_p50_range": [
+        0.03886060700268138,
+        0.03926052190755379
+      ],
       "query_server_p99": 0.1654505096743087,
       "query_server_p99_9": 0.38137323885897134,
+      "query_server_p99_9_range": [
+        0.36464453174296624,
+        0.3905991477358346
+      ],
+      "query_server_p99_range": [
+        0.16457031411636844,
+        0.16675483246949102
+      ],
       "query_share": 0.9999916666666666,
+      "query_shares": [
+        0.9999916666666666,
+        0.9999916666666666,
+        0.9999916666666666
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -1110,13 +2510,42 @@
         191998
       ],
       "update_client_p50": 0.324,
+      "update_client_p50_range": [
+        0.323,
+        0.324
+      ],
       "update_client_p99": 1.71,
       "update_client_p99_9": 2.038,
+      "update_client_p99_9_range": [
+        2.016,
+        2.063
+      ],
+      "update_client_p99_range": [
+        1.703,
+        1.713
+      ],
       "update_lag_p99": 1.165,
       "update_server_p50": 0.09313754409907865,
+      "update_server_p50_range": [
+        0.09287644392218342,
+        0.0946140088633636
+      ],
       "update_server_p99": 0.3882130530382225,
       "update_server_p99_9": 0.7008080222193255,
+      "update_server_p99_9_range": [
+        0.6658948203131163,
+        0.7146381639070022
+      ],
+      "update_server_p99_range": [
+        0.3769720358214439,
+        0.39245788031769
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 319998.3333333333,
       "valid_runs": 3
     },
@@ -1124,26 +2553,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 40000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9833333333333,
       "query_client_p50": 0.736,
+      "query_client_p50_range": [
+        0.733,
+        0.737
+      ],
       "query_client_p99": 1.515,
       "query_client_p99_9": 1.796,
+      "query_client_p99_9_range": [
+        1.76,
+        1.815
+      ],
+      "query_client_p99_range": [
+        1.511,
+        1.516
+      ],
       "query_lag_p99": 1.147,
       "query_server_p50": 0.04336843855261446,
+      "query_server_p50_range": [
+        0.04276077598494783,
+        0.04412924199408659
+      ],
       "query_server_p99": 0.16433733816891358,
       "query_server_p99_9": 0.3430105207520992,
+      "query_server_p99_9_range": [
+        0.34005069160721846,
+        0.35358068683717025
+      ],
+      "query_server_p99_range": [
+        0.16296438529253632,
+        0.16531830990344593
+      ],
       "query_share": 0.9999916666666666,
+      "query_shares": [
+        0.9999916666666666,
+        0.9999833333333333,
+        0.9999916666666666
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -1156,13 +2622,42 @@
         24000
       ],
       "update_client_p50": 0.887,
+      "update_client_p50_range": [
+        0.882,
+        0.89
+      ],
       "update_client_p99": 1.65,
       "update_client_p99_9": 1.96,
+      "update_client_p99_9_range": [
+        1.954,
+        2.013
+      ],
+      "update_client_p99_range": [
+        1.648,
+        1.661
+      ],
       "update_lag_p99": 1.189,
       "update_server_p50": 0.1248661445567502,
+      "update_server_p50_range": [
+        0.1219037515222278,
+        0.12655885766911926
+      ],
       "update_server_p99": 0.37972902475825093,
       "update_server_p99_9": 0.6480175074521098,
+      "update_server_p99_9_range": [
+        0.6406076200268513,
+        0.6655816850527225
+      ],
+      "update_server_p99_range": [
+        0.36385166554564385,
+        0.3863625498788897
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 40000.0,
       "valid_runs": 3
     },
@@ -1170,26 +2665,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 640000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 2000,
       "query_client_p50": 0.241,
+      "query_client_p50_range": [
+        0.239,
+        0.262
+      ],
       "query_client_p99": 0.584,
       "query_client_p99_9": 0.932,
+      "query_client_p99_9_range": [
+        0.917,
+        1.053
+      ],
+      "query_client_p99_range": [
+        0.572,
+        0.657
+      ],
       "query_lag_p99": 0.174,
       "query_server_p50": 0.03808911657906097,
+      "query_server_p50_range": [
+        0.03743168717091308,
+        0.040328001075413365
+      ],
       "query_server_p99": 0.1577688056886357,
       "query_server_p99_9": 0.2921187937699425,
+      "query_server_p99_9_range": [
+        0.2920176233228508,
+        0.3269698198511582
+      ],
+      "query_server_p99_range": [
+        0.15340019556657908,
+        0.1712279744949831
+      ],
       "query_share": 1,
+      "query_shares": [
+        1,
+        1,
+        1
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -1202,13 +2734,42 @@
         383999
       ],
       "update_client_p50": 0.305,
+      "update_client_p50_range": [
+        0.303,
+        0.321
+      ],
       "update_client_p99": 0.697,
       "update_client_p99_9": 1.083,
+      "update_client_p99_9_range": [
+        1.071,
+        1.237
+      ],
+      "update_client_p99_range": [
+        0.685,
+        0.786
+      ],
       "update_lag_p99": 0.174,
       "update_server_p50": 0.09026589979153328,
+      "update_server_p50_range": [
+        0.09019351314656801,
+        0.09039754321197634
+      ],
       "update_server_p99": 0.2729328380432965,
       "update_server_p99_9": 0.48907277513279307,
+      "update_server_p99_9_range": [
+        0.4801461557116493,
+        0.5197585533978281
+      ],
+      "update_server_p99_range": [
+        0.2713268313156344,
+        0.302420150840629
+      ],
       "update_share": 1,
+      "update_shares": [
+        1,
+        1,
+        1
+      ],
       "updates_applied_per_sec": 639998.3333333334,
       "valid_runs": 3
     },
@@ -1216,26 +2777,63 @@
       "arrivals": "even",
       "batch": 100,
       "commit": "20ffc7a",
+      "commits": [
+        "20ffc7a4a76b4fb7881b053554ac2a0b4265f9dd"
+      ],
       "config": {
         "duration": "1m10s",
         "k": 10,
         "query_rate_per_sec": 2000,
-        "seed": 1,
+        "seeds": [
+          1,
+          1,
+          1
+        ],
         "update_rate_per_sec": 80000,
         "warmup": "10s"
       },
+      "failed_runs": 0,
       "generator_cpus": "4-7",
       "invalid_because": [],
       "mutex_profile_rate": "0",
       "query_achieved_per_sec": 1999.9666666666667,
       "query_client_p50": 0.69,
+      "query_client_p50_range": [
+        0.689,
+        0.692
+      ],
       "query_client_p99": 1.484,
       "query_client_p99_9": 1.724,
+      "query_client_p99_9_range": [
+        1.702,
+        1.799
+      ],
+      "query_client_p99_range": [
+        1.473,
+        1.517
+      ],
       "query_lag_p99": 1.136,
       "query_server_p50": 0.041303075779270844,
+      "query_server_p50_range": [
+        0.04129170566536365,
+        0.0414125483158476
+      ],
       "query_server_p99": 0.16406050666909722,
       "query_server_p99_9": 0.3333142536801252,
+      "query_server_p99_9_range": [
+        0.33120637684527426,
+        0.3728094866461029
+      ],
+      "query_server_p99_range": [
+        0.1634560232632297,
+        0.17197464356361494
+      ],
       "query_share": 0.9999833333333333,
+      "query_shares": [
+        0.9999833333333333,
+        0.999975,
+        0.9999833333333333
+      ],
       "resolution": "9",
       "runs": 3,
       "server_cpus": "0-3",
@@ -1248,13 +2846,42 @@
         47999
       ],
       "update_client_p50": 0.874,
+      "update_client_p50_range": [
+        0.873,
+        0.876
+      ],
       "update_client_p99": 1.566,
       "update_client_p99_9": 1.885,
+      "update_client_p99_9_range": [
+        1.878,
+        1.967
+      ],
+      "update_client_p99_range": [
+        1.564,
+        1.626
+      ],
       "update_lag_p99": 1.151,
       "update_server_p50": 0.10970134006691534,
+      "update_server_p50_range": [
+        0.10771591571626385,
+        0.11081940125770813
+      ],
       "update_server_p99": 0.33602367129419847,
       "update_server_p99_9": 0.5802855228341508,
+      "update_server_p99_9_range": [
+        0.5464004437829006,
+        0.6564320252666834
+      ],
+      "update_server_p99_range": [
+        0.3316700656183993,
+        0.3710965869481523
+      ],
       "update_share": 0.9999791666666666,
+      "update_shares": [
+        0.9999791666666666,
+        0.9999791666666666,
+        0.9999791666666666
+      ],
       "updates_applied_per_sec": 79997.51666666666,
       "valid_runs": 3
     }
