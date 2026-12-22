@@ -1748,10 +1748,18 @@ test (my evidence folder, `evidence/2026-12-22/proofs-wal-review4`):
   - the compaction test with one frame per base segment;
   - the inner frame moved by one byte.
 
-Four more, for the lock tests, on a clean copy of commit `85e5f7e`, each caught
-(`evidence/2026-12-22/proofs-wal-lock`): no `flock` taken, caught by the same-process
-test and by the other-process test; a shared lock instead of an exclusive one; and a
-lock that `Close` does not release.
+Three more faults, for the lock tests, in four runs on a clean copy of commit `85e5f7e`,
+each caught (`evidence/2026-12-22/proofs-wal-lock`): no `flock` taken (run against the
+same-process test and against the other-process test); a shared lock instead of an
+exclusive one; and a lock that `Close` does not release.
+
+The pull request's own review then found only nits, and these changed: `Close` keeps an
+earlier error, so `ErrUnsafe` stays the answer after it; the advice not to reopen is
+checked by its words, the one check that reads them; the tests that are killed in a
+`Save` check that it returned `ErrUnsafe`; a snapshot of term 0 is refused on replay;
+a killed process's Log, closed late, must not release the new holder's lock; a Log whose
+write failed must still release its lock at `Close`; `Open`'s doc says to close a Log
+before opening it again; and the lock's comment says what to expect on NFS.
 
 Two of the snapshot faults (index 0, and the same index with another term) were caught
 only through the message: with the rule skipped, another rule still refused the log.

@@ -19,7 +19,10 @@ import (
 // fcntl lock (F_OFD_SETLK), which would behave like flock here.
 //
 // The log needs a local file system. On NFS, Linux emulates flock with fcntl locks held
-// on the server, with other rules; the log is not checked there.
+// on the server, and an exclusive fcntl lock needs a file open for writing, which a
+// directory can't be: Lock should then fail with EBADF and Open refuse the log
+// (anticipated, not yet encountered). Mounted with local_lock=flock, the lock would hold
+// only on one machine. The log is not checked on NFS.
 func (OS) Lock(dir string) (io.Closer, error) {
 	d, err := os.Open(filepath.Clean(dir))
 	if err != nil {

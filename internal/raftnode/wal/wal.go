@@ -85,7 +85,7 @@ var ErrNoLog = errors.New("wal: there is no log")
 // new segment can't be removed, and when Open's own sync fails. The replica must not
 // reopen the log before a restart of the machine (a restart of the process is not
 // enough).
-var ErrUnsafe = errors.New("wal: a sync failed; do not reopen the log before the machine restarts")
+var ErrUnsafe = errors.New("wal: a write or sync failed; do not reopen the log before the machine restarts")
 
 // ErrInUse is returned, wrapped, by Open when the log is already open, in this process
 // or another.
@@ -140,6 +140,9 @@ type Log struct {
 // crash may leave (a torn write at the end, a segment that was being created, files left
 // by an interrupted snapshot or compaction) and syncs the last segment, so that what it
 // returns is durable even if a killed process had left it only in the page cache.
+//
+// While a Log is open, another Open of its directory, in this process too, returns
+// ErrInUse: close the Log before opening it again.
 func Open(fsys FS, dir string, opt Options) (*Log, State, error) {
 	if opt.SegmentSize <= 0 {
 		opt.SegmentSize = 64 << 20
@@ -522,7 +525,10 @@ func (l *Log) Close() error {
 	if l.lock != nil {
 		err = errors.Join(err, l.lock.Close())
 	}
-	l.f, l.lock, l.err = nil, nil, errors.New("wal: log is closed")
+	l.f, l.lock = nil, nil
+	if l.err == nil { // an earlier failure, ErrUnsafe above all, stays the answer
+		l.err = errors.New("wal: log is closed")
+	}
 	return err
 }
 
