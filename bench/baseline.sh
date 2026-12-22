@@ -123,7 +123,8 @@ run_one() { # run_one <label> <run> <server cpus> <indexd flags> <loadgen flags.
     echo "baseline.sh: the tree changed during the runs; stopping (run again once it is clean)" >&2
     exit 1
   fi
-  avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
+  # BASELINE_MEMINFO replaces /proc/meminfo, for the script's own tests.
+  avail=$(awk '/MemAvailable/{print int($2/1024)}' "${BASELINE_MEMINFO:-/proc/meminfo}")
   if [ "$avail" -lt 3072 ]; then
     echo "baseline.sh: only $avail MB available, below 3 GB; stopping" >&2
     exit 1

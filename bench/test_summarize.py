@@ -256,12 +256,14 @@ class Rules(unittest.TestCase):
 
 
     def test_medians_use_only_valid_runs(self):
-        status, report = self.summarise(self.with_runs(k10=[run(), run(), run(valid=False, update_p99=50.0)]))
+        # Two of three runs invalid and slow: over all runs the median would be theirs.
+        slow = run(valid=False, update_p99=50.0, query_p99=50.0)
+        status, report = self.summarise(self.with_runs(k10=[run(), slow, slow]))
         self.assertFalse(status, self.stderr)
         row = report["rows"]["k10"]
         self.assertEqual(row["update_server_p99"], 0.4)
         self.assertEqual(row["update_server_p99_range"], [0.4, 0.4])
-        self.assertEqual((row["runs"], row["valid_runs"]), (3, 2))
+        self.assertEqual((row["runs"], row["valid_runs"]), (3, 1))
 
     def test_failed_runs_count_as_invalid(self):
         status, report = self.summarise(self.with_runs(k10=[run(), run()]), failed={"k10": [3]})
@@ -275,6 +277,13 @@ class Rules(unittest.TestCase):
         status, _ = self.summarise(self.with_runs(k10=[run(), other]))
         self.assertEqual(status, 1)
         self.assertIn("k differs", self.stderr)
+
+    def test_refuses_runs_whose_server_settings_differ(self):
+        other = run()
+        other["server"]["info"]["resolution"] = "10"
+        status, _ = self.summarise(self.with_runs(k10=[run(), other]))
+        self.assertEqual(status, 1)
+        self.assertIn("the server's settings differ", self.stderr)
 
     def test_shares_are_rounded_down(self):
         self.assertEqual(summarize.share(0.98999), "98.99%")

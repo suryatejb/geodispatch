@@ -35,7 +35,12 @@ while i < len(flags):
 s = dict(zip(sflags[::2], sflags[1::2]))
 rate = float(v["-update-rate"])
 fail_from = float(os.environ.get("FAKE_FAIL_FROM", "inf"))
-d = {"valid": rate < fail_from, "git_commit": c,
+# FAKE_FAIL_RUNS: which runs of a step at or above FAKE_FAIL_FROM are invalid (all, if unset).
+n = label.rsplit("-run", 1)[1]
+fails_here = rate >= fail_from and n in os.environ.get("FAKE_FAIL_RUNS", n).split()
+if os.environ.get("FAKE_NO_RESULT_FROM") and rate >= float(os.environ["FAKE_NO_RESULT_FROM"]):
+    sys.exit(1)
+d = {"valid": not fails_here, "git_commit": c,
      "config": {"update_rate_per_sec": rate, "query_rate_per_sec": float(v["-query-rate"]), "k": int(v["-k"]),
                 "seed": int(v["-seed"]), "arrivals": v.get("-arrivals", "even"), "duration": v["-duration"],
                 "warmup": v["-warmup"], "vehicles": int(v["-vehicles"]), "batch_size": int(v["-batch"]),
@@ -143,7 +148,21 @@ s=$(run no-retry k5)
 test "$s" = 0 && has no-retry "skip k5 run 1 (it failed before"; verdict "a failed run is not retried (exit $s)" $?
 
 s=$(FAKE_FAIL_FROM=80000 run steps updates-)
-test "$s" = 0 && has steps "updates-80000: 3 of 3 runs invalid" && ! has steps "run updates-160000"; verdict "the steps stop at the first step with 2 of 3 invalid (exit $s)" $?
+test "$s" = 0 && has steps "updates-80000: 3 of 3 runs invalid" && ! has steps "run updates-160000"; verdict "the steps stop at the first step with 3 of 3 invalid (exit $s)" $?
+rm -rf "$res"/updates-*
+s=$(FAKE_FAIL_FROM=80000 FAKE_FAIL_RUNS="1 3" run steps-two updates-)
+test "$s" = 0 && has steps-two "updates-80000: 2 of 3 runs invalid" && ! has steps-two "run updates-160000"; verdict "the steps stop at the first step with 2 of 3 invalid (exit $s)" $?
+rm -rf "$res"/updates-*
+s=$(FAKE_FAIL_FROM=80000 FAKE_FAIL_RUNS="2" run steps-one updates-)
+test "$s" = 0 && has steps-one "updates-80000: 1 of 3 runs invalid" && has steps-one "run updates-160000 1:" && has steps-one "updates-40960000: 1 of 3 runs invalid" && ! has steps-one "run updates-81920000"; verdict "a step with 1 of 3 invalid goes on, up to the cap (exit $s)" $?
+rm -rf "$res"/updates-*
+s=$(FAKE_NO_RESULT_FROM=80000 run steps-failed updates-)
+test "$s" = 0 && has steps-failed "updates-80000: 3 of 3 runs invalid" && ! has steps-failed "run updates-160000"; verdict "runs that left no result count as invalid in the steps (exit $s)" $?
+rm -rf "$res"/updates-*
+
+printf 'MemTotal:  8000000 kB\nMemAvailable:  3000000 kB\n' > "$work/meminfo"
+s=$(BASELINE_MEMINFO="$work/meminfo" run low-memory k10)
+test "$s" = 1 && has low-memory "below 3 GB; stopping" && ! has low-memory "run k10 1:"; verdict "under 3 GB available: stopped before the run (exit $s)" $?
 
 mkdir -p "$res/stale-setting" && echo '{}' > "$res/stale-setting/run1.json"
 s=$(FAKE_FAIL_FROM=80000 run full)
