@@ -303,8 +303,6 @@ func (m Marker) Check(bootID string) (io.Closer, error) {
 	if err := m.FS.MkdirAll(m.StateDir); err != nil {
 		return nil, fmt.Errorf("bootmark: the state directory: %w", err)
 	}
-	// A symbolic link at the lock file refuses every start, after a restart too, until
-	// an operator removes it.
 	lock, err := m.FS.Lock(filepath.Join(m.StateDir, lockName))
 	if err != nil {
 		return nil, err
