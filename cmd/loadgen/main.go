@@ -290,9 +290,7 @@ func run(c Config, duration, warmup time.Duration, dir, metricsURL string, mutex
 	}
 	if metricsURL != "" {
 		o.Server = &server
-		if n := server.Updates["rejected"]; n > 0 {
-			o.InvalidBecause = append(o.InvalidBecause, fmt.Sprintf("the server rejected %.0f updates as invalid: the generator sent bad data", n))
-		}
+		o.InvalidBecause = append(o.InvalidBecause, server.Problems()...)
 	}
 	if mutexProfile {
 		o.MutexProf = name + "-mutex.pb.gz"

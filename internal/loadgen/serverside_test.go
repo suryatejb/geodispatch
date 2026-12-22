@@ -170,3 +170,12 @@ func TestSaveMutexProfile(t *testing.T) {
 		t.Error("a server without the profile gave no error")
 	}
 }
+
+func TestServerProblems(t *testing.T) {
+	if p := (ServerReport{Updates: map[string]float64{"applied": 10, "dropped": 2}}).Problems(); len(p) != 0 {
+		t.Errorf("no rejected updates: %q", p)
+	}
+	if p := (ServerReport{Updates: map[string]float64{"applied": 10, "rejected": 1}}).Problems(); len(p) != 1 {
+		t.Errorf("one rejected update: %q, want one problem", p)
+	}
+}

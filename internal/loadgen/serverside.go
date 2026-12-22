@@ -182,6 +182,15 @@ type ServerReport struct {
 	Updates map[string]float64 `json:"updates"`
 }
 
+// Problems lists what makes a run against this server unusable: an update the server
+// rejected as invalid means the generator sent bad data.
+func (r ServerReport) Problems() []string {
+	if n := r.Updates["rejected"]; n > 0 {
+		return []string{fmt.Sprintf("the server rejected %.0f updates as invalid: the generator sent bad data", n)}
+	}
+	return nil
+}
+
 // WatchServer reads the server's metrics once at the given time, the end of the warm-up.
 // The function it returns reads them again and reports what happened in between. Calls
 // that straddle the end of the warm-up can land on either side of it.
