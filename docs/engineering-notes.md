@@ -2179,14 +2179,15 @@ have not reviewed it.
 - `TestPersistSplitsWhatOneWriteCannotHold`, and in the log `TestSaveAllSplits...` and
   `TestSaveAllCutShortLeavesAPrefix`: with the frame limit lowered for the test, 20
   entries are saved in several writes and read back; a crash or kill at each call
-  leaves the old hard state with the first entries, or everything. The new hard state
-  there is a new term and vote, with a commit the first batch holds, so the log's own
-  checks don't hide a hard state saved too early.
-- `TestSaveAllRefusesAsAWhole`: a `SaveAll` refused for a commit past the end, or a gap
-  in a later batch, changes nothing, and the log takes the next call.
+  leaves the old hard state with the first entries, or everything. In
+  `TestSaveAllCutShortLeavesAPrefix` the new hard state is a new term and vote, with a
+  commit the first batch holds, so the log's own checks don't hide one saved too early.
+- `TestSaveAllRefusesAsAWhole`: a `SaveAll` refused for a commit past the end, entries
+  out of order in a later batch, or an entry too big in a later batch returns that
+  error, changes no file, and the log takes the next call.
 - `TestSaveAllFitsTheLimitExactly`: every frame limit from 200 to 400 bytes with entries
-  of 0 to 40 bytes and a hard state; no batch is too big, and some fill the limit to
-  the byte (86 frames).
+  of 0 to 40 bytes and a hard state; no batch is too big, every batch but the last is
+  as full as it can be, and some fill the limit to the byte (86 frames).
 
 12 planted faults, each caught on a clean copy of `695a865`
 (`evidence/2026-12-22/proofs-pr14`):
@@ -2231,17 +2232,25 @@ nits, all fixed or answered:
 - the notes are corrected (the snapshot's failure is not a cut), the reserved room for
   the hard state is commented, and the 64 MiB refusal is in "Not yet".
 
-Not tested on its own: a later batch's write failing after the first succeeded, which
-makes the log refuse further calls. The write path sets that already; the extra call
-is a second guard, and the checks before the first write leave no other way to reach
-it.
+### After the third review
 
-22 planted faults, each run three times on a clean copy of the final commit
-(`evidence/2026-12-22/proofs-pr14d`): the 12 of `proofs-pr14`, plus Persist in one
+A third review, of those fixes, found no blockers, one should-fix finding and three
+nits, all fixed:
+
+- an entry too big for a lowered frame limit was refused only when its batch was
+  built, after earlier batches were saved; every entry's size is now checked first;
+- with that, a later batch can fail only to write, which already makes the log refuse
+  further calls, so the second guard I had added could not be reached, and no test
+  could show it working; it is gone, and the doc says why;
+- the refusal test names the error each case must give and checks that no file
+  changed; the sweep checks that every batch but the last is full; a test is named.
+
+24 planted faults, each run three times on a clean copy of the final commit
+(`evidence/2026-12-22/proofs-pr14e`): the 12 of `proofs-pr14`, plus Persist in one
 write, an overwritten tail not saved, the snapshot in memory before the entries are
 saved, and in `SaveAll` the hard state saved first (two tests), no split, the frame
-limit ignored, the checks skipped, no room for the hard state, and the entry header
-counted short.
+limit ignored, the checks skipped, no room for the hard state, the entry header
+counted short, the size not checked first, and batches cut short.
 
 ### Not yet
 
