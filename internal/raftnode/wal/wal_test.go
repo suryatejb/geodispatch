@@ -191,7 +191,7 @@ func TestUncommittedTailIsReplaced(t *testing.T) {
 	save(t, l, HardState{Term: 2, Commit: 2}, nil)
 	save(t, l, HardState{}, ents(2, 3, 4))
 	if err := l.Save(HardState{}, ents(3, 2, 2)); !errors.Is(err, errCommittedChanged) || errors.Is(err, ErrCorrupt) {
-		t.Error("a committed entry was changed")
+		t.Errorf("changing a committed entry: %v, want errCommittedChanged alone", err)
 	}
 	save(t, l, HardState{}, ents(1, 2, 2)) // the same entry again
 	closeLog(t, l)
@@ -488,7 +488,7 @@ func TestLeadersSnapshot(t *testing.T) {
 			l, _ := open(t, fsys, Options{})
 			save(t, l, HardState{Term: 1, Commit: 2}, ents(1, 1, 4))
 			if err := l.SaveSnapshot(Snap{Index: 2, Term: 5}, nil); !errors.Is(err, errSnapAgainstCommit) || errors.Is(err, ErrCorrupt) {
-				t.Error("a snapshot that disagrees with a committed entry was accepted")
+				t.Errorf("a snapshot that disagrees with a committed entry: %v, want errSnapAgainstCommit alone", err)
 			}
 			if err := l.SaveSnapshot(s, []byte("leader's")); err != nil {
 				t.Fatal(err)
@@ -500,10 +500,10 @@ func TestLeadersSnapshot(t *testing.T) {
 				t.Errorf("reopened: %+v\nwant %+v", st, want)
 			}
 			if err := l.SaveSnapshot(Snap{Index: s.Index - 1, Term: 2}, nil); !errors.Is(err, errSnapBack) || errors.Is(err, ErrCorrupt) {
-				t.Error("a snapshot behind the last one was accepted")
+				t.Errorf("a snapshot behind the last one: %v, want errSnapBack alone", err)
 			}
 			if err := l.SaveSnapshot(Snap{Index: s.Index, Term: 3}, nil); !errors.Is(err, errSnapBack) || errors.Is(err, ErrCorrupt) {
-				t.Error("a second snapshot at the same index, with another term, was accepted")
+				t.Errorf("a second snapshot at the same index, with another term: %v, want errSnapBack alone", err)
 			}
 			save(t, l, HardState{Term: 2, Commit: s.Index}, ents(2, s.Index+1, s.Index+1))
 			if err := l.Compact(); err != nil {
