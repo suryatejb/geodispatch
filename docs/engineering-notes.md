@@ -1835,7 +1835,7 @@ log was run again on a clean copy of commit `efbe020`:
   rule's check removed; the fuzz run; and the CI crash step.
 - `evidence/2026-12-22/proofs-r4-on-sentinels`: 22 runs, 21 caught. They are the 14 of
   the fourth review, the 4 runs of the lock's 3 faults (one fault run against two
-  tests), and the 4 from the pull request's own review.
+  tests), and the 4 from the review of pull request 10.
 
 The run not caught is `os-no-flock` against `TestLogIsLocked`. It is not a gap. That
 fault removes the real `flock`. When the fourth review's faults were run, on `025a2cf`,
@@ -1845,7 +1845,7 @@ The fault list kept the old test name. In the same run, the same fault was caugh
 the two tests that now use the real lock (`os-no-flock-same-process` and
 `os-no-flock-other-process`).
 
-The pull request's own review found no blockers. It had two should-fix findings:
+This pull request's first review found no blockers. It had two should-fix findings:
 
 - four refusals were still checked only for an error. A committed entry changed, a
   snapshot against a commit, and two snapshots that go back now each check the rule's
@@ -1862,11 +1862,24 @@ Its nits, all fixed:
   (`records` of an empty body) and a call after `Close`;
 - the record helpers have longer names;
 - a doc comment is back on its test;
-- one error had a "wal:" prefix the other rule errors lack, and no longer has it.
+- one rule error had a "wal:" prefix the others lack, and no longer has it. `errClosed`
+  keeps it, since a caller gets it on its own, not inside another error.
 
 Seven faults for these new checks were each caught on a clean copy of `5ccdaec`
-(`evidence/2026-12-22/proofs-pr12-review`). One of them showed that four of the checks
-still said "was accepted" when another rule had refused the call; they now print the
-error, and the seven were caught again on `550c0c2` (`proofs-pr12-review-b`).
+(`evidence/2026-12-22/proofs-pr12-review`). Three of them showed that the four checks
+still printed their old messages ("was accepted", or "was changed") when another rule
+had refused the call. They now print the error, and the seven were caught again on
+`550c0c2` (`proofs-pr12-review-b`).
+
+A second review, of those fixes, found no blockers and two should-fix findings, both
+fixed: the error for a missing snapshot did not name the snapshot's file, and only five
+of the damage cases checked that the error names a file. Now every case states the file
+its error must name, except snapshots with no segment, where no one file is to blame.
+Its nits are fixed too: the unknown-file error has a colon before the name, `SaveSnapshot`
+and `Compact` after `Close` are checked like `Save`, and the wording above. Five faults
+for these checks were each caught on a clean copy of `d70784a`
+(`evidence/2026-12-22/proofs-pr12-review2`): the name removed from the missing-segment,
+missing-snapshot and empty-segment errors; `Compact` working after `Close`; and
+`SaveSnapshot` after `Close` wrapped in `ErrCorrupt`.
 
 The whole package's tests pass with the race detector, and lint finds nothing.
