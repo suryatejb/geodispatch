@@ -1,4 +1,6 @@
 version: "2"
+run:
+  build-tags: [long, faultinject] # lint the files only these tags build, too
 linters:
   default: standard
   enable:
