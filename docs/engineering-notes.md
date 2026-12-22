@@ -1493,9 +1493,9 @@ Not started, in the outline's order:
   - required in its pull request (decided on 2026-12-22: see "2026-12-22: my answers to
     the open questions"): the boot-ID marker that keeps the log closed after `ErrUnsafe`
     until the machine restarts, with a test of each path; and tests of the five
-    record-level damage cases the log's tests don't yet cover (a short entry, a
-    snapshot record of the wrong size, a base flag above 1, each framing error, logs of
-    several hand-built segments);
+    record-level damage cases (a short entry, a snapshot record of the wrong size, a
+    base flag above 1, each framing error, logs of several hand-built segments), which
+    were written ahead of it: see "2026-12-22: the log, one error for each rule";
   - that the log's directory is on a local disk, and not the root of a volume, where
     `lost+found` would make `Open` refuse it;
   - the cluster configuration kept inside the snapshot's data.
@@ -1784,4 +1784,59 @@ before opening it again; and the lock's comment says what to expect on NFS.
 
 Two of the snapshot faults (index 0, and the same index with another term) were caught
 only through the message: with the rule skipped, another rule still refused the log.
+The whole package's tests pass with the race detector, and lint finds nothing.
+
+## 2026-12-22: the log, one error for each rule
+
+I asked for each rule the log keeps to have its own error, and for the tests to
+check errors with `errors.Is`, not the error's words. An AI tool made the change, and
+also wrote the five record-level damage tests ahead of the Raft node, since they check
+the same errors.
+
+### What changed
+
+- `errors.go` holds one unexported error for each rule: 37 of them, for the files in
+  the directory, frames and records, the hard state, entries, snapshots, and a closed
+  log. They stay unexported, so callers still see only `ErrCorrupt`, `ErrNoLog`,
+  `ErrUnsafe` and `ErrInUse`; the Raft node stops on any of them and needs no more.
+- Damage that `Open` finds wraps both `ErrCorrupt` and the rule's error. A `Save` or
+  `SaveSnapshot` that the checks refuse returns the rule's error alone, as before.
+- The replay check of a segment's header is split in two: a header naming another
+  segment, and a header that is not valid.
+- The tests check each refusal with `errors.Is` against the rule's error. The only check
+  left that reads an error's words is the advice after `ErrUnsafe` not to reopen the log
+  before the machine restarts, since those words are what the error is for.
+
+### The five damage tests
+
+These were required of the Raft node's pull request; they are here instead, since they
+check the log alone:
+
+- a short entry, a snapshot record of the wrong size, and a base flag above 1, each
+  refused on replay;
+- each framing error: a record header cut short inside a valid frame, a record that runs
+  past its frame, and a frame of length 0. A frame of length 0 never passes the frame
+  check, so it is refused as a damaged frame with a valid one after it; the error for a
+  frame without records can't be reached from a segment, and the test says so;
+- logs of several hand-built segments (`TestHandBuiltSegments`). Refused: a gap between
+  segments, a header naming another segment, an empty segment before the last, a term
+  that goes back, a gap in the entries, and a commit index that goes back across
+  segments. Accepted: two good segments, and a newer base segment with the old one
+  removed.
+
+### How it is checked
+
+Moving from words to errors must not weaken any check, so every planted fault of the
+log was run again on a clean copy of commit `efbe020`:
+
+- `evidence/2026-12-22/proofs-pr12`: the 48 faults of the log's own pull request, the
+  five new damage faults (each rule's check removed), the fuzz run and the CI crash
+  step: 58 runs, all caught, none failing to build;
+- `evidence/2026-12-22/proofs-r4-on-sentinels`: the 22 faults from the fourth review and
+  the lock, 21 caught. The one not caught, `os-no-flock` against `TestLogIsLocked`, is
+  a mistake in the fault list, not a gap: it removes the real `flock`, and that test
+  runs on the test disk, which never takes one. The same fault, in the same run, was
+  caught by the two tests that use the real lock (`os-no-flock-same-process` and
+  `os-no-flock-other-process`), as it was in `proofs-wal-lock`.
+
 The whole package's tests pass with the race detector, and lint finds nothing.
