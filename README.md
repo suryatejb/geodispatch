@@ -8,8 +8,8 @@ questions in milliseconds: *which available vehicles are nearest to this point?*
 [GeoPulse](https://github.com/suryatejb/geopulse), the asynchronous ingest and analytics
 path.
 
-**Status:** Phase 0 of 10 (skeleton and baseline) is built and measured; the targets it
-was meant to revise wait for my approval. Everything so far ran on one machine, under
+**Status:** Phase 0 of 10 (skeleton and baseline) is built and measured, and done except my
+approval of the revised targets it proposes. Everything so far ran on one machine, under
 WSL, over 127.0.0.1. Nothing has run on AWS yet.
 
 **Stack:** Go, gRPC and protobuf (`buf`), H3, HdrHistogram, Prometheus metrics. Planned:
@@ -24,8 +24,8 @@ All of these ran locally, on one machine under WSL.
   from 1.7 ms to 155 ms, close to the 150 ms predicted.
 - **A nearest-k index on H3**, checked against brute force at three resolutions, in
   cities, around a pentagon, at the date line and at the pole.
-- **A baseline of 64 runs**, judged by rules written down before the runs, with every run
-  traceable to a clean commit: nearest-k p99 1.47 ms at 2,000 queries/s, and one process
+- **A baseline of 64 runs**, judged by rules written down before the runs (one amended
+  after the first runs, as the notes record), with every run traceable to a clean commit: nearest-k p99 1.47 ms at 2,000 queries/s, and one process
   keeping up with 1,280,000 updates/s.
 - **Every check shown to fail on a planted fault** first, with the output kept.
 
@@ -62,7 +62,8 @@ More in [docs/results.md](docs/results.md).
 ## Limitations
 
 - One process on one machine, under WSL; the server and the generator share the machine
-  on separate CPUs, and talk over 127.0.0.1. There is no network, no replication and no
+  on separate virtual CPUs (pinned with `taskset`, not dedicated cores), and talk over
+  127.0.0.1. There is no network, no replication and no
   sharding yet.
 - No assignment tier yet, so nothing here says anything about exactly-once assignment.
 - At light load, most of the measured latency is outside the server (its own p99 is

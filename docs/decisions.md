@@ -13,7 +13,7 @@ the phase that will. Numbers link to where they were produced.
 | D5 | Cached shard maps with epochs and redirects | Phase 2 | Not yet tested |
 | D6 | Hedged requests only for reads | Phase 6 | Not yet tested |
 | D7 | Three AZs | Phase 8 | Not yet tested |
-| D8 | Go | Every phase | Held in Phase 0; GC pauses not yet measured on their own |
+| D8 | Go | Every phase | Partly tested: its tools held in Phase 0; GC pauses not yet measured |
 | D9 | Open-loop load generation with HdrHistogram | Phase 0 | Held |
 | A1 | Assumption: `h3-go` uses cgo | Phase 0 | Did not hold: v4.6.0 is pure Go |
 
@@ -66,8 +66,8 @@ Not yet tested (Phase 8).
 **Phase 0:** the tools that come with Go each caught a planted fault: the race detector
 an unsynchronised map access, the fuzzer a missing range check on latitude, and the mutex
 profile the waits behind a reader that held the index lock (see the
-[engineering notes](engineering-notes.md)). One process kept up with 1,280,000 updates/s and gave a
-nearest-k p99.9 of 1.82 ms at 2,000 queries/s. The garbage collector's pauses were
+[engineering notes](engineering-notes.md)). One process kept up with 1,280,000 updates/s. At 10,000
+updates/s, it gave a nearest-k p99.9 of 1.82 ms at 2,000 queries/s. The garbage collector's pauses were
 not measured on their own yet.
 
 ## D9: open-loop load generation with HdrHistogram
@@ -78,7 +78,8 @@ generator down. Shown with a planted pause of 200 ms every 5 s: the p99 from the
 scheduled time rose from 1.7 ms to 155 ms, close to the 150 ms the schedule predicts,
 while the p99 from the send time stayed at 3.5 ms
 ([notes](engineering-notes.md#proof-that-it-sees-a-stalled-server)). A run that sends
-less than 99% of its schedule is marked invalid and not used. In the baseline, all 64 runs were judged by this rule. 62
+less than 99% of its schedule is marked invalid, and its latencies are left out of every
+median; its share sent still counts, for example in the lock rule's first condition. In the baseline, all 64 runs were judged by this rule. 62
 met it; the two that did not were at the step where the server had stopped keeping up.
 
 ## A1: the assumption that `h3-go` uses cgo

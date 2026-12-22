@@ -12,8 +12,9 @@
 #   security  secret scan of the whole history (gitleaks), and known vulnerabilities the
 #             code can reach (govulncheck); accepted ones are in .vulnaccept
 #   docs      Markdown links, and a lint of this workflow (actionlint)
-#   bench     the tests of the baseline's summary rules (bench/test_*.py), and a syntax
-#             check of the baseline script
+#   bench     the tests of the baseline's summary rules and of its runner, shellcheck on
+#             the runner, and a check that the committed summary is what summarize.py makes
+#             from the committed run files
 #
 # Actions are pinned to commit SHAs. Go comes from .github/actions/go, at the version in
 # go.mod, checked against tools/go.sha256. Other tools come from tools/install-tools.sh,
@@ -200,5 +201,18 @@ jobs:
           persist-credentials: false
       - name: Tests of the summary rules (fails if none run)
         run: python3 -m unittest discover -v -s bench -p "test_*.py"
-      - name: The baseline script parses
-        run: bash -n bench/baseline.sh
+      - name: The committed summary is what the run files give
+        if: ${{ !cancelled() }}
+        run: |
+          python3 bench/summarize.py
+          git diff --exit-code bench/results/phase0
+      - name: Shellcheck the runner and its test
+        if: ${{ !cancelled() }}
+        run: |
+          shellcheck --version
+          shellcheck bench/baseline.sh bench/test_baseline.sh
+      - name: Tests of the runner (fake load test)
+        if: ${{ !cancelled() }}
+        run: |
+          [ -x /usr/bin/time ] || { sudo apt-get update -q && sudo apt-get install -y -q time; }
+          bash bench/test_baseline.sh
