@@ -3,7 +3,6 @@ package wal
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"hash/crc32"
 )
@@ -101,11 +100,11 @@ func parse(b []byte, seq uint64, last bool) (recs []record, good int64, err erro
 		body, ok := frameAt(b, off, seq)
 		if !ok {
 			if !last {
-				return nil, 0, fmt.Errorf("at byte %d: a frame is damaged, and this is not the last segment", off)
+				return nil, 0, fmt.Errorf("%w, at byte %d", errDamagedFrame, off)
 			}
 			for later := off + 1; later < len(b); later++ {
 				if _, ok := frameAt(b, later, seq); ok {
-					return nil, 0, fmt.Errorf("at byte %d: a frame is damaged, and a valid one follows at byte %d", off, later)
+					return nil, 0, fmt.Errorf("%w: at byte %d, then at byte %d", errFrameBeforeValid, off, later)
 				}
 			}
 			return recs, int64(off), nil
@@ -125,17 +124,17 @@ func records(body []byte) ([]record, error) {
 	var recs []record
 	for len(body) > 0 {
 		if len(body) < recHead {
-			return nil, errors.New("a record header is cut short inside a valid frame")
+			return nil, errShortRecordHead
 		}
 		n := binary.LittleEndian.Uint32(body[1:])
 		if int64(n) > int64(len(body)-recHead) {
-			return nil, errors.New("a record runs past the end of its frame")
+			return nil, errRecordPastFrame
 		}
 		recs = append(recs, record{typ: body[0], body: body[recHead : recHead+int(n)]})
 		body = body[recHead+int(n):]
 	}
 	if len(recs) == 0 {
-		return nil, errors.New("a frame holds no records")
+		return nil, errEmptyFrame
 	}
 	return recs, nil
 }
@@ -157,11 +156,11 @@ func encodeHeader(h header) []byte {
 func decodeHeader(r record) (header, error) {
 	switch {
 	case r.typ != recHeader || len(r.body) != 13:
-		return header{}, errors.New("not a segment header")
+		return header{}, errNotHeader
 	case binary.LittleEndian.Uint32(r.body) != Format:
-		return header{}, fmt.Errorf("segment format %d; this replica reads %d", binary.LittleEndian.Uint32(r.body), Format)
+		return header{}, fmt.Errorf("%w: %d; this replica reads %d", errFormat, binary.LittleEndian.Uint32(r.body), Format)
 	case r.body[12] > 1:
-		return header{}, errors.New("bad base flag")
+		return header{}, errBaseFlag
 	}
 	return header{seq: binary.LittleEndian.Uint64(r.body[4:]), base: r.body[12] == 1}, nil
 }
@@ -174,7 +173,7 @@ func encodeState(hs HardState) []byte {
 
 func decodeState(b []byte) (HardState, error) {
 	if len(b) != 24 {
-		return HardState{}, fmt.Errorf("hard state of %d bytes", len(b))
+		return HardState{}, fmt.Errorf("%w: %d bytes", errStateSize, len(b))
 	}
 	return HardState{Term: binary.LittleEndian.Uint64(b), Vote: binary.LittleEndian.Uint64(b[8:]),
 		Commit: binary.LittleEndian.Uint64(b[16:])}, nil
@@ -189,7 +188,7 @@ func encodeEntry(e Entry) []byte {
 
 func decodeEntry(b []byte) (Entry, error) {
 	if len(b) < 20 {
-		return Entry{}, fmt.Errorf("entry of %d bytes", len(b))
+		return Entry{}, fmt.Errorf("%w: %d bytes", errEntrySize, len(b))
 	}
 	e := Entry{Index: binary.LittleEndian.Uint64(b), Term: binary.LittleEndian.Uint64(b[8:]), Type: binary.LittleEndian.Uint32(b[16:])}
 	if len(b) > 20 {
@@ -204,7 +203,7 @@ func encodeSnap(s Snap) []byte {
 
 func decodeSnap(b []byte) (Snap, error) {
 	if len(b) != 16 {
-		return Snap{}, fmt.Errorf("snapshot record of %d bytes", len(b))
+		return Snap{}, fmt.Errorf("%w: %d bytes", errSnapRecordSize, len(b))
 	}
 	return Snap{Index: binary.LittleEndian.Uint64(b), Term: binary.LittleEndian.Uint64(b[8:])}, nil
 }
