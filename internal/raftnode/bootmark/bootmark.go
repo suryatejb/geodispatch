@@ -19,8 +19,11 @@
 // lost with the container.
 //
 // The check holds an exclusive lock on the state directory for as long as the process
-// runs (Check returns it), so that no second process can read or remove a marker while
-// a replica that may still write one is alive.
+// runs (Check returns it), so that no second process can read or remove this replica's
+// markers while a replica that may still write one is alive. Replicas on one machine
+// may share the tmpfs directory: each has its own marker there, named with its ID.
+// The temporary disk file is named with the boot ID, so one cut short still refuses
+// a start in its boot.
 //
 // A marker from an earlier boot is removed at start, once every marker has been read.
 package bootmark
@@ -34,6 +37,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // Name is the marker's file name, in each of its directories.
@@ -42,8 +46,9 @@ const Name = "wal-unsafe"
 // lockName is the file in the state directory that Check locks.
 const lockName = "wal-unsafe.lock"
 
-// tmpName is the disk marker before its rename into place.
-const tmpName = Name + ".tmp"
+// tmpName is the disk marker before its rename into place. It holds the boot ID, so a
+// temporary file cut short still says which boot wrote it.
+func tmpName(bootID string) string { return Name + "." + bootID + ".tmp" }
 
 // BootIDFile is where Linux gives the kernel's boot ID, a random UUID made at each boot.
 const BootIDFile = "/proc/sys/kernel/random/boot_id"
@@ -70,6 +75,8 @@ var ErrInUse = errors.New("bootmark: the state directory is in use by another pr
 // this boot from opening the log.
 var ErrNotWritten = errors.New("bootmark: no marker could be written; do not restart this replica before the machine restarts")
 
+var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
 var bootIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 const header = "geodispatch wal-unsafe v1\n"
@@ -79,8 +86,11 @@ const header = "geodispatch wal-unsafe v1\n"
 type FS interface {
 	MkdirAll(dir string) error
 	// WriteFile creates the file, or empties an existing one, and writes data to it;
-	// with sync set it then syncs the file, through the same open file.
+	// with sync set it then syncs the file, through the same open file. It does not
+	// follow a symbolic link at name.
 	WriteFile(name string, data []byte, sync bool) error
+	// ReadDir returns the names in dir.
+	ReadDir(dir string) ([]string, error)
 	Rename(oldName, newName string) error
 	SyncDir(dir string) error
 	// Lstat describes the name itself, not what a symbolic link points to.
@@ -103,7 +113,7 @@ func (OS) MkdirAll(dir string) error { return os.MkdirAll(dir, 0o750) }
 
 // WriteFile writes data to name, creating or emptying it first, and syncs it if asked.
 func (OS) WriteFile(name string, data []byte, sync bool) error {
-	f, err := os.OpenFile(filepath.Clean(name), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(filepath.Clean(name), os.O_WRONLY|os.O_CREATE|os.O_TRUNC|noFollow, 0o600)
 	if err != nil {
 		return err
 	}
@@ -112,6 +122,16 @@ func (OS) WriteFile(name string, data []byte, sync bool) error {
 		err = f.Sync()
 	}
 	return errors.Join(err, f.Close())
+}
+
+// ReadDir returns the names in dir.
+func (OS) ReadDir(dir string) ([]string, error) {
+	des, err := os.ReadDir(dir)
+	names := make([]string, len(des))
+	for i, de := range des {
+		names[i] = de.Name()
+	}
+	return names, err
 }
 
 // Rename renames a file.
@@ -138,6 +158,9 @@ func (OS) Remove(name string) error { return os.Remove(name) }
 // Marker is where a replica keeps its marker.
 type Marker struct {
 	FS FS
+	// ID names the replica (lowercase letters, digits and dashes), so that replicas on
+	// one machine that share the tmpfs directory each have their own marker there.
+	ID string
 	// StateDir is the replica's state directory, on disk, outside the log's directory.
 	StateDir string
 	// TmpfsDir is a directory on a tmpfs that outlives the container but not the
@@ -162,11 +185,22 @@ func (m Marker) valid(bootID string) error {
 	if !bootIDPattern.MatchString(bootID) {
 		return fmt.Errorf("bootmark: the boot ID %q is not a UUID", bootID)
 	}
-	if m.StateDir == "" || m.TmpfsDir == "" || filepath.Clean(m.StateDir) == filepath.Clean(m.TmpfsDir) {
-		return errors.New("bootmark: a state directory and a separate tmpfs directory are both needed")
+	if !idPattern.MatchString(m.ID) {
+		return fmt.Errorf("bootmark: the replica ID %q is not lowercase letters, digits and dashes", m.ID)
+	}
+	if m.StateDir == "" || m.TmpfsDir == "" || within(m.StateDir, m.TmpfsDir) || within(m.TmpfsDir, m.StateDir) {
+		return errors.New("bootmark: a state directory and a tmpfs directory are both needed, neither inside the other")
 	}
 	return nil
 }
+
+// within reports whether dir is base or inside it, by their cleaned paths.
+func within(dir, base string) bool {
+	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(dir))
+	return err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))))
+}
+
+func (m Marker) tmpfsName() string { return filepath.Join(m.TmpfsDir, Name+"."+m.ID) }
 
 // tmpfs makes the tmpfs directory if needed, and checks that it is on a tmpfs.
 func (m Marker) tmpfs() error {
@@ -185,16 +219,23 @@ func (m Marker) tmpfs() error {
 
 func content(bootID string) []byte { return []byte(header + "boot_id " + bootID + "\n") }
 
+// writeMu keeps two Writes in one process (two calls that both got ErrUnsafe) from
+// writing the same files at once.
+var writeMu sync.Mutex
+
 // Write writes a marker holding bootID to the tmpfs, then, synced, to the state
 // directory. It returns nil if both copies were written. If only one was, it returns
-// the other's error; if neither was, it returns ErrNotWritten with both errors.
+// the other's error; if neither was, it returns ErrNotWritten with both errors. bootID
+// is read once, at start, so that a failure then does not stop the marker.
 func (m Marker) Write(bootID string) error {
 	if err := m.valid(bootID); err != nil {
 		return err
 	}
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	tmpfsErr := m.tmpfs()
 	if tmpfsErr == nil {
-		tmpfsErr = m.FS.WriteFile(filepath.Join(m.TmpfsDir, Name), content(bootID), false)
+		tmpfsErr = m.FS.WriteFile(m.tmpfsName(), content(bootID), false)
 	}
 	diskErr := m.writeDisk(bootID)
 	switch {
@@ -210,23 +251,24 @@ func (m Marker) Write(bootID string) error {
 }
 
 // writeDisk writes the disk copy: a temporary file, synced, renamed into place, and the
-// directory synced. A failed attempt removes what it left, if it can.
+// directory synced. If the temporary file's write or sync fails, it is removed, if it
+// can be; if only the rename fails, the file is whole and synced, and is kept, since
+// Check refuses the start while a temporary file of this boot is there.
 func (m Marker) writeDisk(bootID string) error {
 	if err := m.FS.MkdirAll(m.StateDir); err != nil {
 		return err
 	}
-	tmp := filepath.Join(m.StateDir, tmpName)
-	err := m.FS.WriteFile(tmp, content(bootID), true)
-	if err == nil {
-		err = m.FS.Rename(tmp, filepath.Join(m.StateDir, Name))
+	tmp := filepath.Join(m.StateDir, tmpName(bootID))
+	if err := m.FS.WriteFile(tmp, content(bootID), true); err != nil {
+		if rerr := m.FS.Remove(tmp); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			err = errors.Join(err, rerr)
+		}
+		return err
 	}
-	if err == nil {
-		return m.FS.SyncDir(m.StateDir)
+	if err := m.FS.Rename(tmp, filepath.Join(m.StateDir, Name)); err != nil {
+		return err
 	}
-	if rerr := m.FS.Remove(tmp); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-		err = errors.Join(err, rerr)
-	}
-	return err
+	return m.FS.SyncDir(m.StateDir)
 }
 
 // Exit is what a replica does when the log returns ErrUnsafe: it writes the marker,
@@ -246,8 +288,10 @@ func (m Marker) Exit(bootID string, cause error, w io.Writer) int {
 }
 
 // Check runs at start, before the log is opened. It takes the state directory's lock,
-// which the replica keeps until it exits (Check returns it), then looks for a marker on
-// the tmpfs and on disk. It refuses the start with ErrSameBoot if one holds bootID, and
+// which the replica keeps until it exits: Check returns it, and the caller must keep it
+// reachable (closing it at exit), since an unreachable file may be closed by the
+// garbage collector, which would release the lock. It then looks for a marker on the
+// tmpfs and on disk. It refuses the start with ErrSameBoot if one holds bootID, and
 // with ErrUnreadable if one can't be read, is not a regular file, or makes no sense;
 // only then does it remove the markers of earlier boots, and what an interrupted disk
 // write left.
@@ -273,11 +317,21 @@ func (m Marker) check(bootID string) error {
 		return err
 	}
 	var stale []string
-	for _, name := range []string{
-		filepath.Join(m.TmpfsDir, Name),
-		filepath.Join(m.StateDir, Name),
-		filepath.Join(m.StateDir, tmpName),
-	} {
+	names, err := m.FS.ReadDir(m.StateDir)
+	if err != nil {
+		return fmt.Errorf("%w: the state directory: %w", ErrUnreadable, err)
+	}
+	for _, n := range names { // temporary disk files, each named with its boot
+		id, ok := strings.CutSuffix(strings.TrimPrefix(n, Name+"."), ".tmp")
+		if !ok || !strings.HasPrefix(n, Name+".") {
+			continue
+		}
+		if id == bootID {
+			return fmt.Errorf("%w: %s, a temporary marker of this boot", ErrSameBoot, filepath.Join(m.StateDir, n))
+		}
+		stale = append(stale, filepath.Join(m.StateDir, n))
+	}
+	for _, name := range []string{m.tmpfsName(), filepath.Join(m.StateDir, Name)} {
 		fi, err := m.FS.Lstat(name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -298,9 +352,6 @@ func (m Marker) check(bootID string) error {
 		switch {
 		case ok && id == bootID:
 			return fmt.Errorf("%w: %s, boot %s", ErrSameBoot, name, id)
-		case !ok && filepath.Base(name) == tmpName:
-			// A disk write cut short. The tmpfs copy, written first, decides whether
-			// it was in this boot; if that copy is gone, the machine has restarted.
 		case !ok:
 			return fmt.Errorf("%w: %s holds %q", ErrUnreadable, name, clip(b))
 		}

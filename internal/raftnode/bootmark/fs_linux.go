@@ -9,6 +9,9 @@ import (
 	"syscall"
 )
 
+// noFollow makes WriteFile refuse a symbolic link at the name.
+const noFollow = syscall.O_NOFOLLOW
+
 const (
 	tmpfsMagic = 0x01021994
 	ramfsMagic = 0x858458f6

@@ -7,6 +7,9 @@ import (
 	"io"
 )
 
+// noFollow is not needed here: Lock and IsTmpfs refuse to run.
+const noFollow = 0
+
 var errLinuxOnly = errors.New("bootmark: needs Linux, where the replicas run")
 
 // Lock is not available: the replicas run on Linux.

@@ -1905,8 +1905,8 @@ wrote it (`internal/raftnode/bootmark`), and I have not reviewed it.
 
 - `Marker.Check(bootID)` runs at start, before the log is opened:
   - it takes an exclusive lock on a file in the state directory, which the replica
-    keeps until it exits, so no second process reads or removes a marker while a
-    replica that may still write one is alive;
+    keeps until it exits, so no second process reads or removes this replica's
+    markers while a replica that may still write one is alive;
   - it refuses the start if the tmpfs directory is not on a tmpfs or ramfs
     (`ErrNotTmpfs`), since a marker there would outlive the machine or die with the
     container;
@@ -2001,3 +2001,36 @@ copy not written, the disk copy not written, not synced, or its directory not sy
 the lock not taken, or kept after a refused check; links followed; this boot's
 temporary file not looked at; a marker removed before the refusal; the exit status 0;
 and the tmpfs test always saying yes.
+
+### After the second review
+
+A second review, of the reworked version, found no blockers and five should-fix
+findings, all fixed:
+
+- **Replicas sharing the tmpfs directory.** Three replicas on one machine, or pods
+  sharing the host's `/run`, would have shared one marker there: one replica's failure
+  would have refused every replica's start. Each replica now has an ID, and its tmpfs
+  marker is named with it.
+- **Two writes at once.** Two calls that both got `ErrUnsafe` could write the same
+  temporary file at once, and leave a cut-short marker behind. Writes in one process now
+  take turns.
+- **The lock and the garbage collector.** An unreachable open file may be closed by the
+  garbage collector, which would release the lock without a sign. `Check`'s doc says the
+  caller must keep the lock until it exits.
+- **A cut-short temporary file of this boot.** It was passed over, on the reasoning that
+  the tmpfs copy decides; but that copy may be the one lost with the container. The
+  temporary file is now named with its boot ID, and one of this boot refuses the start,
+  whole or not. One of an earlier boot is removed.
+- **A failed rename.** It removed a temporary file that was whole and synced; it now
+  keeps it, as a marker of this boot.
+
+Its nits, also fixed: the write does not follow a symbolic link; a tmpfs directory inside
+the state directory, or the other way round, is refused; the boot ID is read once, at
+start; the exit test checks that both copies were left; and the state-directory test
+checks where the refusal came from. One nit is answered, not changed: the tmpfs test
+uses the source directory as a directory that is not a tmpfs, which holds in CI and in
+WSL.
+
+Four tests were added: replicas sharing the tmpfs, writes that do not overlap, a write
+that does not follow a link, and this boot's temporary file (whole, cut short, or empty)
+refusing the start.
