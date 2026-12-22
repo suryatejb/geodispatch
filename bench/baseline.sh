@@ -3,7 +3,8 @@
 #
 #   bash bench/baseline.sh [label-prefix...]
 #
-# With prefixes, only the settings whose names start with one of them run.
+# With prefixes, only the settings whose names start with one of them run, and the results
+# stay in the staging folder; a run without prefixes copies them all into the repo at the end.
 #
 # Resumable: a run whose result file is already in the staging folder (see below) is
 # skipped, as long as it was built from a clean commit with the same code as this one
@@ -146,6 +147,10 @@ PY
     break
   fi
 done
+if [ ${#only[@]} -gt 0 ]; then
+  echo "baseline.sh: done with the settings asked for; results stay in $results"
+  exit 0
+fi
 mkdir -p "$root/bench/results/phase0"
 cp -r "$results"/. "$root/bench/results/phase0/"
 echo "baseline.sh: done; results copied into bench/results/phase0 (commit them before running again)"
