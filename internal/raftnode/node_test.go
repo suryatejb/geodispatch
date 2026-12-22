@@ -513,8 +513,12 @@ func TestStartRefusals(t *testing.T) {
 	}
 	again := cfg
 	again.New = true
+	before := dirFiles(t, cfg.LogDir)
 	if _, err := Start(again); !errors.Is(err, ErrNotNew) {
 		t.Fatalf("started as new again: %v, want ErrNotNew", err)
+	}
+	if after := dirFiles(t, cfg.LogDir); !maps.Equal(after, before) {
+		t.Fatalf("the refused new start changed the log's files: %v, then %v", before, after)
 	}
 	lost := cfg
 	lost.LogDir = filepath.Join(dir, "elsewhere")
@@ -541,7 +545,7 @@ func TestStartRefusals(t *testing.T) {
 	}
 	asNew := cfg
 	asNew.New, asNew.Rules.Lease = true, cfg.Rules.Lease*3
-	before := dirFiles(t, cfg.LogDir)
+	before = dirFiles(t, cfg.LogDir)
 	if _, err := Start(asNew); !errors.Is(err, ErrNotNew) {
 		t.Fatalf("the rules file missing, started as new with other rules: %v, want ErrNotNew", err)
 	}
@@ -582,7 +586,8 @@ func TestStartRefusals(t *testing.T) {
 	}
 }
 
-// dirFiles maps each file in dir to its contents.
+// dirFiles maps each file in dir to its contents (names and bytes only: not times or
+// other metadata).
 func dirFiles(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	ents, err := os.ReadDir(dir)

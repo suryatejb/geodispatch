@@ -38,8 +38,10 @@ type Config struct {
 	Peers []uint64 // every replica of the group, this one included
 	// New says the replica is joining for the first time: only then is its log
 	// created, and the group bootstrapped with Peers. A replica that has run before is
-	// never started as new (ErrNotNew); one whose log is lost gets ErrNoLog, as new or
-	// not, and must be replaced.
+	// never started as new (ErrNotNew); one whose log is lost while its state
+	// directory survives gets ErrNoLog, as new or not, and must be replaced. A replica
+	// that has lost both can't tell that it ran before: only the operator keeps it from
+	// being started as new under its old ID.
 	New bool
 	// LogDir is the write-ahead log's directory. StateDir holds the replica's other
 	// state: the timing rules it was created with. Neither may be inside the other.
@@ -193,9 +195,14 @@ func Start(cfg Config) (*Node, error) {
 			return nil, err
 		}
 		if !missing {
+			// The probe closes the log before the real open below; a process that takes
+			// the log's lock in between makes that open fail, never see a stale log.
 			probe, err := OpenStorage(cfg.FS, cfg.LogDir, false)
-			if err != nil {
+			if errors.Is(err, ErrNoLog) {
 				return nil, fmt.Errorf("%w (its rules are recorded, so it has run before: replace it)", err)
+			}
+			if err != nil {
+				return nil, err
 			}
 			if err := probe.Close(); err != nil {
 				return nil, err
