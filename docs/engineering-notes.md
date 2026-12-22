@@ -1914,8 +1914,9 @@ wrote it (`internal/raftnode/bootmark`), and I have not reviewed it.
     interrupted write left) before it removes any;
   - a marker of this boot refuses the start (`ErrSameBoot`);
   - a marker that can't be read, isn't a regular file, or makes no sense refuses it
-    too (`ErrUnreadable`), and the error names the file; a temporary disk file cut
-    short is not refused, as the tmpfs copy, written first, decides;
+    too (`ErrUnreadable`), and the error names the file. A temporary disk file is
+    named with its boot: one of this boot refuses the start whatever it holds, and
+    one of an earlier boot is removed;
   - markers from earlier boots are removed, and the directory synced; a removal or
     sync that fails refuses the start.
 - `Marker.Exit(bootID, cause, w)` is what the replica does on `ErrUnsafe`. It writes the
@@ -1926,7 +1927,7 @@ wrote it (`internal/raftnode/bootmark`), and I have not reviewed it.
   - the tmpfs directory first, with no sync, so a process killed while writing the
     disk copy has already left one;
   - then the state directory on disk: a temporary file, synced, renamed into place,
-    and the directory synced. A failed attempt removes what it left.
+    and the directory synced. A failed attempt keeps what it left.
 - `BootID` reads `/proc/sys/kernel/random/boot_id` and checks that it is a UUID.
 - The process that calls `Check` at start and `Exit` on `ErrUnsafe` is `cmd/assignd`,
   in a later part. Until then nothing calls them, so the log is not yet guarded.
@@ -1969,7 +1970,7 @@ wrote it (`internal/raftnode/bootmark`), and I have not reviewed it.
 
 ### How it is checked
 
-14 tests on a real disk (a temporary directory) and the machine's tmpfs (`/dev/shm`),
+18 tests on a real disk (a temporary directory) and the machine's tmpfs (`/dev/shm`),
 with a wrapper that makes chosen calls fail. A failed write in that wrapper leaves half
 the data in the file, as a real one may. They cover:
 
@@ -2031,9 +2032,9 @@ state-directory test checks where the refusal came from. One nit is answered, no
 changed: the tmpfs test uses the source directory as a directory that is not a tmpfs,
 which holds in CI and in WSL.
 
-Four tests were added: replicas sharing the tmpfs, writes that do not overlap, a write
-that does not follow a link, and this boot's temporary file (whole, cut short, or empty)
-refusing the start.
+Three tests were added (replicas sharing the tmpfs, writes that do not overlap, a write
+that does not follow a link), and one case: this boot's temporary file, whole, cut
+short, or empty, refusing the start.
 
 32 planted faults, each caught on a clean copy of `fde47cd`
 (`evidence/2026-12-22/proofs-bootmark3`, and `proofs-bootmark3b` for one whose first
@@ -2042,3 +2043,25 @@ gone and one merged into a stricter one, plus the new ones: a shared tmpfs name,
 that overlap, a temporary file not named with its boot or of this boot passed over, an
 earlier one kept, a failed rename removing its file, links followed, nested directories
 accepted, and any replica ID accepted.
+
+### After the third review
+
+A third review found no blockers and four should-fix findings, all fixed:
+
+- a failed disk write removed its temporary file, which `Check` would have taken as a
+  marker of this boot, whatever it held; a failed attempt now keeps what it left;
+- the notes said a cut-short temporary file was not refused, and that a failed attempt
+  removed what it left; both are corrected above;
+- `Exit` said a copy kept the log closed when nothing had been written, because the
+  replica or boot ID was not valid; that case is now `ErrNotWritten`, with the warning.
+
+Its nits: both directories must be absolute paths; the lock file is opened without
+following a link; the test file builds on Linux only, where its `/dev/shm` and `/proc`
+are; the replica ID's doc says it must be unique among the replicas sharing the tmpfs,
+shard included; a test checks that an earlier boot's tmpfs marker is removed; and the
+doc names the case of a temporary file that can't be removed, which refuses every start
+until an operator removes it. Two are answered, not changed: `Exit` has no deadline, as
+a process stuck in a disk sync can't be stopped from inside it, and the tmpfs copy is
+written before the disk one (the doc now says so); and in the failed-disk-write test the
+refusal may come from the disk's leftovers as well as the tmpfs copy, which the test's
+comment now says.

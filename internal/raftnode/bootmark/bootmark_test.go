@@ -1,3 +1,5 @@
+//go:build linux
+
 package bootmark
 
 import (
@@ -201,12 +203,15 @@ func TestFailedDiskWriteLeavesTheTmpfsCopy(t *testing.T) {
 			if !exists(t, m.tmpfsName()) {
 				t.Fatal("no marker on the tmpfs")
 			}
-			// A failed write or sync removes its temporary file; a failed rename keeps
-			// it, whole and synced, as a marker of this boot.
-			if kept := exists(t, filepath.Join(m.StateDir, tmpName(thisBoot))); kept != (op == "Rename") {
-				t.Errorf("the temporary file kept: %v, want %v", kept, op == "Rename")
+			// A failed attempt keeps what it left: the temporary file, unless the
+			// directory failed (nothing was written) or only its sync did (the file
+			// was renamed into place).
+			wantTmp := op == "WriteFile" || op == "Sync" || op == "Rename"
+			if kept := exists(t, filepath.Join(m.StateDir, tmpName(thisBoot))); kept != wantTmp {
+				t.Errorf("the temporary file kept: %v, want %v", kept, wantTmp)
 			}
-			// The disk works again at the next start: the tmpfs copy refuses it.
+			// The disk works again at the next start: it is refused, by the tmpfs copy
+			// and by whatever the disk write left.
 			if err := start(m, thisBoot); !errors.Is(err, ErrSameBoot) {
 				t.Fatalf("Check: %v, want ErrSameBoot", err)
 			}
@@ -459,6 +464,7 @@ func TestBadConfigIsRefused(t *testing.T) {
 		{FS: OS{}, StateDir: m.StateDir, TmpfsDir: m.TmpfsDir},
 		{FS: OS{}, ID: "R1", StateDir: m.StateDir, TmpfsDir: m.TmpfsDir},
 		{FS: OS{}, ID: "../r1", StateDir: m.StateDir, TmpfsDir: m.TmpfsDir},
+		{FS: OS{}, ID: "r1", StateDir: "state", TmpfsDir: m.TmpfsDir},
 	} {
 		if err := c.Write(thisBoot); err == nil {
 			t.Errorf("Write with %+v accepted", c)
@@ -545,6 +551,9 @@ func TestReplicasShareTheTmpfs(t *testing.T) {
 	if !exists(t, a.tmpfsName()) {
 		t.Fatal("r2's start removed r1's marker")
 	}
+	if exists(t, b.tmpfsName()) {
+		t.Fatal("r2's earlier marker on the tmpfs was not removed")
+	}
 }
 
 // slowFS counts the WriteFile calls in progress at once.
@@ -603,5 +612,16 @@ func TestWriteDoesNotFollowLinks(t *testing.T) {
 	}
 	if b, err := os.ReadFile(elsewhere); err != nil || string(b) != "keep" {
 		t.Fatalf("the link's target was written: %q, %v", b, err)
+	}
+}
+
+func TestExitWarnsWhenNothingWasWritten(t *testing.T) {
+	m := places(t)
+	var out bytes.Buffer
+	if code := m.Exit("not a boot ID", errors.New("planted sync failure"), &out); code == 0 {
+		t.Fatal("Exit returned 0")
+	}
+	if !strings.Contains(out.String(), "WARNING") {
+		t.Fatalf("Exit said %q, want a warning: nothing was written", out.String())
 	}
 }

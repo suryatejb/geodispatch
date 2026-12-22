@@ -20,7 +20,7 @@ const (
 // Lock takes an flock(2) lock on name, which belongs to the open file, so a second Lock
 // in the same process fails as well.
 func (OS) Lock(name string) (io.Closer, error) {
-	f, err := os.OpenFile(filepath.Clean(name), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(filepath.Clean(name), os.O_RDWR|os.O_CREATE|noFollow, 0o600)
 	if err != nil {
 		return nil, err
 	}
