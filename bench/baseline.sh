@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The Phase 0 baseline: every setting of the plan, three runs each, one at a time.
 #
-#   bash bench/baseline.sh [label-prefix]
+#   bash bench/baseline.sh [label-prefix...]
+#
+# With prefixes, only the settings whose names start with one of them run.
 #
 # Resumable: a run whose result file is already in bench/results/phase0/<label>/ is
 # skipped, as long as it was built from a commit with the same code as this one (cmd/,
@@ -30,7 +32,13 @@ head="$(git rev-parse HEAD)"
 windows="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
 evidence="$(wslpath "$windows")/geodispatch/evidence/$(date -u +%F)/baseline"
 mkdir -p "$results" "$evidence"
-only="${1:-}"
+only=("$@")
+wanted() { # wanted <label>: no prefixes given, or the label starts with one of them
+  [ ${#only[@]} = 0 ] && return 0
+  local p
+  for p in "${only[@]}"; do [[ "$1" == "$p"* ]] && return 0; done
+  return 1
+}
 
 common=(-duration 70s -warmup 10s -vehicles 10000 -batch 100 -max-in-flight 256)
 headline=(-update-rate 10000 -query-rate 2000 -k 10)
@@ -107,7 +115,7 @@ run_one() { # run_one <label> <run> <server cpus> <indexd flags> <loadgen flags.
 for n in 1 2 3; do
   for s in "${settings[@]}"; do
     IFS='|' read -r label cpus sflags lflags <<< "$s"
-    [[ "$label" == "$only"* ]] || continue
+    wanted "$label" || continue
     [ "$n" -le "$(runs_of "$label")" ] || continue
     # shellcheck disable=SC2086 # the flags are words
     run_one "$label" "$n" "$cpus" "$sflags" $lflags
@@ -118,7 +126,7 @@ done
 # says so, the generator) no longer keeps up, and higher steps are not run.
 for rate in "${steps[@]}"; do
   label="updates-$rate"
-  [[ "$label" == "$only"* ]] || continue
+  wanted "$label" || continue
   for n in 1 2 3; do
     run_one "$label" "$n" 0-3 "" -update-rate "$rate" -query-rate 2000 -k 10 -seed 1
   done
