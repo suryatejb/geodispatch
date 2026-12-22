@@ -1942,7 +1942,8 @@ have not reviewed it.
   - Each seed made 17 to 29 restarts, and committed 18 to 56 commands.
 - `TestLeadersSnapshotSurvivesARestart`: a follower installing a leader's snapshot
   with a configuration, with entries after it (one of them a configuration change),
-  then a newer snapshot past the log's end. It is checked in memory and after each restart.
+  then a newer snapshot past the log's end. It is checked in memory and after each
+  restart.
 - `TestANewReplicaIsSaidSoExplicitly`: no log, an empty directory, a log with state
   started as new, and a new replica whose first start saved nothing.
 - `TestLogErrorsStopTheReplica`: `wal.ErrInUse`, `wal.ErrCorrupt`, and a snapshot naming
