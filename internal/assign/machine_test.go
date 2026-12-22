@@ -539,6 +539,7 @@ type mKey struct {
 	kind              Kind
 	at                int64
 	assignment, rider string
+	first             mAssign // for an assign key, the assignment as it was made
 }
 
 func newModel(cfg Config) *model {
@@ -644,7 +645,11 @@ func (md *model) apply(c Command) (Code, int) {
 			if c.Kind == Complete {
 				id = c.AssignmentID
 			}
-			md.keys[c.IdempotencyKey] = &mKey{kind: c.Kind, at: t, assignment: id, rider: c.RiderID}
+			k := &mKey{kind: c.Kind, at: t, assignment: id, rider: c.RiderID}
+			if c.Kind == Assign {
+				k.first = *md.assigns[made]
+			}
+			md.keys[c.IdempotencyKey] = k
 		}
 	}
 	return code, expired
@@ -775,14 +780,29 @@ func TestInvariantsHoldForAnySequence(t *testing.T) {
 			if d := md.differs(m); d != "" {
 				rt.Fatalf("after %+v (%v): %s", c, r.Code, d)
 			}
-			// What an assign returns is what the model made, or, for a retry, the
-			// assignment the key first made.
+			// What an assign returns is what the model made. A retry returns that same
+			// first result, marked as a retry, and the assignment as it is now.
 			if c.Kind == Assign && r.Code == OK {
-				w, a := md.assigns[r.Assignment.ID], r.Assignment
-				if k := md.keys[c.IdempotencyKey]; k == nil || k.assignment != a.ID || (w != nil && !r.Retried &&
-					(a.VehicleID != w.vehicle || a.RiderID != w.rider || a.FencingToken != w.token || a.CreatedAt != w.created ||
-						a.LeaseExpiry != w.lease || a.State != Active || r.Vehicle.Status != Assigned)) {
-					rt.Fatalf("%+v returned %+v; the model has %+v", c, *a, w)
+				k, a := md.keys[c.IdempotencyKey], r.Assignment
+				if k == nil || k.assignment != a.ID {
+					rt.Fatalf("%+v returned %s; the model's key holds %+v", c, a.ID, k)
+				}
+				w := k.first
+				if a.VehicleID != w.vehicle || a.RiderID != w.rider || a.FencingToken != w.token || a.CreatedAt != w.created ||
+					a.LeaseExpiry != w.lease || a.State != Active || r.Vehicle.Status != Assigned {
+					rt.Fatalf("%+v returned %+v, vehicle %v; the model made %+v", c, *a, r.Vehicle.Status, w)
+				}
+				now := md.assigns[a.ID]
+				switch {
+				case r.Retried != keyKnown:
+					rt.Fatalf("%+v: retried %v, but the key was known before: %v", c, r.Retried, keyKnown)
+				case !r.Retried && r.Current != nil:
+					rt.Fatalf("%+v: a first success carries a current assignment %+v", c, *r.Current)
+				case r.Retried && now == nil && r.Current != nil:
+					rt.Fatalf("%+v: current %+v for an assignment the model has forgotten", c, *r.Current)
+				case r.Retried && now != nil && (r.Current == nil || r.Current.ID != a.ID || r.Current.State != now.state ||
+					r.Current.LeaseExpiry != now.lease):
+					rt.Fatalf("%+v: current %+v; the model has %+v", c, r.Current, *now)
 				}
 			}
 			if restored != nil {
