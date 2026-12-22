@@ -430,10 +430,10 @@ func (l *Log) frameLimit() int {
 // between two leaves the first entries without the hard state that came with them: a
 // log Raft accepts, as entries received but not yet acknowledged.
 //
-// The checks run on everything first, so a SaveAll they refuse changes nothing, as a
-// refused Save does. If a later Save fails all the same, the ones before it stay saved,
-// and the log refuses every call after it: what it holds is then neither the old state
-// nor the new.
+// The checks run on everything first, an entry too big for a frame with room for a hard
+// state included, so a SaveAll they refuse changes nothing, as a refused Save does. After them, a later Save
+// can fail only to write; the ones before it then stay saved, and the log refuses every
+// call after it, as after any failed write.
 func (l *Log) SaveAll(hs HardState, ents []Entry) error {
 	if l.err != nil {
 		return l.err
@@ -448,10 +448,16 @@ func (l *Log) SaveAll(hs HardState, ents []Entry) error {
 		}
 	}
 	limit := l.frameLimit()
-	for first := true; ; first = false {
+	room := recHead + len(encodeState(hs))
+	for _, e := range ents {
+		if size := recHead + entryHead + len(e.Data) + room; size > limit {
+			return fmt.Errorf("%w: entry %d needs a frame of %d bytes; the limit is %d", errSaveTooBig, e.Index, size, limit)
+		}
+	}
+	for {
 		// Room for the hard state is kept in every batch, though only the last holds it:
 		// a few bytes, and one rule for every batch.
-		n, size := 0, recHead+len(encodeState(hs))
+		n, size := 0, room
 		for n < len(ents) {
 			next := recHead + entryHead + len(ents[n].Data)
 			if n > 0 && size+next > limit {
@@ -460,16 +466,10 @@ func (l *Log) SaveAll(hs HardState, ents []Entry) error {
 			size += next
 			n++
 		}
-		var err error
 		if n == len(ents) {
-			err = l.Save(hs, ents)
-		} else {
-			err = l.Save(HardState{}, ents[:n])
+			return l.Save(hs, ents)
 		}
-		if err != nil && !first {
-			return l.fail(err)
-		}
-		if err != nil || n == len(ents) {
+		if err := l.Save(HardState{}, ents[:n]); err != nil {
 			return err
 		}
 		ents = ents[n:]

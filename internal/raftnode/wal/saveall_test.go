@@ -2,6 +2,7 @@ package wal
 
 import (
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"reflect"
 	"testing"
@@ -99,21 +100,29 @@ func TestSaveAllCutShortLeavesAPrefix(t *testing.T) {
 // and the log takes the next call.
 func TestSaveAllRefusesAsAWhole(t *testing.T) {
 	opt := Options{MaxFrame: 300}
-	gap := ents(1, 1, 20)
-	gap[15].Index = 17 // entry 16 is missing, in the last batches
+	disorder := ents(1, 1, 20)
+	disorder[15].Index = 17 // entry 16 is missing, in a later batch
+	big := ents(1, 1, 20)
+	big[15].Data = make([]byte, 300) // too big for a frame of its own, in a later batch
 	for name, c := range map[string]struct {
-		hs HardState
-		es []Entry
+		hs   HardState
+		es   []Entry
+		want error
 	}{
-		"a commit past the end":  {HardState{Term: 1, Vote: 1, Commit: 25}, ents(1, 1, 20)},
-		"a gap in a later batch": {HardState{Term: 1, Vote: 1}, gap},
+		"a commit past the end":                 {HardState{Term: 1, Vote: 1, Commit: 25}, ents(1, 1, 20), errCommitPastEnd},
+		"entries out of order in a later batch": {HardState{Term: 1, Vote: 1}, disorder, errOutOfOrder},
+		"an entry too big in a later batch":     {HardState{Term: 1, Vote: 1}, big, errSaveTooBig},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fsys := newCrashFS()
 			l, _ := open(t, fsys, opt)
 			save(t, l, HardState{Term: 1, Vote: 1}, ents(1, 1, 2))
-			if err := l.SaveAll(c.hs, c.es); err == nil {
-				t.Fatal("SaveAll accepted it")
+			before := fsys.dump()
+			if err := l.SaveAll(c.hs, c.es); !errors.Is(err, c.want) {
+				t.Fatalf("SaveAll: %v, want %v", err, c.want)
+			}
+			if after := fsys.dump(); !reflect.DeepEqual(after, before) {
+				t.Fatal("a refused SaveAll changed the files")
 			}
 			save(t, l, HardState{Term: 1, Vote: 1, Commit: 3}, ents(1, 3, 3))
 			closeLog(t, l)
@@ -139,6 +148,10 @@ func TestSaveAllFitsTheLimitExactly(t *testing.T) {
 			for i := range es {
 				es[i] = Entry{Index: uint64(i + 1), Term: 1, Data: make([]byte, size)}
 			}
+			start, err := fsys.ReadFile(dir + "/" + segName(l.seq))
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := l.SaveAll(HardState{Term: 1, Vote: 1, Commit: 30}, es); err != nil {
 				t.Fatalf("limit %d, entries of %d bytes: %v", limit, size, err)
 			}
@@ -146,7 +159,10 @@ func TestSaveAllFitsTheLimitExactly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for off := 0; off < len(b); {
+			// SaveAll's frames, after what the segment held: each but the last as full
+			// as it can be, with room kept for the hard state.
+			next, room := recHead+entryHead+size, recHead+len(encodeState(HardState{}))
+			for off := len(start); off < len(b); {
 				body, ok := frameAt(b, off, l.seq)
 				if !ok {
 					t.Fatalf("limit %d, size %d: the segment does not parse at %d", limit, size, off)
@@ -155,6 +171,9 @@ func TestSaveAllFitsTheLimitExactly(t *testing.T) {
 					full++
 				}
 				off += frameHeader + len(body)
+				if off < len(b) && len(body)+next+room <= limit {
+					t.Fatalf("limit %d, size %d: a batch of %d bytes had room for another entry", limit, size, len(body))
+				}
 			}
 			closeLog(t, l)
 		}
@@ -163,4 +182,38 @@ func TestSaveAllFitsTheLimitExactly(t *testing.T) {
 		t.Fatal("no batch filled the limit; the test does not reach the boundary")
 	}
 	t.Logf("%d frames filled the limit to the byte", full)
+}
+
+// The size check before the first write is exact: with a frame limit of 300 bytes and
+// a hard state, a last entry of 246 bytes of data (5 + 20 + 246, and 29 for the hard
+// state, is 300) is saved, and one of 247 is refused with nothing written.
+func TestSaveAllSizeCheckAtTheEdge(t *testing.T) {
+	opt := Options{MaxFrame: 300}
+	room := recHead + len(encodeState(HardState{}))
+	for _, c := range []struct {
+		data int
+		want error
+	}{{300 - recHead - entryHead - room, nil}, {300 - recHead - entryHead - room + 1, errSaveTooBig}} {
+		t.Run(fmt.Sprint(c.data, " bytes"), func(t *testing.T) {
+			fsys := newCrashFS()
+			l, _ := open(t, fsys, opt)
+			es := ents(1, 1, 10)
+			es = append(es, Entry{Index: 11, Term: 1, Data: make([]byte, c.data)})
+			before := fsys.dump()
+			err := l.SaveAll(HardState{Term: 1, Vote: 1, Commit: 11}, es)
+			if !errors.Is(err, c.want) || (c.want == nil) != (err == nil) {
+				t.Fatalf("SaveAll with a last entry of %d bytes: %v, want %v", c.data, err, c.want)
+			}
+			if c.want != nil {
+				if after := fsys.dump(); !reflect.DeepEqual(after, before) {
+					t.Fatal("a refused SaveAll changed the files")
+				}
+				return
+			}
+			closeLog(t, l)
+			if _, st := reopen(t, fsys, opt); len(st.Entries) != 11 || st.HardState.Commit != 11 {
+				t.Fatalf("after SaveAll: %d entries, commit %d", len(st.Entries), st.HardState.Commit)
+			}
+		})
+	}
 }
