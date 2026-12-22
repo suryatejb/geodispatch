@@ -1,0 +1,470 @@
+package raftnode
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"go.etcd.io/raft/v3"
+	pb "go.etcd.io/raft/v3/raftpb"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/suryatejb/geodispatch/internal/assign"
+	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
+)
+
+// Transport sends Raft's messages to the other replicas. Send must not block for long:
+// a message it can't deliver is dropped, and Raft sends again.
+type Transport interface {
+	Send(msgs []*pb.Message)
+}
+
+// Config is a replica's configuration.
+type Config struct {
+	ID    uint64   // this replica, one of Peers
+	Peers []uint64 // every replica of the group, this one included
+	// New says the replica is joining for the first time: only then is its log
+	// created, and the group bootstrapped with Peers. A replica that has run before is
+	// never started as new (ErrNotNew); one whose log is lost gets ErrNoLog, and must
+	// be replaced.
+	New bool
+	// LogDir is the write-ahead log's directory. StateDir holds the replica's other
+	// state: the timing rules it was created with. Neither may be inside the other.
+	LogDir, StateDir string
+	FS               wal.FS // the log's file system: wal.OS{}
+	Rules            assign.Config
+	Transport        Transport
+	// Tick is Raft's clock tick: a follower starts an election after 10 to 20 ticks
+	// without hearing from a leader, and the leader sends a heartbeat each tick.
+	// ExpireEvery is how often the leader proposes an Expire command.
+	Tick, ExpireEvery time.Duration
+	Now               func() time.Time // the clock commands are dated with; nil: time.Now
+	Logf              func(format string, args ...any)
+	RaftLog           *log.Logger // etcd Raft's own log; nil: discarded
+}
+
+// ErrStopped is returned for a proposal to a replica that has stopped.
+var ErrStopped = errors.New("raftnode: the replica has stopped")
+
+// ErrOtherRules means the replica was started with other timing rules than it was
+// created with: replaying its log with them could make it diverge from the others.
+var ErrOtherRules = errors.New("raftnode: the timing rules differ from the ones this replica was created with")
+
+// ErrBadEntry means a committed entry does not decode, or the state machine refused
+// its position: the replica stops rather than skip it and diverge.
+var ErrBadEntry = errors.New("raftnode: a committed entry can't be applied")
+
+// ErrTooBig is returned for a command larger than an entry of the log may be.
+var ErrTooBig = errors.New("raftnode: the command is larger than an entry may be")
+
+// ErrDropped is returned when Raft refused a proposal, which happens while there is no
+// leader. The command was not proposed: the caller may retry.
+var ErrDropped = errors.New("raftnode: the proposal was dropped (no leader?)")
+
+// Node is one running replica. One goroutine owns Raft and the state machine; the
+// others reach it through channels.
+type Node struct {
+	cfg Config
+	st  *Storage
+	rn  *raft.RawNode
+	sm  *assign.Machine
+	// applied counts the commands applied, which is the state machine's index. Raft's
+	// log also holds entries that are not commands (an empty one from each new leader,
+	// and configuration changes), and the state machine needs consecutive indices.
+	applied uint64
+	cs      *pb.ConfState // the configuration, as of the last entry applied
+
+	propc  chan *proposal
+	recvc  chan *pb.Message
+	statec chan chan Status
+	stopc  chan struct{}
+	donec  chan struct{}
+	stop   sync.Once
+
+	mu       sync.Mutex
+	err      error // why the replica stopped by itself; nil while it runs, or after Stop
+	closeErr error // from closing the log
+
+	// Proposals of this replica carry its ID, a number drawn at each start, and a
+	// sequence number, so that an entry replayed from before a restart can't answer a
+	// proposal made after it.
+	nonce   uint64
+	seq     uint64
+	waiting map[uint64]*proposal // by sequence number
+
+	maxEntry int // the largest entry proposed: wal.MaxEntryData, lowered by tests
+}
+
+type proposal struct {
+	ctx    context.Context // nil: nobody waits
+	cmd    assign.Command
+	raw    []byte // for tests: proposed as it is, not encoded
+	result chan proposalResult
+}
+
+type proposalResult struct {
+	res assign.Result
+	err error
+}
+
+// Status is what a replica reports of itself.
+type Status struct {
+	Lead     uint64
+	IsLeader bool
+	Term     uint64
+	Commit   uint64 // Raft's commit index
+	Applied  uint64 // commands applied
+	Waiting  int    // proposals of this replica waiting for their result
+}
+
+// rulesFile is where StateDir keeps the timing rules.
+const rulesFile = "assign-rules.json"
+
+// envelopeHead is the size of the proposer's ID, nonce and sequence number.
+const envelopeHead = 24
+
+// Start opens the replica's log, checks its timing rules, and starts it.
+func Start(cfg Config) (*Node, error) {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	if cfg.RaftLog == nil {
+		cfg.RaftLog = log.New(io.Discard, "", 0)
+	}
+	if cfg.Tick <= 0 || cfg.ExpireEvery <= 0 || cfg.Transport == nil || cfg.FS == nil || cfg.ID == 0 {
+		return nil, errors.New("raftnode: ID, Tick, ExpireEvery, Transport and FS are needed")
+	}
+	sm, err := assign.New(cfg.Rules)
+	if err != nil {
+		return nil, err
+	}
+	var nb [8]byte
+	if _, err := rand.Read(nb[:]); err != nil {
+		return nil, err
+	}
+	// The log first, so that a replica whose log is lost gets ErrNoLog, whatever else
+	// it lost; then the rules, which a new replica records.
+	st, err := OpenStorage(cfg.FS, cfg.LogDir, cfg.New)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRules(cfg.StateDir, cfg.Rules, cfg.New); err != nil {
+		return nil, errors.Join(err, st.Close())
+	}
+	rn, err := raft.NewRawNode(&raft.Config{
+		ID: cfg.ID, ElectionTick: 10, HeartbeatTick: 1, Storage: st,
+		MaxSizePerMsg: 1 << 20, MaxInflightMsgs: 256, CheckQuorum: true, PreVote: true,
+		Logger: &raft.DefaultLogger{Logger: cfg.RaftLog},
+	})
+	if err != nil {
+		return nil, errors.Join(err, st.Close())
+	}
+	if cfg.New {
+		peers := make([]raft.Peer, len(cfg.Peers))
+		for i, id := range cfg.Peers {
+			peers[i] = raft.Peer{ID: id}
+		}
+		if err := rn.Bootstrap(peers); err != nil {
+			return nil, errors.Join(err, st.Close())
+		}
+	}
+	n := &Node{cfg: cfg, st: st, rn: rn, sm: sm, nonce: binary.BigEndian.Uint64(nb[:]),
+		propc: make(chan *proposal), recvc: make(chan *pb.Message, 4096), statec: make(chan chan Status),
+		stopc: make(chan struct{}), donec: make(chan struct{}), waiting: map[uint64]*proposal{}, maxEntry: wal.MaxEntryData}
+	go n.run()
+	return n, nil
+}
+
+// checkRules records the timing rules in the state directory when the replica is new,
+// and otherwise refuses rules other than the recorded ones.
+func checkRules(dir string, rules assign.Config, isNew bool) error {
+	if !filepath.IsAbs(dir) {
+		return errors.New("raftnode: the state directory must be an absolute path")
+	}
+	want, err := json.Marshal(rules)
+	if err != nil {
+		return err
+	}
+	name := filepath.Join(dir, rulesFile)
+	got, err := os.ReadFile(filepath.Clean(name))
+	switch {
+	case err == nil && string(got) == string(want):
+		return nil
+	case err == nil:
+		return fmt.Errorf("%w: %s holds %s; started with %s", ErrOtherRules, name, got, want)
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	case !isNew:
+		return fmt.Errorf("raftnode: %s is missing, and the replica is not new", name)
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	return writeSynced(dir, rulesFile, want)
+}
+
+// writeSynced writes a file through a temporary one, synced and renamed, then syncs
+// the directory.
+func writeSynced(dir, name string, data []byte) error {
+	tmp := filepath.Join(dir, name+".tmp")
+	f, err := os.OpenFile(filepath.Clean(tmp), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	d, err := os.Open(filepath.Clean(dir))
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
+
+// Step hands the replica a message from another one. It does not block: a message the
+// replica has no room for is dropped, and Raft sends again.
+func (n *Node) Step(m *pb.Message) {
+	select {
+	case n.recvc <- m:
+	default:
+	}
+}
+
+// Propose proposes a command, dated now by this replica's clock, and waits until it is
+// committed and applied here, or ctx ends. A proposal that ends with ctx, or with the
+// replica stopping, may still be applied later: the caller retries with the same
+// idempotency key, and gets the first result.
+func (n *Node) Propose(ctx context.Context, c assign.Command) (assign.Result, error) {
+	c.At = n.cfg.Now().UnixNano()
+	return n.send(ctx, &proposal{cmd: c})
+}
+
+func (n *Node) send(ctx context.Context, p *proposal) (assign.Result, error) {
+	p.ctx, p.result = ctx, make(chan proposalResult, 1)
+	select {
+	case n.propc <- p:
+	case <-n.donec:
+		return assign.Result{}, n.stopped()
+	case <-ctx.Done():
+		return assign.Result{}, ctx.Err()
+	}
+	select {
+	case r := <-p.result:
+		return r.res, r.err
+	case <-n.donec:
+		return assign.Result{}, n.stopped()
+	case <-ctx.Done():
+		return assign.Result{}, ctx.Err()
+	}
+}
+
+// Status reports the replica's state, or false once it has stopped.
+func (n *Node) Status() (Status, bool) {
+	c := make(chan Status, 1)
+	select {
+	case n.statec <- c:
+		return <-c, true
+	case <-n.donec:
+		return Status{}, false
+	}
+}
+
+// Done is closed when the replica stops, by Stop or by itself.
+func (n *Node) Done() <-chan struct{} { return n.donec }
+
+// Err is why the replica stopped by itself: an error from its log (wal.ErrUnsafe among
+// them, after which the process must exit through package bootmark), or ErrBadEntry.
+// It is nil while the replica runs, and after Stop.
+func (n *Node) Err() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.err
+}
+
+func (n *Node) stopped() error {
+	if err := n.Err(); err != nil {
+		return fmt.Errorf("%w: %w", ErrStopped, err)
+	}
+	return ErrStopped
+}
+
+// Stop stops the replica, closes its log and returns the error of closing it.
+func (n *Node) Stop() error {
+	n.stop.Do(func() { close(n.stopc) })
+	<-n.donec
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.closeErr
+}
+
+func (n *Node) run() {
+	defer close(n.donec)
+	defer func() {
+		err := n.st.Close()
+		n.mu.Lock()
+		n.closeErr = err
+		n.mu.Unlock()
+	}()
+	tick := time.NewTicker(n.cfg.Tick)
+	defer tick.Stop()
+	expire := time.NewTicker(n.cfg.ExpireEvery)
+	defer expire.Stop()
+	for {
+		select {
+		case <-n.stopc:
+			return
+		case <-tick.C:
+			n.rn.Tick()
+		case <-expire.C:
+			n.forget()
+			if n.rn.BasicStatus().RaftState == raft.StateLeader {
+				n.propose(&proposal{cmd: assign.Command{Kind: assign.Expire, At: n.cfg.Now().UnixNano()}})
+			}
+		case m := <-n.recvc:
+			_ = n.rn.Step(m) // a message Raft refuses (from an unknown peer, say) is dropped
+		case p := <-n.propc:
+			n.propose(p)
+		case c := <-n.statec:
+			s := n.rn.BasicStatus()
+			c <- Status{Lead: s.Lead, IsLeader: s.RaftState == raft.StateLeader, Term: s.GetTerm(), Commit: s.GetCommit(), Applied: n.applied, Waiting: len(n.waiting)}
+		}
+		for n.rn.HasReady() {
+			if err := n.ready(); err != nil {
+				n.mu.Lock()
+				n.err = err
+				n.mu.Unlock()
+				n.cfg.Logf("replica %d stops: %v", n.cfg.ID, err)
+				return
+			}
+		}
+	}
+}
+
+// ready handles one Ready: it makes it durable, then sends its messages, then applies
+// what it commits.
+func (n *Node) ready() error {
+	rd := n.rn.Ready()
+	if err := n.st.Persist(rd); err != nil {
+		return err
+	}
+	n.cfg.Transport.Send(rd.Messages)
+	for _, e := range rd.CommittedEntries {
+		if err := n.apply(e); err != nil {
+			return err
+		}
+	}
+	n.rn.Advance(rd)
+	return nil
+}
+
+// forget drops the proposals whose callers have stopped waiting.
+func (n *Node) forget() {
+	for seq, p := range n.waiting {
+		if p.ctx.Err() != nil {
+			delete(n.waiting, seq)
+		}
+	}
+}
+
+func (n *Node) propose(p *proposal) {
+	data := p.raw
+	if data == nil {
+		b, err := assign.EncodeCommand(p.cmd)
+		if err != nil {
+			p.reply(assign.Result{}, err)
+			return
+		}
+		n.seq++
+		data = envelope(n.cfg.ID, n.nonce, n.seq, b)
+	}
+	if len(data) > n.maxEntry {
+		p.reply(assign.Result{}, fmt.Errorf("%w: %d bytes; the limit is %d", ErrTooBig, len(data), n.maxEntry))
+		return
+	}
+	if err := n.rn.Propose(data); err != nil {
+		p.reply(assign.Result{}, fmt.Errorf("%w: %w", ErrDropped, err))
+		return
+	}
+	switch {
+	case p.raw != nil:
+		p.reply(assign.Result{}, nil) // a test's raw entry: proposed, and nothing to wait for
+	case p.result != nil:
+		n.waiting[n.seq] = p
+	}
+}
+
+// envelope is a proposal's entry: the proposer's ID, nonce and sequence number, then
+// the encoded command.
+func envelope(id, nonce, seq uint64, cmd []byte) []byte {
+	b := make([]byte, envelopeHead, envelopeHead+len(cmd))
+	binary.BigEndian.PutUint64(b, id)
+	binary.BigEndian.PutUint64(b[8:], nonce)
+	binary.BigEndian.PutUint64(b[16:], seq)
+	return append(b, cmd...)
+}
+
+func (p *proposal) reply(res assign.Result, err error) {
+	if p.result != nil {
+		p.result <- proposalResult{res, err}
+	}
+}
+
+// apply applies one committed entry. Every replica, the proposer included, applies the
+// command decoded from the entry, never the one it holds in memory.
+func (n *Node) apply(e *pb.Entry) error {
+	switch e.GetType() {
+	case pb.EntryType_EntryConfChange:
+		var cc pb.ConfChange
+		if err := proto.Unmarshal(e.GetData(), &cc); err != nil {
+			return fmt.Errorf("%w: entry %d, a configuration change: %w", ErrBadEntry, e.GetIndex(), err)
+		}
+		n.cs = n.rn.ApplyConfChange(&cc)
+		return nil
+	case pb.EntryType_EntryNormal:
+	default:
+		return fmt.Errorf("%w: entry %d has type %v", ErrBadEntry, e.GetIndex(), e.GetType())
+	}
+	d := e.GetData()
+	if len(d) == 0 { // a new leader's empty entry
+		return nil
+	}
+	if len(d) < envelopeHead {
+		return fmt.Errorf("%w: entry %d has %d bytes", ErrBadEntry, e.GetIndex(), len(d))
+	}
+	c, err := assign.DecodeCommand(d[envelopeHead:])
+	if err != nil {
+		return fmt.Errorf("%w: entry %d: %w", ErrBadEntry, e.GetIndex(), err)
+	}
+	res, err := n.sm.Apply(n.applied+1, c)
+	if err != nil {
+		return fmt.Errorf("%w: entry %d: %w", ErrBadEntry, e.GetIndex(), err)
+	}
+	n.applied++
+	if binary.BigEndian.Uint64(d) == n.cfg.ID && binary.BigEndian.Uint64(d[8:]) == n.nonce {
+		seq := binary.BigEndian.Uint64(d[16:])
+		if p, ok := n.waiting[seq]; ok {
+			delete(n.waiting, seq)
+			p.reply(res, nil)
+		}
+	}
+	return nil
+}

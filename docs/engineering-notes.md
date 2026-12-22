@@ -2252,3 +2252,94 @@ compacting. Those are the next parts. A proposal over the log's 64 MiB entry lim
 such an entry would stop the replica at every restart. The boot-ID marker that keeps
 the log closed after `wal.ErrUnsafe` is a separate part (part 1); the process that uses
 it comes with `cmd/assignd`.
+
+## 2026-12-22: the Raft node, part 3: the replica's loop, and a transport with faults
+
+The third part of the Raft node runs a replica: Raft's loop, the state machine, and
+proposals with their results. It also adds an in-process network and a transport that
+loses, delays and cuts off messages, for the tests now and the failure test later. An
+AI tool wrote it (`internal/raftnode/node.go`, `transport.go`), and I have not reviewed
+it.
+
+### How it works
+
+- `Start(cfg)` opens the log (so a replica whose log is lost gets `ErrNoLog`, and one
+  started as new again gets `ErrNotNew`), checks the timing rules, and starts the loop.
+  A new replica bootstraps the group from `Peers`.
+- One goroutine owns Raft and the state machine. Each Ready is handled in this order:
+  it is made durable (`Persist`), then its messages are sent, then its committed
+  entries are applied, then Raft is told (`Advance`).
+- Every replica applies the command decoded from the committed entry, the proposer
+  included, never the one it holds in memory. An entry that does not decode, or that
+  the state machine refuses for its position, stops the replica (`ErrBadEntry`): it
+  must not skip an entry the others apply.
+- Any error from the log stops the replica, and `Err()` says why. For `wal.ErrUnsafe`
+  the process must then exit through the boot-ID marker; that is `cmd/assignd`'s part.
+- `Propose(ctx, cmd)` dates the command with the replica's clock, proposes it, and waits
+  for the result of applying it here. A follower's proposal goes to the leader. A
+  proposal that times out may still be applied later: the caller retries with the same
+  idempotency key, and gets the first result. While there is no leader, Raft refuses
+  it (`ErrDropped`), and nothing was proposed.
+- The leader proposes an Expire command every `ExpireEvery`, so leases end on time.
+- `MemNet` delivers messages between replicas in one process; `Faults` wraps any
+  transport and loses messages at a rate, delays them by a random time (so they arrive
+  out of order), and cuts links between groups of replicas, both ways.
+
+### Decisions the AI tool made, for me to confirm
+
+- **The state machine's index counts commands, not Raft entries.** The state machine
+  needs consecutive indices, and Raft's log also holds a new leader's empty entry and
+  configuration changes. Every replica skips the same entries, so the count is the
+  same everywhere. Snapshots (a later part) must store it with the Raft index.
+- **A proposal's entry carries the proposer's ID, a random number drawn at each start,
+  and a sequence number**, before the encoded command. The proposer answers a waiting
+  caller only from an entry with all three; without the random number, an entry
+  replayed after a restart could answer a new proposal with an old result.
+- **The timing rules are recorded at creation** (`assign-rules.json` in the state
+  directory, written synced), and a replica started with other rules is refused
+  (`ErrOtherRules`): replaying the log with another lease would make it diverge.
+- **A proposal over the log's entry limit is refused** before it reaches Raft
+  (`ErrTooBig`), since the log would refuse it at every restart.
+- **Proposals whose callers stopped waiting are dropped** from the waiting list on the
+  Expire cadence, so the list does not grow.
+- **Raft's settings:** a tick of `Tick`, elections after 10 ticks, a heartbeat each
+  tick, `CheckQuorum` and `PreVote` on (a leader cut off from the majority steps down,
+  and a replica that rejoins does not disrupt the term).
+
+### How it is checked
+
+Three replicas in one process, on real logs in temporary directories, with a tick of
+10 ms. Each test stops every replica it started.
+
+- `TestReplicasAgree`: 40 updates through all three replicas, followers included; the
+  state machines are byte for byte the same at the end, and pass their own check.
+- `TestReplicasAgreeOverABadNetwork`: 30 updates with 20% of messages lost and delays
+  of up to 30 ms, retried when their outcome is unknown; all applied, the same
+  everywhere.
+- `TestAcknowledgedResultsSurviveLeaderLoss`: the leader is stopped after 10
+  acknowledged updates; 10 more go through the new leader; the old one restarts from
+  its log, catches up, and every acknowledged update is on every replica.
+- `TestRestartedReplicaCatchesUp`: a follower misses 15 updates and catches up.
+- `TestMinorityCannotCommit`: a leader cut off from the others can't get a proposal
+  acknowledged, the majority goes on, and after the network heals the cut-off command
+  is applied nowhere.
+- `TestMessagesFollowTheLog`: a transport checks, as each message leaves, that the
+  sender's log already holds the entries it acknowledges and the vote it grants.
+- `TestBadEntryStopsTheReplicas`: an entry shorter than the envelope, and one that is
+  not a command, stop every replica after the commands before them.
+- `TestFailedSyncStopsTheReplica`: a follower whose syncs fail stops, says why, and
+  refuses proposals; the other two go on.
+- `TestStartRefusals`: other timing rules, a start as new again, and a lost log.
+- `TestExpireEndsLeases`: an assignment not renewed is expired on every replica.
+- `TestOldEntryAnswersNoNewProposal`, `TestTooBigIsRefused`,
+  `TestAbandonedProposalsAreForgotten`, `TestFaults`: the rules above, one by one.
+
+The package passes three runs in a row with the race detector (about 26 s, at most
+128 MB).
+
+### Not yet
+
+- Configuration changes beyond the ones a new group starts with: replacing a replica
+  (the explicit rule for `ErrNoLog`) needs them, and comes with the failure test.
+- Snapshots and compaction, the gRPC transport, `cmd/assignd`, and the boot-ID marker's
+  use in it.
