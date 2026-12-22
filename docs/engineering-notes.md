@@ -2261,20 +2261,6 @@ limit ignored, the checks skipped, no room for the hard state, the entry header
 counted short, the size not checked first, batches cut short, and the size check
 without the room for the hard state, with `>=`, and one byte short.
 
-### After the seventh review
-
-A seventh independent review found no blocker, 2 points to fix and 2 nits.
-
-1. **The second-signal kill could interrupt the marker.** Fixed: reverted (above).
-2. **Three refusals had test inputs but no planted fault** (a peer given twice, a
-   peer ID of 0, a failed log close). Fixed: a fault for each.
-3. **A replica started with a relative `-data` ran in the source directory** (nit).
-   Fixed: each test process runs in a temporary directory, and the refusal test
-   checks that a refused start made nothing in its data directory.
-4. **The marker's ID names the replica, not its group** (nit). Answered: Phase 1 has
-   one group; with sharding, two groups' replicas could share a node's tmpfs, and
-   the ID will carry the shard (in "Not yet").
-
 ### Not yet
 
 The node loop is not here yet: ticking, sending messages, applying committed commands to
@@ -3020,8 +3006,42 @@ stop.
 4. **A second signal was swallowed** (nit). Changed, then changed back after the
    seventh review: a second signal that killed the process could interrupt the
    marker as it is written, which is worse. A replica whose stop hangs on a failing
-   disk is ended with SIGKILL; the marker's tmpfs copy is written before its disk
-   sync, so a kill there still leaves it in place for the boot.
+   disk is ended with SIGKILL. If the failure was already known, the marker's tmpfs
+   copy was written before its disk sync, so the kill leaves it in place for the boot;
+   a stop that hangs before the log reported anything leaves no marker.
+
+### After the seventh review
+
+A seventh independent review found no blocker, 2 points to fix and 2 nits.
+
+1. **The second-signal kill could interrupt the marker.** Fixed: reverted (see the
+   sixth review's item 4).
+2. **Three refusals had test inputs but no planted fault** (a peer given twice, a
+   peer ID of 0, a failed log close). Fixed: a fault for each.
+3. **A replica started with a relative `-data` ran in the source directory** (nit).
+   Fixed: each test process runs in a temporary directory, and the refusal test
+   checks that a refused start made nothing in its data directory.
+4. **The marker's ID names the replica, not its group** (nit). Answered: Phase 1 has
+   one group; with sharding, two groups' replicas could share a node's tmpfs, and
+   the ID will carry the shard (in "Not yet").
+
+### After the eighth review
+
+An eighth independent review found no blocker, 2 points to fix and 2 nits, and again no
+path where a known `wal.ErrUnsafe` exits without the marker.
+
+1. **The seventh review's answers were filed in another part of these notes.** Moved
+   here.
+2. **The check that a refused start made nothing had no planted fault.** Fixed: a
+   fault that makes the state directory before the checks.
+3. **Some assertions had no planted fault** (nit): the result's reason and vehicle
+   version now have one. The others (the output lines that show which path failed,
+   the marker's cause, the order of messages on one link) are answered: each guards
+   a test's own reading of what happened, and the path faults above fail through
+   them or beside them.
+4. **"A kill leaves the marker" holds only once the failure is known** (nit). Said
+   so: a stop that hangs before the log has reported anything leaves no marker,
+   because nothing was known to be unsafe.
 
 ### Not yet
 
