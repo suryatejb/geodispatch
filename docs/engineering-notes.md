@@ -1962,14 +1962,22 @@ have not reviewed it.
   another position, which is refused twice in a row (so the refusal released the log).
 - `TestFailedPersistLeavesMemoryAsItWas`: syncs that fail, each on a fresh log: the
   entries', the snapshot's, and the entries' after a snapshot that was saved. None of
-  them reaches the memory Raft reads, and the error is the failed sync (the log cut the
-  bytes off, so it is not `wal.ErrUnsafe`).
+  them reaches the memory Raft reads, and the error is the failed sync, not
+  `wal.ErrUnsafe`: the log could undo what failed (it cut a segment's failed bytes off;
+  a snapshot's temporary file Open removes), so a restart of the process may reopen it.
 - `TestOverwrittenTailIsReplaced`: entries 1 to 5 in term 1, then 3 and 4 in term 2,
   as a new leader sends them; checked in memory and after a restart.
 - `TestPersistSplitsWhatOneWriteCannotHold`, and in the log `TestSaveAllSplits...` and
   `TestSaveAllCutShortLeavesAPrefix`: with the frame limit lowered for the test, 20
   entries are saved in several writes and read back; a crash or kill at each call
-  leaves the old hard state with the first entries, or everything.
+  leaves the old hard state with the first entries, or everything. The new hard state
+  there is a new term and vote, with a commit the first batch holds, so the log's own
+  checks don't hide a hard state saved too early.
+- `TestSaveAllRefusesAsAWhole`: a `SaveAll` refused for a commit past the end, or a gap
+  in a later batch, changes nothing, and the log takes the next call.
+- `TestSaveAllFitsTheLimitExactly`: every frame limit from 200 to 400 bytes with entries
+  of 0 to 40 bytes and a hard state; no batch is too big, and some fill the limit to
+  the byte (86 frames).
 
 12 planted faults, each caught on a clean copy of `695a865`
 (`evidence/2026-12-22/proofs-pr14`):
@@ -2000,16 +2008,38 @@ fixed:
 - the failure cases share no log, assert the error, and include a snapshot saved
   before the entries fail.
 
-19 planted faults, each run three times on a clean copy of the final commit
-(`evidence/2026-12-22/proofs-pr14b`): the 12 of `proofs-pr14`, plus Persist in one
+### After the second review
+
+A second review, of those fixes, found no blockers, three should-fix findings and four
+nits, all fixed or answered:
+
+- a `SaveAll` that the checks refused in a later batch left the first batches saved,
+  and the log open; it now checks everything before its first write, and a later write
+  that fails all the same makes the log refuse every call after it;
+- the crash test could not see a hard state saved too early, since the log's own
+  commit check refused it first; its new hard state is now one the log would accept;
+- nothing tested the size arithmetic at the limit; the sweep above does;
+- the notes are corrected (the snapshot's failure is not a cut), the reserved room for
+  the hard state is commented, and the 64 MiB refusal is in "Not yet".
+
+Not tested on its own: a later batch's write failing after the first succeeded, which
+makes the log refuse further calls. The write path sets that already; the extra call
+is a second guard, and the checks before the first write leave no other way to reach
+it.
+
+22 planted faults, each run three times on a clean copy of the final commit
+(`evidence/2026-12-22/proofs-pr14d`): the 12 of `proofs-pr14`, plus Persist in one
 write, an overwritten tail not saved, the snapshot in memory before the entries are
-saved, and in `SaveAll` the hard state saved first (two tests), no split, and the frame
-limit ignored.
+saved, and in `SaveAll` the hard state saved first (two tests), no split, the frame
+limit ignored, the checks skipped, no room for the hard state, and the entry header
+counted short.
 
 ### Not yet
 
 The node loop is not here yet: ticking, sending messages, applying committed commands to
 the state machine, proposing and waiting. Nor are the transport, taking snapshots and
-compacting. Those are the next parts. The boot-ID marker that keeps the log closed
+compacting. Those are the next parts. A proposal over the log's 64 MiB entry limit
+(`wal.MaxEntryData`) must be refused by the node before it reaches Raft: until then,
+such an entry would stop the replica at every restart. The boot-ID marker that keeps the log closed
 after `wal.ErrUnsafe` is a separate part (part 1); the process that uses it comes with
 `cmd/assignd`.
