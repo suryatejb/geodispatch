@@ -313,10 +313,11 @@ func TestDamageIsRefused(t *testing.T) {
 		"frame length huge": {func(f *crashFS) {
 			copy(lastSeg(f).data, []byte{0xff, 0xff, 0xff, 0xff})
 		}, "a valid one follows"},
-		"segment missing":  {func(f *crashFS) { delete(f.live, segs(f)[1]) }, "is missing"},
-		"unknown file":     {func(f *crashFS) { f.live[dir+"/notes.txt"] = &inode{} }, "unexpected file"},
-		"snapshot damaged": {func(f *crashFS) { f.live[snap].data[5] ^= 1 }, "fails its checksum"},
-		"snapshot missing": {func(f *crashFS) { delete(f.live, snap) }, "the snapshot the log names"},
+		"segment missing":        {func(f *crashFS) { delete(f.live, segs(f)[1]) }, "is missing"},
+		"unknown file":           {func(f *crashFS) { f.live[dir+"/notes.txt"] = &inode{} }, "unexpected file"},
+		"unknown temporary file": {func(f *crashFS) { f.live[dir+"/notes.tmp"] = &inode{} }, "unexpected file notes.tmp"},
+		"snapshot damaged":       {func(f *crashFS) { f.live[snap].data[5] ^= 1 }, "fails its checksum"},
+		"snapshot missing":       {func(f *crashFS) { delete(f.live, snap) }, "the snapshot the log names"},
 		"snapshots but no segment": {func(f *crashFS) {
 			for _, s := range segs(f) {
 				delete(f.live, s)
@@ -612,6 +613,255 @@ func TestCrashKeepsWhatWasAcknowledged(t *testing.T) {
 			}
 		}
 	})
+}
+
+// After a sync fails, the bytes it did not write may still be read back from the page
+// cache, and a later sync may report success without writing them. A reopen in the same
+// boot must not return them as durable: a power cut later loses nothing Open returned.
+func TestFailedSyncIsNotTrusted(t *testing.T) {
+	for name, c := range map[string]struct {
+		failSync int // which sync fails, counted from the failing Save's own
+		want     []Entry
+	}{
+		"Save's sync":   {failSync: 1, want: ents(1, 1, 4)},
+		"new segment's": {failSync: 2, want: ents(1, 1, 5)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fsys := newCrashFS()
+			l, _ := open(t, fsys, Options{SegmentSize: 200})
+			for i := uint64(1); i <= 4; i++ {
+				save(t, l, HardState{Term: 1, Vote: 1}, ents(1, i, i))
+			}
+			if l.size >= 200 || l.size+100 < 200 {
+				t.Fatalf("the segment holds %d bytes; entry 5 must fill it past 200", l.size)
+			}
+			// Entry 5's Save fills the segment past 200 bytes, so a new segment starts
+			// after its own sync.
+			fsys.failSync = c.failSync
+			if err := l.Save(HardState{Term: 1, Vote: 1}, ents(1, 5, 5)); err == nil {
+				t.Fatal("the sync did not fail")
+			}
+			fsys.kill() // the replica stops and restarts, without a reboot
+			l, st := reopen(t, fsys, Options{SegmentSize: 200})
+			if !reflect.DeepEqual(st.Entries, c.want) {
+				t.Fatalf("reopened to entries %+v, want %+v", st.Entries, c.want)
+			}
+			next := ents(1, uint64(len(c.want))+1, uint64(len(c.want))+1)
+			save(t, l, HardState{}, next)
+			closeLog(t, l)
+			fsys.crash()
+			_, after, err := Open(fsys, dir, Options{SegmentSize: 200})
+			st.Entries = append(st.Entries, next...)
+			if err != nil || !sameState(after, st) {
+				t.Errorf("after a power cut: %+v, %v\nOpen had returned, and then saved, %+v", after, err, st)
+			}
+		})
+	}
+}
+
+// A crash while a log is created leaves no log, or an empty one, never a damaged one:
+// Open without Create then finds none or the empty one, and Open with Create makes it. A log whose only segment holds no
+// valid frame is damage, refused with its snapshots kept.
+func TestCreateIsAtomic(t *testing.T) {
+	for calls := 1; calls <= 10; calls++ {
+		for _, d := range []string{dir, "/var/lib/wal"} {
+			// A kill, a power cut that keeps only what was synced, and power cuts that
+			// keep some of the rest.
+			for how := -2; how < 20; how++ {
+				fsys := newCrashFS()
+				if how >= 0 {
+					fsys.rnd = rand.New(rand.NewPCG(uint64(how), uint64(calls)))
+				}
+				fsys.calls = calls
+				l, _, err := Open(fsys, d, Options{Create: true})
+				voted := false
+				if err == nil {
+					// A vote the replica grants once Save returns; the cut may come in Save.
+					voted = l.Save(HardState{Term: 1, Vote: 1}, nil) == nil
+					closeLog(t, l)
+				}
+				if how == -2 {
+					fsys.kill()
+				} else {
+					fsys.crash()
+				}
+				_, st, err2 := Open(fsys, d, Options{})
+				switch {
+				case err == nil && (err2 != nil || voted && st.HardState.Vote != 1):
+					t.Errorf("%s, cut at call %d (%d) after Open returned: %+v, %v; the log, and a granted vote, must survive", d, calls, how, st, err2)
+				case err != nil && !errors.Is(err2, ErrNoLog) && (err2 != nil || !sameState(st, State{})):
+					// Open was cut short: there is no log, or an empty one if the rename
+					// landed; never a damaged one.
+					t.Errorf("%s, cut at call %d (%d) of Open: %+v, %v; want no log or an empty one", d, calls, how, st, err2)
+				}
+				if err != nil {
+					if _, _, err := Open(fsys, d, Options{Create: true}); err != nil {
+						t.Errorf("%s, cut at call %d: creating again: %v", d, calls, err)
+					}
+				}
+			}
+		}
+	}
+	fsys := newCrashFS()
+	l, _ := open(t, fsys, Options{})
+	save(t, l, HardState{Term: 1, Commit: 3}, ents(1, 1, 3))
+	if err := l.SaveSnapshot(Snap{Index: 2, Term: 1}, []byte("two")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Compact(); err != nil {
+		t.Fatal(err)
+	}
+	closeLog(t, l)
+	names, _ := fsys.ReadDir(dir)
+	if len(names) != 2 || names[1] != segName(2) {
+		t.Fatalf("after Compact: %v", names)
+	}
+	fsys.live[dir+"/"+segName(2)].data[frameHeader+3] ^= 1 // the base segment's only frame
+	before := fsys.dump()
+	if _, _, err := Open(fsys, dir, Options{Create: true}); !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), "no segment holds a valid frame") {
+		t.Errorf("Open of a log whose only segment is damaged: %v", err)
+	}
+	if !reflect.DeepEqual(fsys.dump(), before) {
+		t.Error("Open changed the files of a log it refused")
+	}
+}
+
+// A frame is valid only at its own place: bytes inside a torn write that form a valid
+// frame for another place (a client's data, or a stale block of another segment) don't
+// make the torn write look like damage.
+func TestFrameIsBoundToItsPlace(t *testing.T) {
+	var fb frameBuf
+	fb.add(recState, encodeState(HardState{Term: 9}))
+	for name, inner := range map[string][]byte{
+		"a frame for the start of this segment": fb.frame(1, 0),
+		"a frame for another segment":           fb.frame(7, 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fsys := newCrashFS()
+			l, _ := open(t, fsys, Options{})
+			save(t, l, HardState{Term: 1, Commit: 1}, ents(1, 1, 1))
+			closeLog(t, l)
+			seg := dir + "/" + segName(1)
+			good, _ := fsys.ReadFile(seg)
+			// The client's data holds the frame; the crash keeps the Save's bytes up to
+			// the end of it, and loses the Save's own header.
+			e := Entry{Index: 2, Term: 1, Data: append(bytes.Repeat([]byte{'x'}, 40), inner...)}
+			l, _ = reopen(t, fsys, Options{})
+			save(t, l, HardState{}, []Entry{e})
+			closeLog(t, l)
+			full, _ := fsys.ReadFile(seg)
+			for _, tear := range []string{"cut", "head zeroed"} {
+				b := bytes.Clone(full)
+				if tear == "head zeroed" {
+					clear(b[len(good) : len(good)+frameHeader])
+				} else {
+					b = b[:len(b)-1]
+				}
+				_, st, err := Open(withFile(seg, b), dir, Options{})
+				if err != nil || !reflect.DeepEqual(st.Entries, ents(1, 1, 1)) {
+					t.Errorf("%s: %+v, %v; want the torn Save dropped", tear, st.Entries, err)
+				}
+			}
+		})
+	}
+}
+
+// Compact is atomic: a power cut or a kill at any call during it leaves the log as it
+// was, also when the base segment takes several frames.
+func TestCompactIsAtomic(t *testing.T) {
+	defer func(old int) { maxFrame = old }(maxFrame)
+	maxFrame = 300
+	for calls := 1; calls <= 12; calls++ {
+		for _, kill := range []bool{false, true} {
+			fsys := newCrashFS()
+			l, _ := open(t, fsys, Options{})
+			for i := uint64(1); i <= 20; i++ {
+				save(t, l, HardState{Term: 1, Commit: i - 1}, ents(1, i, i))
+			}
+			if err := l.SaveSnapshot(Snap{Index: 3, Term: 1}, []byte("three")); err != nil {
+				t.Fatal(err)
+			}
+			closeLog(t, l)
+			l, want := reopen(t, fsys, Options{})
+			fsys.calls = calls
+			err := l.Compact()
+			if kill {
+				fsys.kill()
+			} else {
+				fsys.crash()
+			}
+			if err == nil {
+				closeLog(t, l)
+			}
+			_, st, err := Open(fsys, dir, Options{})
+			if err != nil || !sameState(st, want) {
+				t.Errorf("cut at call %d of Compact (kill %v): %+v, %v\nwant %+v", calls, kill, st, err, want)
+			}
+		}
+	}
+}
+
+// A segment Save did not write must still be checked by Open: each segment below is
+// built by hand with valid frames, and breaks one rule.
+func TestReplayRefusesWhatSaveRefuses(t *testing.T) {
+	type rec struct {
+		typ     byte
+		payload []byte
+	}
+	st := func(term, vote, commit uint64) rec {
+		return rec{recState, encodeState(HardState{Term: term, Vote: vote, Commit: commit})}
+	}
+	en := func(index, term uint64) rec { return rec{recEntry, encodeEntry(Entry{Index: index, Term: term})} }
+	sn := func(index, term uint64) rec { return rec{recSnap, encodeSnap(Snap{Index: index, Term: term})} }
+	head := func(seq uint64, base bool) rec { return rec{recHeader, encodeHeader(header{seq: seq, base: base})} }
+	segment := func(seq uint64, recs ...rec) []byte {
+		var b []byte
+		for _, r := range recs { // one frame each
+			var fb frameBuf
+			fb.add(r.typ, r.payload)
+			b = append(b, fb.frame(seq, uint64(len(b)))...)
+		}
+		return b
+	}
+	badFormat := encodeHeader(header{seq: 1, base: true})
+	badFormat[0]++
+	cases := map[string]struct {
+		recs []rec
+		want string
+	}{
+		"commit past the end":       {[]rec{head(1, true), st(1, 0, 5)}, "past the last entry"},
+		"term goes back":            {[]rec{head(1, true), st(2, 0, 0), st(1, 0, 0)}, "term 1 after 2"},
+		"second vote":               {[]rec{head(1, true), st(1, 1, 0), st(1, 2, 0)}, "vote for 2"},
+		"commit goes back":          {[]rec{head(1, true), en(1, 1), en(2, 1), st(1, 0, 2), st(1, 0, 1)}, "commit 1 after 2"},
+		"gap":                       {[]rec{head(1, true), en(1, 1), en(3, 1)}, "gap"},
+		"term 0":                    {[]rec{head(1, true), en(1, 0)}, "term 0"},
+		"entry term goes back":      {[]rec{head(1, true), en(1, 2), en(2, 1)}, "after term"},
+		"committed entry changed":   {[]rec{head(1, true), en(1, 1), st(1, 0, 1), en(1, 2)}, "committed"},
+		"entry in the snapshot":     {[]rec{head(1, true), sn(2, 1), en(2, 1)}, "in the snapshot"},
+		"snapshot goes back":        {[]rec{head(1, true), sn(3, 1), sn(2, 1)}, "after one at 3"},
+		"header of another segment": {[]rec{head(2, true)}, "bad header"},
+		"other format":              {[]rec{{recHeader, badFormat}}, "bad header"},
+		"no header":                 {[]rec{st(1, 0, 0)}, "bad header"},
+		"oldest not a base":         {[]rec{head(1, false)}, "not a base segment"},
+		"unknown record":            {[]rec{head(1, true), {99, nil}}, "record of type 99"},
+		"bad hard state record":     {[]rec{head(1, true), {recState, make([]byte, 23)}}, "hard state of 23 bytes"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			fsys := withFile(dir+"/"+segName(1), segment(1, c.recs...))
+			_, _, err := Open(fsys, dir, Options{})
+			if !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("Open: %v, want ErrCorrupt saying %q", err, c.want)
+			}
+		})
+	}
+	// The same builder makes a log Open accepts, so each case above fails on its rule.
+	good := segment(1, head(1, true), en(1, 1), en(2, 1), st(1, 1, 2), sn(1, 1), en(3, 2), st(2, 0, 2))
+	fsys := withFile(dir+"/"+segName(1), good)
+	fsys.live[dir+"/"+snapFile(Snap{Index: 1, Term: 1})] = &inode{data: snapshotBytes(nil)}
+	if _, st, err := Open(fsys, dir, Options{}); err != nil || st.HardState != (HardState{Term: 2, Commit: 2}) || len(st.Entries) != 2 {
+		t.Errorf("a good hand-built log: %+v, %v", st, err)
+	}
 }
 
 // Any bytes as a segment, and a snapshot at any position: Open refuses them, or returns

@@ -9,8 +9,13 @@ import (
 )
 
 // On disk, a segment is a sequence of frames, one for each write the log makes. A frame
-// is the body's length (4 bytes) and CRC-32C (4 bytes), little-endian, then the body: its
-// records, each one byte of type, the payload's length (4 bytes) and the payload.
+// is a 12-byte header, then the body: its records, each one byte of type, the payload's
+// length (4 bytes) and the payload. The header is the body's length, a CRC-32C of the
+// segment's number, the frame's offset in the segment and that length, and a CRC-32C of
+// the body, all little-endian. A frame is valid only at its own place in its own
+// segment, so a stale block of an old segment, or bytes inside an entry's data, can't
+// pass for one; and most bytes that are not a frame fail on the header alone, without
+// hashing a body.
 //
 // A write is a frame so that a crash during it can be told from damage. A crash during a
 // write may leave any part of that one frame: cut short, with blocks never written, or
@@ -24,8 +29,8 @@ type record struct {
 }
 
 const (
-	frameHeader = 8 // length and checksum of a frame
-	recHead     = 5 // type and length of a record
+	frameHeader = 12 // length and checksums of a frame
+	recHead     = 5  // type and length of a record
 )
 
 // maxFrame is the largest frame body: a Save of more than this is refused. A variable,
@@ -43,17 +48,27 @@ func (f *frameBuf) add(typ byte, payload []byte) {
 	f.Write(payload)
 }
 
-// frame returns the records collected as one frame on disk.
-func (f *frameBuf) frame() []byte {
+// frame returns the records collected as one frame on disk, at offset off of segment seq.
+func (f *frameBuf) frame(seq, off uint64) []byte {
 	body := f.Bytes()
 	out := make([]byte, frameHeader, frameHeader+len(body))
 	binary.LittleEndian.PutUint32(out, uint32(len(body))) //nolint:gosec // G115: callers keep a frame under maxFrame
-	binary.LittleEndian.PutUint32(out[4:], crc32.Checksum(body, castagnoli))
+	binary.LittleEndian.PutUint32(out[4:], headSum(seq, off, out[:4]))
+	binary.LittleEndian.PutUint32(out[8:], crc32.Checksum(body, castagnoli))
 	return append(out, body...)
 }
 
-// frameAt returns the body of a valid frame at off, if there is one.
-func frameAt(b []byte, off int) ([]byte, bool) {
+// headSum is the checksum of a frame's place (segment and offset) and length.
+func headSum(seq, off uint64, length []byte) uint32 {
+	var b [20]byte
+	binary.LittleEndian.PutUint64(b[:], seq)
+	binary.LittleEndian.PutUint64(b[8:], off)
+	copy(b[16:], length)
+	return crc32.Checksum(b[:], castagnoli)
+}
+
+// frameAt returns the body of a valid frame at off in segment seq, if there is one.
+func frameAt(b []byte, off int, seq uint64) ([]byte, bool) {
 	if len(b)-off < frameHeader {
 		return nil, false
 	}
@@ -61,8 +76,11 @@ func frameAt(b []byte, off int) ([]byte, bool) {
 	if n == 0 || int64(n) > int64(maxFrame) || int64(n) > int64(len(b)-off-frameHeader) {
 		return nil, false
 	}
+	if headSum(seq, uint64(off), b[off:off+4]) != binary.LittleEndian.Uint32(b[off+4:]) { //nolint:gosec // G115: off is at least 0
+		return nil, false
+	}
 	body := b[off+frameHeader : off+frameHeader+int(n)]
-	if crc32.Checksum(body, castagnoli) != binary.LittleEndian.Uint32(b[off+4:]) {
+	if crc32.Checksum(body, castagnoli) != binary.LittleEndian.Uint32(b[off+8:]) {
 		return nil, false
 	}
 	return body, true
@@ -72,16 +90,16 @@ func frameAt(b []byte, off int) ([]byte, bool) {
 // the last segment, a frame that fails with no valid frame after it is a torn write:
 // parsing stops there. Anywhere else a frame that fails is damage, and an error; so is a
 // valid frame whose records don't parse.
-func parse(b []byte, last bool) (recs []record, good int64, err error) {
+func parse(b []byte, seq uint64, last bool) (recs []record, good int64, err error) {
 	off := 0
 	for off < len(b) {
-		body, ok := frameAt(b, off)
+		body, ok := frameAt(b, off, seq)
 		if !ok {
 			if !last {
 				return nil, 0, fmt.Errorf("at byte %d: a frame is damaged, and this is not the last segment", off)
 			}
 			for later := off + 1; later < len(b); later++ {
-				if _, ok := frameAt(b, later); ok {
+				if _, ok := frameAt(b, later, seq); ok {
 					return nil, 0, fmt.Errorf("at byte %d: a frame is damaged, and a valid one follows at byte %d", off, later)
 				}
 			}

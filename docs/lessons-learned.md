@@ -251,20 +251,26 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   need not be a prefix: a disk may write the later blocks of a write and not the earlier
   ones, which the log then refused as damage, so a replica could fail to restart after
   an ordinary crash. And a crash could lose the log's whole directory, after which `Open`
-  silently started an empty log.
+  silently started an empty log. A second review found two more: after a failed fsync,
+  Linux may keep the unwritten bytes in its cache marked as written, so a reopen in the
+  same boot read them and a later sync "succeeded" without writing them; and a directory
+  survived a power cut although the one above it was lost.
 - **Why it happens:** the test file system modelled only power cuts, and a power cut
   that kept a prefix of each write. Every planted fault was checked against that model,
   so the faults could only show where the model was too kind, not what it left out.
-- **How it was found:** the independent review of the pull request, which reads the diff
-  and the outline and is told to look for defects.
+- **How it was found:** two independent reviews of the pull request, each of which reads
+  the diff and the outline and is told to look for defects.
 - **Fix:** the test file system now tells a killed process from a power cut, zeroes
-  random blocks of what was not synced, and loses a directory that was never synced.
+  random blocks of what was not synced, loses a directory that was never synced or whose
+  parent was lost, and can fail a sync the way Linux does.
   The log writes each `Save` as one checksummed frame and treats a bad frame as torn
-  only if no valid frame follows it; `Open` syncs what it read before it returns; and a
-  missing log is an error unless the replica is new. Each has a planted fault.
+  only if no valid frame follows it; `Open` syncs what it read before it returns; a
+  failed write is cut back; and a missing log is an error unless the replica is new.
+  Each has a planted fault.
 - **Prevention:** list what the machine can do (kill, power cut, torn blocks, lost
-  directory entries) before writing the fake, not only what the code under test does.
-- **Who did what:** an automated review found these; an AI tool wrote the fixes. None of
+  directory entries, a failed fsync) before writing the fake, not only what the code
+  under test does.
+- **Who did what:** automated reviews found these; an AI tool wrote the fixes. None of
   these choices were mine: they wait for my review.
 - **Takeaway:** a planted fault shows that a test sees a rule; it can't show that the
   test knows every way the world breaks it.

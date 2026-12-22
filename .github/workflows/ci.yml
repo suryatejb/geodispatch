@@ -90,7 +90,7 @@ jobs:
       # sequences. Locally, with the race detector on 2 cores, it took 77 s.
       - name: Assignment property test, 10,000 sequences
         run: go test -race -count=1 -run '^TestInvariantsHoldForAnySequence$' -json ./internal/assign -args -rapid.checks=10000 | go run ./tools/testgate
-      # The write-ahead log's crash test at 10,000 sequences; 14 s locally, race detector on.
+      # The write-ahead log's crash test at 10,000 sequences; about 19 s in a local WSL run, race detector on, build included.
       - name: Write-ahead log crash test, 10,000 sequences
         run: go test -race -count=1 -run '^TestCrashKeepsWhatWasAcknowledged$' -json ./internal/raftnode/wal -args -rapid.checks=10000 | go run ./tools/testgate
 

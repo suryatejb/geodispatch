@@ -166,6 +166,10 @@ func classify(names []string) (segs []uint64, snaps []Snap, tmps []string, err e
 	for _, name := range names {
 		switch {
 		case strings.HasSuffix(name, tmpSuffix):
+			// Only the log's own: a segment's or a snapshot's name, then the suffix.
+			if _, _, _, err := classify([]string{strings.TrimSuffix(name, tmpSuffix)}); err != nil || strings.Count(name, tmpSuffix) > 1 {
+				return nil, nil, nil, fmt.Errorf("%w: unexpected file %s", ErrCorrupt, name)
+			}
 			tmps = append(tmps, name)
 		case strings.HasSuffix(name, segSuffix):
 			seq, err := strconv.ParseUint(strings.TrimSuffix(name, segSuffix), 16, 64)
@@ -186,7 +190,8 @@ func classify(names []string) (segs []uint64, snaps []Snap, tmps []string, err e
 	return segs, snaps, tmps, nil
 }
 
-// create starts a new log: the directory, synced in its parent, and the first segment.
+// create starts a new log: the directory, synced in every directory above it, and the
+// first segment.
 func (l *Log) create(tmps []string) error {
 	if err := l.fs.MkdirAll(l.dir); err != nil {
 		return err
@@ -196,8 +201,12 @@ func (l *Log) create(tmps []string) error {
 			return err
 		}
 	}
-	if err := l.fs.SyncDir(path.Dir(l.dir)); err != nil {
-		return err
+	// MkdirAll may have made several directories: each is durable only once the one
+	// above it is synced.
+	for d := l.dir; path.Dir(d) != d; d = path.Dir(d) {
+		if err := l.fs.SyncDir(path.Dir(d)); err != nil {
+			return err
+		}
 	}
 	return l.startSegment(1, false)
 }
@@ -205,7 +214,7 @@ func (l *Log) create(tmps []string) error {
 // fix is what Open must repair once the log has been read and checked.
 type fix struct {
 	remove []uint64 // segments: older than the newest base, or the last, if it never got a header
-	last   uint64   // the last segment with records; 0 if there is none
+	last   uint64   // the last segment with records
 	good   int64    // where its valid frames end
 	torn   bool     // it has bytes after them: a torn write
 }
@@ -228,7 +237,7 @@ func (l *Log) replay(segs []uint64) (fix, error) {
 			return fix{}, err
 		}
 		last := i == len(segs)-1
-		recs, good, err := parse(b, last)
+		recs, good, err := parse(b, seq, last)
 		if err != nil {
 			return fix{}, fmt.Errorf("%w: segment %s: %w", ErrCorrupt, segName(seq), err)
 		}
@@ -251,7 +260,9 @@ func (l *Log) replay(segs []uint64) (fix, error) {
 		ps = append(ps, parsed{seq: seq, recs: recs, good: good, torn: good < int64(len(b))})
 	}
 	if len(ps) == 0 {
-		return f, nil // only a segment that never got its header: an empty log
+		// A crash can't leave this: the first segment and every base segment are written
+		// atomically, and a later one is created only while they exist.
+		return fix{}, fmt.Errorf("%w: no segment holds a valid frame", ErrCorrupt)
 	}
 	if first, _ := decodeHeader(ps[start].recs[0]); !first.base {
 		return fix{}, fmt.Errorf("%w: segment %s is the oldest but not a base segment", ErrCorrupt, segName(ps[start].seq))
@@ -295,21 +306,15 @@ func (l *Log) repair(f fix, tmps []string, snaps []Snap) error {
 	if err := l.fs.SyncDir(l.dir); err != nil {
 		return err
 	}
-	if f.last == 0 {
-		if err := l.startSegment(1, false); err != nil {
-			return err
-		}
-	} else {
-		file, err := l.fs.OpenAppend(path.Join(l.dir, segName(f.last)))
-		if err != nil {
-			return err
-		}
-		l.f, l.seq, l.size = file, f.last, f.good
-		// What Open read may have been only in the page cache, written by a process that
-		// was killed before it synced. Raft will treat it as durable, so it must be.
-		if err := l.f.Sync(); err != nil {
-			return err
-		}
+	file, err := l.fs.OpenAppend(path.Join(l.dir, segName(f.last)))
+	if err != nil {
+		return err
+	}
+	l.f, l.seq, l.size = file, f.last, f.good
+	// What Open read may have been only in the page cache, written by a process that
+	// was killed before it synced. Raft will treat it as durable, so it must be.
+	if err := l.f.Sync(); err != nil {
+		return err
 	}
 	// Snapshots older than the one the log names are no longer needed, and a newer one
 	// it does not name was never recorded. They go only now that the log is synced.
@@ -393,7 +398,7 @@ func (l *Log) Save(hs HardState, ents []Entry) error {
 	if fb.Len() > maxFrame {
 		return fmt.Errorf("wal: a Save of %d bytes; the limit is %d, so save fewer entries at once", fb.Len(), maxFrame)
 	}
-	if err := l.write(fb.frame()); err != nil {
+	if err := l.write(fb.frame(l.seq, uint64(l.size))); err != nil { //nolint:gosec // G115: a size is never negative
 		return err
 	}
 	l.ents = append(l.ents[:p.keep], p.add...)
@@ -422,7 +427,7 @@ func (l *Log) SaveSnapshot(s Snap, data []byte) error {
 	}
 	var fb frameBuf
 	fb.add(recSnap, encodeSnap(s))
-	if err := l.write(fb.frame()); err != nil {
+	if err := l.write(fb.frame(l.seq, uint64(l.size))); err != nil { //nolint:gosec // G115: a size is never negative
 		return err
 	}
 	old := l.snap
@@ -484,12 +489,15 @@ func (l *Log) startSegment(seq uint64, base bool) error {
 	var fb frameBuf
 	add := func(typ byte, payload []byte) {
 		if fb.Len() > 0 && fb.Len()+recHead+len(payload) > maxFrame {
-			buf = append(buf, fb.frame()...)
+			buf = append(buf, fb.frame(seq, uint64(len(buf)))...)
 			fb.Reset()
 		}
 		fb.add(typ, payload)
 	}
-	add(recHeader, encodeHeader(header{seq: seq, base: base || seq == 1}))
+	// The first segment is a base segment, written atomically like the others, so that a
+	// crash while a log is created leaves no segment, not a torn one.
+	h := header{seq: seq, base: base || seq == 1}
+	add(recHeader, encodeHeader(h))
 	if l.snap != (Snap{}) {
 		add(recSnap, encodeSnap(l.snap))
 	}
@@ -501,9 +509,9 @@ func (l *Log) startSegment(seq uint64, base bool) error {
 	if l.hs != (HardState{}) {
 		add(recState, encodeState(l.hs))
 	}
-	buf = append(buf, fb.frame()...)
+	buf = append(buf, fb.frame(seq, uint64(len(buf)))...)
 	name := path.Join(l.dir, segName(seq))
-	if base {
+	if h.base {
 		if err := l.writeFileAtomic(name, buf); err != nil {
 			return err
 		}
@@ -512,11 +520,14 @@ func (l *Log) startSegment(seq uint64, base bool) error {
 		if err != nil {
 			return err
 		}
-		if _, err := f.Write(buf); err != nil {
-			return errors.Join(err, f.Close())
+		_, err = f.Write(buf)
+		if err == nil {
+			err = f.Sync()
 		}
-		if err := f.Sync(); err != nil {
-			return errors.Join(err, f.Close())
+		if err != nil {
+			// As in write: the segment must not be found by a reopen in the same boot,
+			// with bytes that may never reach the disk.
+			return errors.Join(err, f.Close(), l.fs.Remove(name))
 		}
 		if err := f.Close(); err != nil {
 			return err
@@ -541,11 +552,17 @@ func (l *Log) startSegment(seq uint64, base bool) error {
 // write appends to the last segment and syncs it. A failed write or sync leaves the
 // file in an unknown state, so the log refuses everything after it.
 func (l *Log) write(b []byte) error {
-	if _, err := l.f.Write(b); err != nil {
-		return l.fail(err)
+	_, err := l.f.Write(b)
+	if err == nil {
+		err = l.f.Sync()
 	}
-	if err := l.f.Sync(); err != nil {
-		return l.fail(err)
+	if err != nil {
+		// After a failed write or sync, Linux may keep the bytes in its page cache marked
+		// as written, so a reopen in the same boot would read them, sync them "successfully"
+		// and return them as durable. Cutting them off (Truncate syncs) means it can't.
+		// If the cut fails too, the error says so: the replica must not reopen the log
+		// before the machine restarts.
+		return l.fail(errors.Join(err, l.fs.Truncate(path.Join(l.dir, segName(l.seq)), l.size)))
 	}
 	l.size += int64(len(b))
 	return nil

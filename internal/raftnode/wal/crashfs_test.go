@@ -34,13 +34,21 @@ type crashFS struct {
 	// calls, if above 0, counts down the calls that change something; at 0 the disk is
 	// gone, as if the power failed there: every later call fails until crash.
 	calls int
+	// failSync, if above 0, counts down the file syncs; the one it reaches 0 at fails
+	// with an I/O error, as a disk error makes fsync fail. Linux then marks the pages as
+	// written: they still read back, a later sync reports success, but a power cut
+	// loses them.
+	failSync int
 }
+
+var errIO = errors.New("crashFS: input/output error")
 
 var errPowerCut = errors.New("crashFS: the power is cut")
 
 type inode struct {
 	data   []byte
-	synced int // how many bytes of data are durable
+	synced int      // how many bytes of data are durable
+	lost   [][2]int // byte ranges a failed sync dropped: a power cut zeroes them
 }
 
 func newCrashFS() *crashFS {
@@ -84,6 +92,15 @@ func (c *crashFS) crash() {
 		}
 	}
 	c.pending = nil
+	// A directory survives only if every directory above it does.
+	for d := range c.syncedDirs {
+		for up := d; up != "/"; up = path.Dir(up) {
+			if !c.syncedDirs[up] {
+				delete(c.syncedDirs, d)
+				break
+			}
+		}
+	}
 	c.dirs = maps(c.syncedDirs)
 	c.live = map[string]*inode{}
 	for name, n := range c.synced {
@@ -103,6 +120,10 @@ func (c *crashFS) crash() {
 			}
 		}
 		n.data = n.data[:keep:keep]
+		for _, r := range n.lost {
+			clear(n.data[min(r[0], keep):min(r[1], keep)])
+		}
+		n.lost = nil
 		n.synced = keep
 		c.live[name] = n
 	}
@@ -198,6 +219,13 @@ func (c *crashFS) Truncate(name string, size int64) error {
 	}
 	n.data = n.data[:size:size]
 	n.synced = int(size)
+	var lost [][2]int
+	for _, r := range n.lost {
+		if r[0] < int(size) {
+			lost = append(lost, [2]int{r[0], min(r[1], int(size))})
+		}
+	}
+	n.lost = lost
 	return nil
 }
 
@@ -329,6 +357,13 @@ func (f *crashFile) Sync() error {
 	}
 	if f.fs.cut() {
 		return errPowerCut
+	}
+	if f.fs.failSync > 0 {
+		if f.fs.failSync--; f.fs.failSync == 0 {
+			f.n.lost = append(f.n.lost, [2]int{f.n.synced, len(f.n.data)})
+			f.n.synced = len(f.n.data) // marked as written, though it is not
+			return errIO
+		}
 	}
 	f.n.synced = len(f.n.data)
 	return nil

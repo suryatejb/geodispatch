@@ -1282,11 +1282,18 @@ snapshot.
 ### How it works
 
 - **Segments of frames.** The log is a directory of segment files. Each write the log
-  makes is one frame: the body's length and CRC-32C checksum, then its records. `Save`
-  writes its entries and the hard state as one frame and syncs the file before it
-  returns, so nothing is acknowledged before it is on disk, and a crash leaves all of a
-  `Save` or a torn frame. After 64 MiB, a new segment starts with a copy of the hard
-  state and the snapshot's position, synced, and the directory synced.
+  makes is one frame: a header, then its records. The header holds the body's length, a
+  CRC-32C of the body, and a CRC-32C of the length with the segment's number and the
+  frame's offset, so a frame is valid only at its own place: a stale block of another
+  segment, or a frame hidden in a client's data, can't pass for one. `Save` writes its
+  entries and the hard state as one frame and syncs the file before it returns, so
+  nothing is acknowledged before it is on disk, and a crash leaves all of a `Save` or a
+  torn frame. After 64 MiB, a new segment starts with a copy of the hard state and the
+  snapshot's position, synced, and the directory synced. If a write or sync fails, the
+  log cuts the segment back to its last synced end (or removes a new segment), because
+  Linux may keep the failed bytes in its page cache marked as written, where a reopen in
+  the same boot would read them and a later sync would report success without writing
+  them.
 - **Snapshots.** `SaveSnapshot` writes the snapshot to its own file under a temporary
   name, syncs it, renames it into place and syncs the directory; only then does it add
   a record naming it. The log never names a snapshot that is not on disk. The older
@@ -1306,22 +1313,25 @@ snapshot.
 - **A missing log is an error.** `Open` creates a log only with `Options.Create`, and
   returns `ErrNoLog` otherwise. A replica that has run before and finds no log must not
   start again from an empty one, which could make it vote twice in one term. A new log's
-  directory is synced in its parent before `Open` returns.
-- **What Save accepts.** Raft's rules on what is stored are checked, on `Save` and
-  again when a log is read back: entries follow on without gaps and in order, terms never go back, an
-  entry that matches the log is kept as it is, a differing one replaces the tail from
-  its index on, and that tail must not be committed. The term and the commit index never
-  go back, and a vote cast in a term never changes. One rule of Raft's is not checked:
-  that no entry or snapshot has a term above the hard state's. Within one `Ready`, a
-  leader's snapshot is saved before the hard state that carries the new term, so the log
-  can't tell that order from a mistake; the Raft library keeps the rule. A refused
-  `Save` changes nothing. The checks look at the entries being saved and the log's
-  entries next to them, so their cost grows with the entries saved, not with the log's
-  length. (A first version checked on a copy of the whole log, so each `Save` cost time
-  in the log's length; that was changed before the Phase 1 measurements.) An entry may
-  hold at most 64 MiB and one `Save` at most 256 MiB; a snapshot has no limit. A failed
-  write makes the log refuse every later call, because the file is then in an unknown
-  state: the replica must stop and reopen it.
+  directory is synced in every directory above it, and its first segment is written
+  atomically like a base segment, so a crash while a log is created leaves no log or an
+  empty one, never a damaged one.
+- **What Save accepts.** Raft's rules on what is stored are checked, on `Save` and again
+  when a log is read back: entries follow on without gaps and in order, terms never go
+  back, an entry that matches the log is kept as it is, a differing one replaces the
+  tail from its index on, and that tail must not be committed. The term and the commit
+  index never go back, and a vote cast in a term never changes. One rule of Raft's is
+  not checked: that no entry or snapshot has a term above the hard state's. Within one
+  `Ready`, a leader's snapshot is saved before the hard state that carries the new term,
+  so the log can't tell that order from a mistake; the Raft library keeps the rule. A
+  refused `Save` changes nothing. The checks look at the entries being saved and the
+  log's entries next to them, so their cost grows with the entries saved, not with the
+  log's length. (A first version checked on a copy of the whole log, so each `Save` cost
+  time in the log's length; that was changed before the Phase 1 measurements.) An entry
+  may hold at most 64 MiB and one `Save` at most 256 MiB; a snapshot has no limit. A
+  failed write makes the log refuse every later call: the replica must stop and reopen
+  it. If cutting back the failed bytes failed too, the error says so, and the replica
+  must not reopen the log before the machine restarts.
 
 ### Decisions
 
@@ -1331,22 +1341,25 @@ snapshot.
   with no dependency, and the tests below are what make it trustworthy. Its plain types
   (entries, hard state, snapshot position) keep it independent of the Raft library's
   protobuf types; the Raft node converts.
-- **What a crash may leave, and what counts as damage.** A crash during a write may leave
-  any part of that one frame: cut short, with blocks never written (zeros), or with its
-  later blocks written and its earlier ones not. It can't leave a valid frame after it,
-  because the log writes the next frame only once this one is synced. So in the last
-  segment, a frame that fails is a torn write if no valid frame follows it, and `Open`
-  drops it: it was never acknowledged. Anything else, such as a failed frame with a
-  valid one after it, a damaged older segment, an empty segment that is not the last, a
-  missing segment, an unknown file, snapshots with no segment, or a damaged snapshot,
-  stops `Open` with `ErrCorrupt` and a message that says what is wrong, and changes no
-  file. Dropping a write that was acknowledged could make a replica forget a vote or a
-  committed entry and break Raft's safety. A replica that can't open its log must be
-  rebuilt from the others.
-- **The limit of that rule.** Damage to the last frame of the last segment looks the same
-  as a torn write, so that frame would be dropped although it was acknowledged. The
-  outline's failure model is crash-stop, without disk damage. Disk damage of that kind is
-  for a lower layer, and the other replicas still hold the entries.
+- **What a crash may leave, and what counts as damage.** A crash during a write may
+  leave any part of that one frame: cut short, with blocks never written (zeros), or
+  with its later blocks written and its earlier ones not. It can't leave a valid frame
+  after it, because the log writes the next frame only once this one is synced. So in
+  the last segment, a frame that fails is a torn write if no valid frame follows it, and
+  `Open` drops it: it was never acknowledged. Anything else, such as a failed frame with
+  a valid one after it, a damaged older segment, an empty segment that is not the last,
+  a log whose only segment holds no valid frame, a gap in the segments' numbers, an
+  unknown file (any temporary file but the log's own included), snapshots with no
+  segment, or a damaged snapshot, stops `Open` with `ErrCorrupt` and a message that says
+  what is wrong, and changes no file. Dropping a write that was acknowledged could make
+  a replica forget a vote or a committed entry and break Raft's safety. A replica that
+  can't open its log must be rebuilt from the others.
+- **The limits of that rule.** Damage to the last frame of the last segment looks the
+  same as a torn write, so that frame would be dropped although it was acknowledged. A
+  lost last segment, or lost segments before the newest base, can't be told from a log
+  that never had them. The outline's failure model is crash-stop, without disk damage.
+  Disk damage of that kind is for a lower layer, and the other replicas still hold the
+  entries.
 - **Entries are kept in memory too**, after the snapshot, to check each `Save` and to
   write the base segment. The Raft node keeps them in its own storage as well, so memory
   holds the log twice until a snapshot.
@@ -1361,8 +1374,10 @@ snapshot.
   keeps the changes (files created, renamed or removed, directories made) synced before
   the cut, plus the first few of the later ones, in order, as a journaling file system
   may write them out before it is asked to. A file whose directory was never synced is
-  lost. A call can be cut short by the power; a cut write keeps half its bytes, and a
-  cut create, rename or remove may or may not have happened.
+  lost, and so is a directory whose parent is lost. A sync can fail with an I/O error:
+  its bytes still read back and a later sync reports success, but a power cut zeroes
+  them, as on Linux. A call can be cut short by the power; a cut write keeps half its
+  bytes, and a cut create, rename or remove may or may not have happened.
 - **The crash property test** (`TestCrashKeepsWhatWasAcknowledged`, rapid): random
   sequences of saves (new entries, replaced tails, new terms and votes), snapshots (of
   committed entries, a leader's past the log's end, and a leader's that disagrees with
@@ -1375,35 +1390,49 @@ snapshot.
   what was acknowledged; after a call that was cut short, the state before it or after
   it, and nothing in between. After a kill, a power cut must then lose nothing `Open`
   returned. Every test run tries rapid's default 100 sequences; CI's long job tries
-  10,000 (about 18 s with the race detector in my WSL, the build included).
-- **Unit tests:** a round trip on the real file system and on the test one; a missing log
-  refused, and a new log's directory surviving a power cut; a replaced tail; each refused
-  `Save` named, writing nothing (the files compared byte for byte) and leaving the memory
-  as the disk; a torn last write cut short, zeroed from, or with one byte changed at every
-  byte of it, and with its first bytes zeroed and its last ones kept; each kind of damage
-  refused with its own message and no file changed; what `Open` returns surviving a power
-  cut after a killed process; compaction; a leader's snapshot past the end and one that
-  disagrees with the log, each raising the commit index; on the real file system, a file
-  cut short, and a directory inside the log's directory refused.
-- **Fuzzing:** `FuzzOpen` gives `Open` any bytes as a segment, with a snapshot file at any
-  position. It must refuse them, or return a log that takes the next entry and reopens to
-  the same state plus that entry.
-- **Planted faults:** 32, each shown to fail a test (see the pull request). They are a
-  missing file sync, directory sync or rename sync; a `Save` written as two frames; a base
-  segment written in place; the old snapshot removed first; the snapshot recorded before
-  its file; `Open` not syncing what it read; a new log's directory not synced; a missing
-  log created anyway; a torn last write refused or kept; damage in an older segment, or
-  before a valid frame, taken as a torn write; checksums unchecked; a missing segment, an
-  empty segment, an unknown file, snapshots with no segment or the base flag accepted; a
-  directory inside the log's directory passed over; a
-  second vote, a commit going back, a committed entry changed, a gap, entries out of order
-  or a `Save` over the limit accepted; a matching entry truncating the tail; a refused
-  `Save` that changes the memory; and a snapshot that does not raise the commit index.
+  10,000 (about 19 s with the race detector, the build included, in a local WSL run the
+  AI tool made).
+- **Unit tests:** a round trip on the real file system and on the test one; a missing
+  log refused, and a new log's directory surviving a power cut; a crash at each call
+  while a log is created, nested directories included, leaving no log or an empty one; a
+  failed sync, of a `Save` and of a new segment, not trusted by a reopen in the same
+  boot; `Compact` cut short at each call, with base segments of several frames, leaving
+  the log as it was; a valid frame for another place inside a torn write not taken for
+  one; hand-built segments with valid frames that break each rule `Save` keeps, and a
+  bad header, format or record, each refused by `Open`; a replaced tail; each refused
+  `Save` named, writing nothing (the files compared byte for byte) and leaving the
+  memory as the disk; a torn last write cut short, zeroed from, or with one byte changed
+  at every byte of it, and with its first bytes zeroed and its last ones kept; each kind
+  of damage refused with its own message and no file changed; what `Open` returns
+  surviving a power cut after a killed process; compaction; a leader's snapshot past the
+  end and one that disagrees with the log, each raising the commit index; on the real
+  file system, a file cut short, and a directory inside the log's directory refused.
+- **Fuzzing:** `FuzzOpen` gives `Open` any bytes as a segment, with a snapshot file at
+  any position. It must refuse them, or return a log that takes the next entry and
+  reopens to the same state plus that entry.
+- **Planted faults:** 46, each shown to fail a test (see the pull request). They are a
+  missing file sync, directory sync (of the log's directory, its parent or a directory
+  above) or rename sync; a `Save` written as two frames; a failed write not cut back, or
+  a failed new segment not removed; a base segment, or the first segment, written in
+  place; the old snapshot removed first; the snapshot recorded before its file; `Open`
+  not syncing what it read; a missing log created anyway; a torn last write refused or
+  kept; damage in an older segment, or before a valid frame, taken as a torn write;
+  checksums, or a frame's place, unchecked; a missing segment, an empty segment, a lone
+  damaged segment, an unknown file or temporary file, snapshots with no segment or the
+  base flag accepted; a directory inside the log's directory passed over; a second vote,
+  a commit going back, a committed entry changed, a gap, entries out of order or a
+  `Save` over the limit accepted; a matching entry truncating the tail; a refused `Save`
+  that changes the memory; a snapshot that does not raise the commit index; and, when a
+  log is read back, the hard state, entry or snapshot checks skipped, an unknown record,
+  a header of another segment, another format or an oldest segment that is not a base
+  accepted.
 
 ### What the Raft node must do with it
 
 - Open the log with `Options.Create` only when the replica is new (it has no log and is
-  joining for the first time); otherwise treat `ErrNoLog` like `ErrCorrupt`.
+  joining for the first time); otherwise treat `ErrNoLog` like `ErrCorrupt`. A new
+  replica whose first `Open` was cut short acknowledged nothing, so it may open again
+  with `Options.Create`.
 - In each `Ready`, call `SaveSnapshot` for a snapshot from the leader first, then `Save`
   with the hard state and entries, all before sending its messages. A `Save` of entries
   after a leader's snapshot needs the snapshot in the log first.
@@ -1411,7 +1440,9 @@ snapshot.
   log stores only the snapshot's index and term.
 - Save at most 256 MiB at once, and entries of at most 64 MiB.
 - Stop when `Save`, `SaveSnapshot` or `Compact` returns an error, and when `Open`
-  returns `ErrCorrupt` or an unexpected `ErrNoLog`; never carry on.
+  returns `ErrCorrupt` or an unexpected `ErrNoLog`; never carry on. If the error says
+  the failed bytes could not be cut back, do not reopen the log before the machine
+  restarts.
 - Take a snapshot and `Compact` at a size to be measured with the snapshot time (the
   Phase 1 measurements).
 - The log syncs directories, which works on Linux, where the replicas run; the tests run
