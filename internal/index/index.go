@@ -17,7 +17,8 @@ import (
 	"github.com/uber/h3-go/v4"
 )
 
-// Limits on what the index accepts. MaxVehicleIDLength is GeoPulse's limit, in characters.
+// Limits on what the index accepts. MaxVehicleIDLength is GeoPulse's limit, in characters
+// (Unicode code points).
 const (
 	MinResolution      = 8
 	MaxResolution      = 10
@@ -27,13 +28,15 @@ const (
 // Reasons for not applying an update or answering a query.
 var (
 	ErrStaleSeq         = errors.New("sequence number is not newer than the stored one")
-	ErrInvalidVehicleID = errors.New("vehicle ID must have 1 to 100 characters")
+	ErrInvalidVehicleID = fmt.Errorf("vehicle ID must be valid UTF-8 with 1 to %d characters", MaxVehicleIDLength)
 	ErrInvalidSeq       = errors.New("sequence number must be at least 1")
 	ErrInvalidPosition  = errors.New("latitude must be -90 to 90 and longitude -180 to 180")
 	ErrInvalidK         = errors.New("k must be at least 1")
 )
 
-// Update is one position report.
+// Update is what the index needs from a position report: the API's LocationUpdate without
+// the speed, and with the status hint reduced to whether the vehicle is available. The
+// server checks the rest before calling Apply.
 type Update struct {
 	VehicleID string
 	Seq       int64
@@ -41,7 +44,7 @@ type Update struct {
 	// Available is the vehicle's own status hint. Vehicles that are not available keep
 	// their place in the index but are never returned by Nearest.
 	Available bool
-	EventTime time.Time
+	EventTime time.Time // when the vehicle measured the position, by its own clock
 }
 
 // entry is the newest known state of one vehicle.
@@ -51,7 +54,7 @@ type entry struct {
 	lat, lng  float64
 	cell      h3.Cell
 	available bool
-	updatedAt time.Time
+	eventTime time.Time
 }
 
 // bucket holds the available vehicles in one cell.
@@ -94,9 +97,12 @@ func (ix *Index) Len() int {
 }
 
 // Apply stores an update if it is valid and newer than what is known about the vehicle.
-// Otherwise it changes nothing and returns one of the errors above.
+// Otherwise it changes nothing and returns one of the errors above, checked in this order:
+// vehicle ID, seq, position. An error from H3 itself, which valid input shouldn't cause,
+// comes back wrapped.
 func (ix *Index) Apply(u Update) error {
-	if n := utf8.RuneCountInString(u.VehicleID); n < 1 || n > MaxVehicleIDLength {
+	// Invalid UTF-8 can't be sent back in a response: protobuf refuses to encode it.
+	if n := utf8.RuneCountInString(u.VehicleID); n < 1 || n > MaxVehicleIDLength || !utf8.ValidString(u.VehicleID) {
 		return ErrInvalidVehicleID
 	}
 	if u.Seq < 1 {
@@ -127,7 +133,7 @@ func (ix *Index) Apply(u Update) error {
 	if e.available && (!u.Available || e.cell != cell) {
 		ix.removeFromCell(e)
 	}
-	e.seq, e.lat, e.lng, e.cell, e.updatedAt = u.Seq, u.Lat, u.Lng, cell, u.EventTime
+	e.seq, e.lat, e.lng, e.cell, e.eventTime = u.Seq, u.Lat, u.Lng, cell, u.EventTime
 	if u.Available && !e.available {
 		b := ix.cells[cell]
 		if b == nil {

@@ -13,7 +13,9 @@ shift
 count=0
 packages="$(go list "$@")"
 for package in $packages; do
-  targets="$(go test -list '^Fuzz' "$package" | grep '^Fuzz' || true)"
+  # Listing first, so that a package whose tests don't build fails the run.
+  listing="$(go test -list '^Fuzz' "$package")"
+  targets="$(grep '^Fuzz' <<<"$listing" || true)"
   for target in $targets; do
     echo "== $package $target ($time)"
     go test -run '^$' -fuzz "^${target}\$" -fuzztime "$time" -parallel "${FUZZ_WORKERS:-4}" "$package"

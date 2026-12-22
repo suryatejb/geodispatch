@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"pgregory.net/rapid"
 )
@@ -28,6 +29,7 @@ func TestApplyRejectsInvalidUpdates(t *testing.T) {
 	}{
 		{"empty ID", func(u *Update) { u.VehicleID = "" }, ErrInvalidVehicleID},
 		{"long ID", func(u *Update) { u.VehicleID = strings.Repeat("v", 101) }, ErrInvalidVehicleID},
+		{"ID that is not UTF-8", func(u *Update) { u.VehicleID = "v\xff" }, ErrInvalidVehicleID},
 		{"seq zero", func(u *Update) { u.Seq = 0 }, ErrInvalidSeq},
 		{"negative seq", func(u *Update) { u.Seq = -5 }, ErrInvalidSeq},
 		{"latitude too high", func(u *Update) { u.Lat = 90.001 }, ErrInvalidPosition},
@@ -127,12 +129,20 @@ func FuzzApply(f *testing.F) {
 			{VehicleID: id, Seq: seq1, Lat: lat1, Lng: lng1, Available: available1},
 			{VehicleID: id, Seq: seq2, Lat: lat2, Lng: lng2, Available: available2},
 		} {
-			valid := id != "" && len([]rune(id)) <= 100 && u.Seq >= 1 &&
-				u.Lat >= -90 && u.Lat <= 90 && u.Lng >= -180 && u.Lng <= 180
+			// The documented order of the checks: vehicle ID, then seq, then position.
+			var invalid error
+			switch {
+			case id == "" || utf8.RuneCountInString(id) > MaxVehicleIDLength || !utf8.ValidString(id):
+				invalid = ErrInvalidVehicleID
+			case u.Seq < 1:
+				invalid = ErrInvalidSeq
+			case !(u.Lat >= -90 && u.Lat <= 90 && u.Lng >= -180 && u.Lng <= 180):
+				invalid = ErrInvalidPosition
+			}
 			err := ix.Apply(u)
-			if !valid {
-				if !isOneOf(err, ErrInvalidVehicleID, ErrInvalidSeq, ErrInvalidPosition) {
-					t.Fatalf("Apply(%+v) is invalid, got error %v", u, err)
+			if invalid != nil {
+				if !errors.Is(err, invalid) {
+					t.Fatalf("Apply(%+v): got error %v, want %v", u, err, invalid)
 				}
 				continue
 			}

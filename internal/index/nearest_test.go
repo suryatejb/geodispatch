@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"testing"
+	"time"
 
 	"github.com/uber/h3-go/v4"
 	"pgregory.net/rapid"
@@ -64,11 +65,20 @@ func TestNearestLooksAcrossTheCellEdge(t *testing.T) {
 			mustApply(t, ix, Update{VehicleID: "same cell", Seq: 1, Lat: lat, Lng: lng, Available: true})
 			lat, lng = from(1.1)
 			mustApply(t, ix, Update{VehicleID: "across the edge", Seq: 1, Lat: lat, Lng: lng, Available: true})
+			if across, err := h3.LatLngToCell(h3.NewLatLng(lat, lng), resolution); err != nil || across == cell {
+				t.Fatalf("the vehicle across the edge is in cell %v (%v), the query's cell is %v: the test proves nothing", across, err, cell)
+			}
 			// Enough occupied cells elsewhere that the search goes ring by ring.
 			for i := range 200 {
 				mustApply(t, ix, Update{VehicleID: fmt.Sprint("filler ", i), Seq: 1, Lat: 41 + float64(i)/50, Lng: -73, Available: true})
 			}
+			if len(ix.cells) <= diskSize(2) {
+				t.Fatalf("only %d occupied cells: the search would look at all of them instead of going ring by ring", len(ix.cells))
+			}
 			lat, lng = from(0.9)
+			if query, err := h3.LatLngToCell(h3.NewLatLng(lat, lng), resolution); err != nil || query != cell {
+				t.Fatalf("the query point left its cell: the test proves nothing")
+			}
 			got, err := ix.Nearest(lat, lng, 1)
 			if err != nil {
 				t.Fatal(err)
@@ -114,8 +124,17 @@ func TestNearestOnSmallAndEmptyFleets(t *testing.T) {
 	// On the other side of the world: found without walking every ring in between.
 	mustApply(t, ix, Update{VehicleID: "far", Seq: 1, Lat: -40.75, Lng: 106, Available: true})
 	mustApply(t, ix, Update{VehicleID: "near", Seq: 1, Lat: 40.75, Lng: -73.96, Available: true})
-	if n := nearest(math.MaxInt); n != 2 {
-		t.Errorf("k larger than the fleet returned %d vehicles, want 2", n)
+	done := make(chan int, 1)
+	go func() { done <- nearest(math.MaxInt) }()
+	select {
+	case n := <-done:
+		if n != 2 {
+			t.Errorf("k larger than the fleet returned %d vehicles, want 2", n)
+		}
+	case <-time.After(10 * time.Second):
+		// Walking ring by ring to the far side of the Earth would take far longer than the
+		// full scan of two occupied cells.
+		t.Fatal("the search did not switch to a full scan: still running after 10 s")
 	}
 }
 
@@ -179,6 +198,37 @@ func TestCellReachCoversEveryCell(t *testing.T) {
 				}
 				for _, corner := range corners {
 					longest = max(longest, geo.DistanceMeters(center.Lat, center.Lng, corner.Lat, corner.Lng))
+				}
+			}
+			// Corners are where a cell reaches furthest, but the stop rule needs it for every
+			// point that H3 puts in a cell. So also: random points, and points crowded around
+			// the pentagons, where the grid is irregular.
+			spacing := limit * 2
+			for i := range 200_000 {
+				var lat, lng float64
+				if i < 24_000 {
+					p, err := cells[i%12].LatLng()
+					if err != nil {
+						t.Fatal(err)
+					}
+					// Points up to about 5 cell widths from the pentagon.
+					d := 5 * spacing / geo.EarthRadiusMeters * 180 / math.Pi
+					lat = max(-90, min(90, p.Lat+(rng.Float64()*2-1)*d))
+					lng = p.Lng + (rng.Float64()*2-1)*d/max(0.01, math.Cos(lat*math.Pi/180))
+					lng = math.Mod(lng+540, 360) - 180
+				} else {
+					lat, lng = math.Asin(rng.Float64()*2-1)*180/math.Pi, rng.Float64()*360-180
+				}
+				c, err := h3.LatLngToCell(h3.NewLatLng(lat, lng), resolution)
+				if err != nil {
+					t.Fatal(err)
+				}
+				center, err := c.LatLng()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if d := geo.DistanceMeters(lat, lng, center.Lat, center.Lng); d > limit {
+					t.Fatalf("point %f, %f is %.3f m from the center of its cell, beyond the limit of %.3f m", lat, lng, d, limit)
 				}
 			}
 			t.Logf("longest center-to-corner distance in %d cells: %.3f m; derived limit: %.3f m", len(cells), longest, limit)
