@@ -24,11 +24,13 @@ const (
 
 type FindNearestRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Degrees, -90 to 90.
-	Lat float64 `protobuf:"fixed64,1,opt,name=lat,proto3" json:"lat,omitempty"`
-	// Degrees, -180 to 180.
-	Lng float64 `protobuf:"fixed64,2,opt,name=lng,proto3" json:"lng,omitempty"`
-	// How many vehicles to return, at least 1. Fewer come back if fewer exist.
+	// Degrees, -90 to 90. Required: optional only so that a missing value can be told
+	// apart from 0.
+	Lat *float64 `protobuf:"fixed64,1,opt,name=lat,proto3,oneof" json:"lat,omitempty"`
+	// Degrees, -180 to 180. Required, as lat.
+	Lng *float64 `protobuf:"fixed64,2,opt,name=lng,proto3,oneof" json:"lng,omitempty"`
+	// How many vehicles to return, 1 to 100; other values are refused with
+	// INVALID_ARGUMENT. Fewer come back if fewer exist.
 	K             uint32 `protobuf:"varint,3,opt,name=k,proto3" json:"k,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -65,15 +67,15 @@ func (*FindNearestRequest) Descriptor() ([]byte, []int) {
 }
 
 func (x *FindNearestRequest) GetLat() float64 {
-	if x != nil {
-		return x.Lat
+	if x != nil && x.Lat != nil {
+		return *x.Lat
 	}
 	return 0
 }
 
 func (x *FindNearestRequest) GetLng() float64 {
-	if x != nil {
-		return x.Lng
+	if x != nil && x.Lng != nil {
+		return *x.Lng
 	}
 	return 0
 }
@@ -94,8 +96,9 @@ type NearbyVehicle struct {
 	DistanceMeters float64 `protobuf:"fixed64,4,opt,name=distance_meters,json=distanceMeters,proto3" json:"distance_meters,omitempty"`
 	// The sequence number of the update this position came from.
 	Seq int64 `protobuf:"varint,5,opt,name=seq,proto3" json:"seq,omitempty"`
-	// The event time of that update, so a caller can judge how fresh the position is.
-	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	// The event time of that update: when the vehicle measured the position, by its own
+	// clock. A caller can judge from it how fresh the position is.
+	EventTime     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=event_time,json=eventTime,proto3" json:"event_time,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -165,9 +168,9 @@ func (x *NearbyVehicle) GetSeq() int64 {
 	return 0
 }
 
-func (x *NearbyVehicle) GetUpdatedAt() *timestamppb.Timestamp {
+func (x *NearbyVehicle) GetEventTime() *timestamppb.Timestamp {
 	if x != nil {
-		return x.UpdatedAt
+		return x.EventTime
 	}
 	return nil
 }
@@ -221,11 +224,13 @@ var File_geodispatch_v1_query_proto protoreflect.FileDescriptor
 
 const file_geodispatch_v1_query_proto_rawDesc = "" +
 	"\n" +
-	"\x1ageodispatch/v1/query.proto\x12\x0egeodispatch.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"F\n" +
-	"\x12FindNearestRequest\x12\x10\n" +
-	"\x03lat\x18\x01 \x01(\x01R\x03lat\x12\x10\n" +
-	"\x03lng\x18\x02 \x01(\x01R\x03lng\x12\f\n" +
-	"\x01k\x18\x03 \x01(\rR\x01k\"\xc8\x01\n" +
+	"\x1ageodispatch/v1/query.proto\x12\x0egeodispatch.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"`\n" +
+	"\x12FindNearestRequest\x12\x15\n" +
+	"\x03lat\x18\x01 \x01(\x01H\x00R\x03lat\x88\x01\x01\x12\x15\n" +
+	"\x03lng\x18\x02 \x01(\x01H\x01R\x03lng\x88\x01\x01\x12\f\n" +
+	"\x01k\x18\x03 \x01(\rR\x01kB\x06\n" +
+	"\x04_latB\x06\n" +
+	"\x04_lng\"\xc8\x01\n" +
 	"\rNearbyVehicle\x12\x1d\n" +
 	"\n" +
 	"vehicle_id\x18\x01 \x01(\tR\tvehicleId\x12\x10\n" +
@@ -234,7 +239,7 @@ const file_geodispatch_v1_query_proto_rawDesc = "" +
 	"\x0fdistance_meters\x18\x04 \x01(\x01R\x0edistanceMeters\x12\x10\n" +
 	"\x03seq\x18\x05 \x01(\x03R\x03seq\x129\n" +
 	"\n" +
-	"updated_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"P\n" +
+	"event_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\teventTime\"P\n" +
 	"\x13FindNearestResponse\x129\n" +
 	"\bvehicles\x18\x01 \x03(\v2\x1d.geodispatch.v1.NearbyVehicleR\bvehicles2f\n" +
 	"\fQueryService\x12V\n" +
@@ -260,7 +265,7 @@ var file_geodispatch_v1_query_proto_goTypes = []any{
 	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
 }
 var file_geodispatch_v1_query_proto_depIdxs = []int32{
-	3, // 0: geodispatch.v1.NearbyVehicle.updated_at:type_name -> google.protobuf.Timestamp
+	3, // 0: geodispatch.v1.NearbyVehicle.event_time:type_name -> google.protobuf.Timestamp
 	1, // 1: geodispatch.v1.FindNearestResponse.vehicles:type_name -> geodispatch.v1.NearbyVehicle
 	0, // 2: geodispatch.v1.QueryService.FindNearest:input_type -> geodispatch.v1.FindNearestRequest
 	2, // 3: geodispatch.v1.QueryService.FindNearest:output_type -> geodispatch.v1.FindNearestResponse
@@ -276,6 +281,7 @@ func file_geodispatch_v1_query_proto_init() {
 	if File_geodispatch_v1_query_proto != nil {
 		return
 	}
+	file_geodispatch_v1_query_proto_msgTypes[0].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

@@ -15,11 +15,13 @@ service QueryService {
 }
 
 message FindNearestRequest {
-  // Degrees, -90 to 90.
-  double lat = 1;
-  // Degrees, -180 to 180.
-  double lng = 2;
-  // How many vehicles to return, at least 1. Fewer come back if fewer exist.
+  // Degrees, -90 to 90. Required: optional only so that a missing value can be told
+  // apart from 0.
+  optional double lat = 1;
+  // Degrees, -180 to 180. Required, as lat.
+  optional double lng = 2;
+  // How many vehicles to return, 1 to 100; other values are refused with
+  // INVALID_ARGUMENT. Fewer come back if fewer exist.
   uint32 k = 3;
 }
 
@@ -31,8 +33,9 @@ message NearbyVehicle {
   double distance_meters = 4;
   // The sequence number of the update this position came from.
   int64 seq = 5;
-  // The event time of that update, so a caller can judge how fresh the position is.
-  google.protobuf.Timestamp updated_at = 6;
+  // The event time of that update: when the vehicle measured the position, by its own
+  // clock. A caller can judge from it how fresh the position is.
+  google.protobuf.Timestamp event_time = 6;
 }
 
 message FindNearestResponse {

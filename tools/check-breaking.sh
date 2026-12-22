@@ -43,6 +43,12 @@ if [ -n "$(git ls-tree -r --name-only "$ref" -- api | grep '\.proto$' || true)" 
   mkdir "$tmp/old"
   git archive "$ref" buf.yaml api | tar -x -C "$tmp/old"
   buf breaking . --against "$tmp/old"
+  # buf takes its rules from the new buf.yaml, so a change could weaken them and pass. If
+  # buf.yaml changed, the base's rules must pass too.
+  if ! cmp -s buf.yaml "$tmp/old/buf.yaml"; then
+    echo "buf.yaml differs from $ref: checking against $ref's rules as well"
+    buf breaking . --against "$tmp/old" --config "$tmp/old/buf.yaml"
+  fi
   echo "no breaking changes against $ref"
 elif [ -n "$(git log --format=%h -1 "$ref" -- 'api/*.proto')" ]; then
   echo "$ref used to have an API under api/ and no longer does" >&2
