@@ -1785,3 +1785,70 @@ before opening it again; and the lock's comment says what to expect on NFS.
 Two of the snapshot faults (index 0, and the same index with another term) were caught
 only through the message: with the rule skipped, another rule still refused the log.
 The whole package's tests pass with the race detector, and lint finds nothing.
+
+## 2026-12-22: the Raft node, part 1: the boot-ID marker
+
+The first part of the Raft node keeps the log closed after `ErrUnsafe` until the machine
+restarts, as I decided in "After `ErrUnsafe`: a boot-ID marker, then exit". An AI tool
+wrote it (`internal/raftnode/bootmark`), and I have not reviewed it.
+
+### How it works
+
+- `Marker.Write(bootID)` writes a file, `wal-unsafe`, holding a version line and the
+  kernel's boot ID, to the first of its directories where the write works: the state
+  directory on disk, then a directory on a tmpfs.
+- `Marker.Check(bootID)` runs at start, before the log is opened. It reads the marker
+  in every directory first. If one holds the current boot ID, the start is refused
+  (`ErrSameBoot`). If one can't be read or makes no sense, the start is refused too
+  (`ErrUnreadable`), and the error names the file. Only when no marker is of this boot
+  are the markers from earlier boots removed. A removal that fails refuses the start.
+- `BootID` reads `/proc/sys/kernel/random/boot_id` and checks that it is a UUID.
+- The exit itself, and the warning when both writes fail, belong to the process, so
+  they come with `cmd/assignd`, with a test of each.
+
+### Decisions the AI tool made, for me to confirm
+
+- **The marker is not synced.** The three details I had not decided included syncing
+  the marker and its directory. The marker only has to be read again in the same boot,
+  and the page cache holds it there whether it was synced or not. A power cut starts a
+  new boot, which removes the marker anyway. A sync would also most likely fail on the
+  disk whose sync just failed, and that failure would send the marker to the tmpfs for
+  no gain.
+- **The marker is in the state directory**, which is the replica's and is outside the
+  log's directory, as decided.
+- **A marker from an earlier boot is removed**, as proposed. That happens only after
+  every marker has been read, so a marker of this boot on the tmpfs is not missed
+  because the disk held an older one.
+- **A marker that can't be read refuses the start**, the safe reading the notes
+  anticipated. A write cut short leaves an empty or partial file, which refuses the
+  start too. That is the safe side: such a write was made after `ErrUnsafe`. An
+  operator removes the file once the machine has restarted.
+
+### Still to settle (anticipated, not yet encountered)
+
+- A container sees the host's boot ID in `/proc`, because that file is not namespaced.
+  This is to be checked when the replicas run in containers (Phase 6).
+- The tmpfs must outlive the container but not the machine. In Kubernetes that means a
+  directory on the host's `/run`, mounted into the pod. A container's own `/run` or
+  `/dev/shm` is not enough.
+
+### How it is checked
+
+Nine tests on a real disk (a temporary directory), with a wrapper that makes chosen calls
+fail. They cover:
+
+- the marker written on disk, refusing the same boot;
+- a marker from an earlier boot, removed;
+- a failed disk write, at the directory or at the file, leaving the marker on the
+  tmpfs, which then refuses the start;
+- both writes failing, with the error naming both places;
+- seven kinds of unreadable marker, and a failed read, each refusing the start;
+- this boot's marker on the tmpfs refusing the start, before any earlier marker is
+  removed;
+- a failed removal refusing the start;
+- bad boot IDs, and no directory, refused;
+- the boot ID read from the kernel.
+
+16 planted faults, each caught on a clean copy of commit `f09ab5e`
+(`evidence/2026-12-22/proofs-bootmark`, and `proofs-bootmark-b` for one of them,
+whose first planting did not build).
