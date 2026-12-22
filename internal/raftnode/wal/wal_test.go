@@ -190,8 +190,8 @@ func TestUncommittedTailIsReplaced(t *testing.T) {
 	save(t, l, HardState{Term: 1, Commit: 2}, ents(1, 1, 5))
 	save(t, l, HardState{Term: 2, Commit: 2}, nil)
 	save(t, l, HardState{}, ents(2, 3, 4))
-	if err := l.Save(HardState{}, ents(3, 2, 2)); err == nil {
-		t.Error("a committed entry was changed")
+	if err := l.Save(HardState{}, ents(3, 2, 2)); !errors.Is(err, errCommittedChanged) || errors.Is(err, ErrCorrupt) {
+		t.Errorf("changing a committed entry: %v, want errCommittedChanged alone", err)
 	}
 	save(t, l, HardState{}, ents(1, 2, 2)) // the same entry again
 	closeLog(t, l)
@@ -209,22 +209,22 @@ func TestBadSavesAreRefused(t *testing.T) {
 		hs       HardState
 		es       []Entry
 		maxFrame int // if set, the frame limit for this case
-		want     string
+		want     error
 	}{
-		"gap":                         {hs: HardState{}, es: ents(2, 7, 7), want: "gap"},
-		"out of order":                {es: []Entry{ents(2, 6, 6)[0], ents(2, 8, 8)[0]}, want: "entry 8 after 6"},
-		"out of order, after a match": {es: []Entry{ents(2, 5, 5)[0], ents(2, 4, 4)[0]}, want: "entry 4 after 5"},
-		"term 0":                      {es: ents(0, 6, 6), want: "term 0"},
-		"term goes back":              {es: ents(1, 6, 6), want: "after term"},
-		"in the snapshot":             {es: ents(2, 2, 2), want: "in the snapshot"},
-		"entry too big":               {es: []Entry{{Index: 6, Term: 2, Data: make([]byte, maxData+1)}}, want: "limit"},
-		"save too big":                {es: ents(2, 6, 8), maxFrame: 100, want: "save fewer entries"},
-		"hard term goes back":         {hs: HardState{Term: 1, Vote: 1, Commit: 4}, want: "term 1 after 2"},
-		"second vote":                 {hs: HardState{Term: 2, Vote: 3, Commit: 4}, want: "vote for 3"},
-		"commit goes back":            {hs: HardState{Term: 2, Vote: 1, Commit: 3}, want: "commit 3 after 4"},
-		"commit past the end":         {hs: HardState{Term: 2, Vote: 1, Commit: 6}, want: "past the last entry"},
-		"committed changed":           {es: ents(3, 4, 4), want: "committed"},
-		"good entry, bad vote":        {hs: HardState{Term: 2, Vote: 3, Commit: 4}, es: ents(2, 6, 6), want: "vote for 3"},
+		"gap":                         {hs: HardState{}, es: ents(2, 7, 7), want: errGap},
+		"out of order":                {es: []Entry{ents(2, 6, 6)[0], ents(2, 8, 8)[0]}, want: errOutOfOrder},
+		"out of order, after a match": {es: []Entry{ents(2, 5, 5)[0], ents(2, 4, 4)[0]}, want: errOutOfOrder},
+		"term 0":                      {es: ents(0, 6, 6), want: errTermZero},
+		"term goes back":              {es: ents(1, 6, 6), want: errEntryTermBack},
+		"in the snapshot":             {es: ents(2, 2, 2), want: errInSnapshot},
+		"entry too big":               {es: []Entry{{Index: 6, Term: 2, Data: make([]byte, maxData+1)}}, want: errEntryTooBig},
+		"save too big":                {es: ents(2, 6, 8), maxFrame: 100, want: errSaveTooBig},
+		"hard term goes back":         {hs: HardState{Term: 1, Vote: 1, Commit: 4}, want: errTermBack},
+		"second vote":                 {hs: HardState{Term: 2, Vote: 3, Commit: 4}, want: errSecondVote},
+		"commit goes back":            {hs: HardState{Term: 2, Vote: 1, Commit: 3}, want: errCommitBack},
+		"commit past the end":         {hs: HardState{Term: 2, Vote: 1, Commit: 6}, want: errCommitPastEnd},
+		"committed changed":           {es: ents(3, 4, 4), want: errCommittedChanged},
+		"good entry, bad vote":        {hs: HardState{Term: 2, Vote: 3, Commit: 4}, es: ents(2, 6, 6), want: errSecondVote},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -241,8 +241,8 @@ func TestBadSavesAreRefused(t *testing.T) {
 			}
 			before := fsys.dump()
 			err := l.Save(c.hs, c.es)
-			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("got %v, want an error with %q", err, c.want)
+			if !errors.Is(err, c.want) || errors.Is(err, ErrCorrupt) {
+				t.Fatalf("got %v, want %v (and not ErrCorrupt)", err, c.want)
 			}
 			if after := fsys.dump(); !reflect.DeepEqual(after, before) {
 				t.Errorf("a refused Save wrote: %s", fsys.files())
@@ -252,7 +252,7 @@ func TestBadSavesAreRefused(t *testing.T) {
 			}
 			// Nothing of the refused Save is in memory, so entry 7 leaves a gap; entry 6 is
 			// written, and the log reopens to the state before the refusal plus it.
-			if err := l.Save(HardState{}, ents(2, 7, 7)); err == nil || !strings.Contains(err.Error(), "gap") {
+			if err := l.Save(HardState{}, ents(2, 7, 7)); !errors.Is(err, errGap) {
 				t.Errorf("entry 7 after the refusal: %v, want a gap", err)
 			}
 			save(t, l, HardState{}, ents(2, 6, 6))
@@ -350,30 +350,35 @@ func TestDamageIsRefused(t *testing.T) {
 		t.Fatalf("want at least 3 segments for this test, got %d", n)
 	}
 	snap := dir + "/" + snapFile(Snap{Index: 4, Term: 1})
+	// Each case names the file a person must look at, which the error must name too;
+	// "" only where no one file is to blame.
+	built := segs(build())
+	first, second, last := filepath.Base(built[0]), filepath.Base(built[1]), filepath.Base(built[len(built)-1])
 	cases := map[string]struct {
 		damage func(f *crashFS)
-		want   string
+		want   error
+		names  string
 	}{
-		"byte flipped in an older segment": {func(f *crashFS) { f.live[segs(f)[0]].data[30] ^= 1 }, "not the last segment"},
+		"byte flipped in an older segment": {func(f *crashFS) { f.live[segs(f)[0]].data[30] ^= 1 }, errDamagedFrame, first},
 		"older segment cut short": {func(f *crashFS) {
 			n := f.live[segs(f)[0]]
 			n.data = n.data[:len(n.data)-3]
-		}, "not the last segment"},
-		"older segment empty":      {func(f *crashFS) { f.live[segs(f)[1]].data = nil }, "is empty"},
-		"byte flipped mid-segment": {func(f *crashFS) { lastSeg(f).data[frameHeader+2] ^= 1 }, "a valid one follows"},
+		}, errDamagedFrame, first},
+		"older segment empty":      {func(f *crashFS) { f.live[segs(f)[1]].data = nil }, errEmptySegment, second},
+		"byte flipped mid-segment": {func(f *crashFS) { lastSeg(f).data[frameHeader+2] ^= 1 }, errFrameBeforeValid, last},
 		"frame length huge": {func(f *crashFS) {
 			copy(lastSeg(f).data, []byte{0xff, 0xff, 0xff, 0xff})
-		}, "a valid one follows"},
-		"segment missing":        {func(f *crashFS) { delete(f.live, segs(f)[1]) }, "is missing"},
-		"unknown file":           {func(f *crashFS) { f.live[dir+"/notes.txt"] = &inode{} }, "unexpected file"},
-		"unknown temporary file": {func(f *crashFS) { f.live[dir+"/notes.tmp"] = &inode{} }, "unexpected file notes.tmp"},
-		"snapshot damaged":       {func(f *crashFS) { f.live[snap].data[5] ^= 1 }, "fails its checksum"},
-		"snapshot missing":       {func(f *crashFS) { delete(f.live, snap) }, "the snapshot the log names"},
+		}, errFrameBeforeValid, last},
+		"segment missing":        {func(f *crashFS) { delete(f.live, segs(f)[1]) }, errMissingSegment, second},
+		"unknown file":           {func(f *crashFS) { f.live[dir+"/notes.txt"] = &inode{} }, errUnexpectedFile, "notes.txt"},
+		"unknown temporary file": {func(f *crashFS) { f.live[dir+"/notes.tmp"] = &inode{} }, errUnexpectedFile, "notes.tmp"},
+		"snapshot damaged":       {func(f *crashFS) { f.live[snap].data[5] ^= 1 }, errSnapshotChecksum, filepath.Base(snap)},
+		"snapshot missing":       {func(f *crashFS) { delete(f.live, snap) }, errSnapshotUnreadable, filepath.Base(snap)},
 		"snapshots but no segment": {func(f *crashFS) {
 			for _, s := range segs(f) {
 				delete(f.live, s)
 			}
-		}, "snapshots but no segment"},
+		}, errSnapsWithoutSegment, ""},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -381,8 +386,11 @@ func TestDamageIsRefused(t *testing.T) {
 			c.damage(f)
 			before := f.dump()
 			_, _, err := Open(f, dir, Options{SegmentSize: 200})
-			if !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), c.want) {
-				t.Errorf("Open: %v, want ErrCorrupt saying %q", err, c.want)
+			if !errors.Is(err, ErrCorrupt) || !errors.Is(err, c.want) {
+				t.Errorf("Open: %v, want ErrCorrupt and %v", err, c.want)
+			}
+			if c.names != "" && (err == nil || !strings.Contains(err.Error(), c.names)) {
+				t.Errorf("Open: %v; the error does not name %s", err, c.names)
 			}
 			// What a person needs to repair the replica is left as it was.
 			if !reflect.DeepEqual(f.dump(), before) {
@@ -476,8 +484,8 @@ func TestLeadersSnapshot(t *testing.T) {
 			fsys := newCrashFS()
 			l, _ := open(t, fsys, Options{})
 			save(t, l, HardState{Term: 1, Commit: 2}, ents(1, 1, 4))
-			if err := l.SaveSnapshot(Snap{Index: 2, Term: 5}, nil); err == nil {
-				t.Error("a snapshot that disagrees with a committed entry was accepted")
+			if err := l.SaveSnapshot(Snap{Index: 2, Term: 5}, nil); !errors.Is(err, errSnapAgainstCommit) || errors.Is(err, ErrCorrupt) {
+				t.Errorf("a snapshot that disagrees with a committed entry: %v, want errSnapAgainstCommit alone", err)
 			}
 			if err := l.SaveSnapshot(s, []byte("leader's")); err != nil {
 				t.Fatal(err)
@@ -488,11 +496,11 @@ func TestLeadersSnapshot(t *testing.T) {
 			if !sameState(st, want) {
 				t.Errorf("reopened: %+v\nwant %+v", st, want)
 			}
-			if err := l.SaveSnapshot(Snap{Index: s.Index - 1, Term: 2}, nil); err == nil {
-				t.Error("a snapshot behind the last one was accepted")
+			if err := l.SaveSnapshot(Snap{Index: s.Index - 1, Term: 2}, nil); !errors.Is(err, errSnapBack) || errors.Is(err, ErrCorrupt) {
+				t.Errorf("a snapshot behind the last one: %v, want errSnapBack alone", err)
 			}
-			if err := l.SaveSnapshot(Snap{Index: s.Index, Term: 3}, nil); err == nil {
-				t.Error("a second snapshot at the same index, with another term, was accepted")
+			if err := l.SaveSnapshot(Snap{Index: s.Index, Term: 3}, nil); !errors.Is(err, errSnapBack) || errors.Is(err, ErrCorrupt) {
+				t.Errorf("a second snapshot at the same index, with another term: %v, want errSnapBack alone", err)
 			}
 			save(t, l, HardState{Term: 2, Commit: s.Index}, ents(2, s.Index+1, s.Index+1))
 			if err := l.Compact(); err != nil {
@@ -998,7 +1006,7 @@ func TestCreateIsAtomic(t *testing.T) {
 	}
 	fsys.live[dir+"/"+segName(2)].data[frameHeader+3] ^= 1 // the base segment's only frame
 	before := fsys.dump()
-	if _, _, err := Open(fsys, dir, Options{Create: true}); !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), "no segment holds a valid frame") {
+	if _, _, err := Open(fsys, dir, Options{Create: true}); !errors.Is(err, ErrCorrupt) || !errors.Is(err, errNoValidFrame) {
 		t.Errorf("Open of a log whose only segment is damaged: %v", err)
 	}
 	if !reflect.DeepEqual(fsys.dump(), before) {
@@ -1113,73 +1121,160 @@ func TestCompactIsAtomic(t *testing.T) {
 	}
 }
 
+// Hand-built records, for segments Save did not write.
+type rec struct {
+	typ     byte
+	payload []byte
+	raw     []byte // if set, the whole frame body, as it is: records that may not parse
+}
+
+func stateRec(term, vote, commit uint64) rec {
+	return rec{typ: recState, payload: encodeState(HardState{Term: term, Vote: vote, Commit: commit})}
+}
+func entryRec(index, term uint64) rec {
+	return rec{typ: recEntry, payload: encodeEntry(Entry{Index: index, Term: term})}
+}
+func snapRec(index, term uint64) rec {
+	return rec{typ: recSnap, payload: encodeSnap(Snap{Index: index, Term: term})}
+}
+func headerRec(seq uint64, base bool) rec {
+	return rec{typ: recHeader, payload: encodeHeader(header{seq: seq, base: base})}
+}
+
+// buildSegment builds segment seq with each record in a frame of its own, valid at its place.
+func buildSegment(seq uint64, recs ...rec) []byte {
+	var b []byte
+	for _, r := range recs {
+		var fb frameBuf
+		if r.raw != nil {
+			fb.Write(r.raw)
+		} else {
+			fb.add(r.typ, r.payload)
+		}
+		b = append(b, fb.frame(seq, uint64(len(b)))...)
+	}
+	return b
+}
+
 // A segment Save did not write must still be checked by Open: each segment below is
 // built by hand with valid frames, and breaks one rule that Save or SaveSnapshot keeps.
 // Replay checks record by record, so it does not check the order of the entries inside
 // one frame; but any log it accepts is one a series of Saves of one entry each could
 // have written.
 func TestReplayRefusesWhatSaveRefuses(t *testing.T) {
-	type rec struct {
-		typ     byte
-		payload []byte
-	}
-	st := func(term, vote, commit uint64) rec {
-		return rec{recState, encodeState(HardState{Term: term, Vote: vote, Commit: commit})}
-	}
-	en := func(index, term uint64) rec { return rec{recEntry, encodeEntry(Entry{Index: index, Term: term})} }
-	sn := func(index, term uint64) rec { return rec{recSnap, encodeSnap(Snap{Index: index, Term: term})} }
-	head := func(seq uint64, base bool) rec { return rec{recHeader, encodeHeader(header{seq: seq, base: base})} }
-	segment := func(seq uint64, recs ...rec) []byte {
-		var b []byte
-		for _, r := range recs { // one frame each
-			var fb frameBuf
-			fb.add(r.typ, r.payload)
-			b = append(b, fb.frame(seq, uint64(len(b)))...)
-		}
-		return b
-	}
 	badFormat := encodeHeader(header{seq: 1, base: true})
 	badFormat[0]++
+	badBase := encodeHeader(header{seq: 1, base: true})
+	badBase[12] = 2
 	cases := map[string]struct {
 		recs []rec
-		want string
+		want error
 	}{
-		"commit past the end":       {[]rec{head(1, true), st(1, 0, 5)}, "past the last entry"},
-		"term goes back":            {[]rec{head(1, true), st(2, 0, 0), st(1, 0, 0)}, "term 1 after 2"},
-		"second vote":               {[]rec{head(1, true), st(1, 1, 0), st(1, 2, 0)}, "vote for 2"},
-		"commit goes back":          {[]rec{head(1, true), en(1, 1), en(2, 1), st(1, 0, 2), st(1, 0, 1)}, "commit 1 after 2"},
-		"gap":                       {[]rec{head(1, true), en(1, 1), en(3, 1)}, "gap"},
-		"term 0":                    {[]rec{head(1, true), en(1, 0)}, "term 0"},
-		"entry term goes back":      {[]rec{head(1, true), en(1, 2), en(2, 1)}, "after term"},
-		"committed entry changed":   {[]rec{head(1, true), en(1, 1), st(1, 0, 1), en(1, 2)}, "committed"},
-		"entry in the snapshot":     {[]rec{head(1, true), sn(2, 1), en(2, 1)}, "in the snapshot"},
-		"snapshot goes back":        {[]rec{head(1, true), sn(3, 1), sn(2, 1)}, "after one at 3"},
-		"snapshot at index 0":       {[]rec{head(1, true), sn(0, 1)}, "snapshot at index 0"},
-		"snapshot of term 0":        {[]rec{head(1, true), sn(1, 0)}, "snapshot at index 1, term 0"},
-		"snapshot of another term":  {[]rec{head(1, true), sn(2, 1), sn(2, 2)}, "after one at 2"},
-		"snapshot against a commit": {[]rec{head(1, true), en(1, 1), en(2, 1), st(1, 0, 2), sn(2, 2)}, "the committed entry there has 1"},
-		"header of another segment": {[]rec{head(2, true)}, "bad header"},
-		"other format":              {[]rec{{recHeader, badFormat}}, "bad header"},
-		"no header":                 {[]rec{st(1, 0, 0)}, "bad header"},
-		"oldest not a base":         {[]rec{head(1, false)}, "not a base segment"},
-		"unknown record":            {[]rec{head(1, true), {99, nil}}, "record of type 99"},
-		"bad hard state record":     {[]rec{head(1, true), {recState, make([]byte, 23)}}, "hard state of 23 bytes"},
+		"commit past the end":     {[]rec{headerRec(1, true), stateRec(1, 0, 5)}, errCommitPastEnd},
+		"term goes back":          {[]rec{headerRec(1, true), stateRec(2, 0, 0), stateRec(1, 0, 0)}, errTermBack},
+		"second vote":             {[]rec{headerRec(1, true), stateRec(1, 1, 0), stateRec(1, 2, 0)}, errSecondVote},
+		"commit goes back":        {[]rec{headerRec(1, true), entryRec(1, 1), entryRec(2, 1), stateRec(1, 0, 2), stateRec(1, 0, 1)}, errCommitBack},
+		"gap":                     {[]rec{headerRec(1, true), entryRec(1, 1), entryRec(3, 1)}, errGap},
+		"term 0":                  {[]rec{headerRec(1, true), entryRec(1, 0)}, errTermZero},
+		"entry term goes back":    {[]rec{headerRec(1, true), entryRec(1, 2), entryRec(2, 1)}, errEntryTermBack},
+		"committed entry changed": {[]rec{headerRec(1, true), entryRec(1, 1), stateRec(1, 0, 1), entryRec(1, 2)}, errCommittedChanged},
+		"entry in the snapshot":   {[]rec{headerRec(1, true), snapRec(2, 1), entryRec(2, 1)}, errInSnapshot},
+		"snapshot goes back":      {[]rec{headerRec(1, true), snapRec(3, 1), snapRec(2, 1)}, errSnapBack},
+		"short entry":             {[]rec{headerRec(1, true), {typ: recEntry, payload: make([]byte, 19)}}, errEntrySize},
+		"snapshot record size":    {[]rec{headerRec(1, true), {typ: recSnap, payload: make([]byte, 15)}}, errSnapRecordSize},
+		"base flag above 1":       {[]rec{{typ: recHeader, payload: badBase}}, errBaseFlag},
+		"record header cut short": {[]rec{headerRec(1, true), {raw: []byte{recState, 24, 0}}}, errShortRecordHead},
+		"record past its frame":   {[]rec{headerRec(1, true), {raw: []byte{recState, 100, 0, 0, 0, 1, 2}}}, errRecordPastFrame},
+		// A frame of length 0 never passes frameAt, so it is damage, not a frame without
+		// records (errEmptyFrame can't be reached from a segment).
+		"frame of length 0":         {[]rec{headerRec(1, true), {raw: []byte{}}, stateRec(1, 0, 0)}, errFrameBeforeValid},
+		"snapshot at index 0":       {[]rec{headerRec(1, true), snapRec(0, 1)}, errSnapZero},
+		"snapshot of term 0":        {[]rec{headerRec(1, true), snapRec(1, 0)}, errSnapZero},
+		"snapshot of another term":  {[]rec{headerRec(1, true), snapRec(2, 1), snapRec(2, 2)}, errSnapBack},
+		"snapshot against a commit": {[]rec{headerRec(1, true), entryRec(1, 1), entryRec(2, 1), stateRec(1, 0, 2), snapRec(2, 2)}, errSnapAgainstCommit},
+		"header of another segment": {[]rec{headerRec(2, true)}, errWrongSegment},
+		"other format":              {[]rec{{typ: recHeader, payload: badFormat}}, errFormat},
+		"no header":                 {[]rec{stateRec(1, 0, 0)}, errNotHeader},
+		"oldest not a base":         {[]rec{headerRec(1, false)}, errNotBase},
+		"unknown record":            {[]rec{headerRec(1, true), {typ: 99}}, errUnknownRecord},
+		"bad hard state record":     {[]rec{headerRec(1, true), {typ: recState, payload: make([]byte, 23)}}, errStateSize},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			fsys := withFile(dir+"/"+segName(1), segment(1, c.recs...))
+			fsys := withFile(dir+"/"+segName(1), buildSegment(1, c.recs...))
 			_, _, err := Open(fsys, dir, Options{})
-			if !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), c.want) {
-				t.Errorf("Open: %v, want ErrCorrupt saying %q", err, c.want)
+			if !errors.Is(err, ErrCorrupt) || !errors.Is(err, c.want) {
+				t.Errorf("Open: %v, want ErrCorrupt and %v", err, c.want)
 			}
 		})
 	}
 	// The same builder makes a log Open accepts, so each case above fails on its rule.
-	good := segment(1, head(1, true), en(1, 1), en(2, 1), st(1, 1, 2), sn(1, 1), en(3, 2), st(2, 0, 2))
+	good := buildSegment(1, headerRec(1, true), entryRec(1, 1), entryRec(2, 1), stateRec(1, 1, 2), snapRec(1, 1), entryRec(3, 2), stateRec(2, 0, 2))
 	fsys := withFile(dir+"/"+segName(1), good)
 	fsys.live[dir+"/"+snapFile(Snap{Index: 1, Term: 1})] = &inode{data: snapshotBytes(nil)}
 	if _, st, err := Open(fsys, dir, Options{}); err != nil || st.HardState != (HardState{Term: 2, Commit: 2}) || len(st.Entries) != 2 {
 		t.Errorf("a good hand-built log: %+v, %v", st, err)
+	}
+}
+
+// Logs of several hand-built segments: the rules hold across segments, a segment is
+// read only as the one its name says, and a newer base segment replaces the older ones.
+func TestHandBuiltSegments(t *testing.T) {
+	type seg struct {
+		seq  uint64
+		recs []rec
+	}
+	logOf := func(segs ...seg) *crashFS {
+		f := newCrashFS()
+		f.dirs[dir], f.syncedDirs[dir] = true, true
+		for _, s := range segs {
+			b := buildSegment(s.seq, s.recs...)
+			n := &inode{data: b, synced: len(b)}
+			f.live[dir+"/"+segName(s.seq)], f.synced[dir+"/"+segName(s.seq)] = n, n
+		}
+		return f
+	}
+	first := seg{1, []rec{headerRec(1, true), entryRec(1, 1), entryRec(2, 1), stateRec(1, 1, 2)}}
+	for name, c := range map[string]struct {
+		segs []seg
+		want error
+	}{
+		"a gap between segments":           {[]seg{first, {3, []rec{headerRec(3, false), entryRec(3, 1)}}}, errMissingSegment},
+		"a header naming another":          {[]seg{first, {2, []rec{headerRec(1, false), entryRec(3, 1)}}}, errWrongSegment},
+		"an empty segment before the last": {[]seg{first, {2, nil}, {3, []rec{headerRec(3, false)}}}, errEmptySegment},
+		"term back across segments":        {[]seg{first, {2, []rec{headerRec(2, false), stateRec(0, 0, 2)}}}, errTermBack},
+		"entry gap across segments":        {[]seg{first, {2, []rec{headerRec(2, false), entryRec(4, 1)}}}, errGap},
+		"commit back across segments":      {[]seg{first, {2, []rec{headerRec(2, false), stateRec(1, 1, 1)}}}, errCommitBack},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := logOf(c.segs...)
+			before := f.dump()
+			if _, _, err := Open(f, dir, Options{}); !errors.Is(err, ErrCorrupt) || !errors.Is(err, c.want) {
+				t.Errorf("Open: %v, want ErrCorrupt and %v", err, c.want)
+			}
+			if !reflect.DeepEqual(f.dump(), before) {
+				t.Error("Open changed the files of a log it refused")
+			}
+		})
+	}
+	// Good logs: two segments read as one, and a newer base segment that holds all that
+	// is needed, so the older one is removed.
+	f := logOf(first, seg{2, []rec{headerRec(2, false), entryRec(3, 2), stateRec(2, 0, 3)}})
+	l, got, err := Open(f, dir, Options{})
+	if err != nil || got.HardState != (HardState{Term: 2, Commit: 3}) || len(got.Entries) != 3 || got.Entries[2].Term != 2 {
+		t.Fatalf("two good segments: %+v, %v", got, err)
+	}
+	closeLog(t, l)
+	// The older segment ends with a commit index past its entries, which replay would
+	// refuse: the log opens only if replay starts at the newer base.
+	f = logOf(seg{1, []rec{headerRec(1, true), entryRec(1, 1), stateRec(1, 0, 9)}}, seg{2, []rec{headerRec(2, true), entryRec(1, 1), entryRec(2, 1), entryRec(3, 1), stateRec(1, 1, 3)}})
+	l, got, err = Open(f, dir, Options{})
+	if err != nil || got.HardState != (HardState{Term: 1, Vote: 1, Commit: 3}) || len(got.Entries) != 3 {
+		t.Fatalf("a newer base segment: %+v, %v", got, err)
+	}
+	closeLog(t, l)
+	if _, ok := f.live[dir+"/"+segName(1)]; ok {
+		t.Error("the segment before the newer base was not removed")
 	}
 }
 
@@ -1252,7 +1347,26 @@ func TestOSTornTail(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(d, "extra"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Open(OS{}, d, Options{}); !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), "unexpected file extra") {
+	if _, _, err := Open(OS{}, d, Options{}); !errors.Is(err, ErrCorrupt) || !errors.Is(err, errUnexpectedFile) {
 		t.Errorf("Open with a directory inside: %v", err)
+	}
+}
+
+// The two rule errors no other test reaches: a frame without records, which frameAt
+// keeps from a segment (a frame of length 0 is damage), and a call after Close.
+func TestFrameWithoutRecordsAndClosedLog(t *testing.T) {
+	if _, err := records(nil); !errors.Is(err, errEmptyFrame) {
+		t.Errorf("records of an empty body: %v, want errEmptyFrame", err)
+	}
+	l, _ := open(t, newCrashFS(), Options{})
+	closeLog(t, l)
+	if err := l.Save(HardState{Term: 1}, nil); !errors.Is(err, errClosed) || errors.Is(err, ErrCorrupt) || errors.Is(err, ErrUnsafe) {
+		t.Errorf("Save after Close: %v, want errClosed alone", err)
+	}
+	if err := l.SaveSnapshot(Snap{Index: 1, Term: 1}, nil); !errors.Is(err, errClosed) || errors.Is(err, ErrCorrupt) || errors.Is(err, ErrUnsafe) {
+		t.Errorf("SaveSnapshot after Close: %v, want errClosed alone", err)
+	}
+	if err := l.Compact(); !errors.Is(err, errClosed) || errors.Is(err, ErrCorrupt) || errors.Is(err, ErrUnsafe) {
+		t.Errorf("Compact after Close: %v, want errClosed alone", err)
 	}
 }
