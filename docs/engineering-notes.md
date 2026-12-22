@@ -2261,6 +2261,20 @@ limit ignored, the checks skipped, no room for the hard state, the entry header
 counted short, the size not checked first, batches cut short, and the size check
 without the room for the hard state, with `>=`, and one byte short.
 
+### After the seventh review
+
+A seventh independent review found no blocker, 2 points to fix and 2 nits.
+
+1. **The second-signal kill could interrupt the marker.** Fixed: reverted (above).
+2. **Three refusals had test inputs but no planted fault** (a peer given twice, a
+   peer ID of 0, a failed log close). Fixed: a fault for each.
+3. **A replica started with a relative `-data` ran in the source directory** (nit).
+   Fixed: each test process runs in a temporary directory, and the refusal test
+   checks that a refused start made nothing in its data directory.
+4. **The marker's ID names the replica, not its group** (nit). Answered: Phase 1 has
+   one group; with sharding, two groups' replicas could share a node's tmpfs, and
+   the ID will carry the shard (in "Not yet").
+
 ### Not yet
 
 The node loop is not here yet: ticking, sending messages, applying committed commands to
@@ -3003,12 +3017,15 @@ stop.
    as new whatever its flag.
 3. **The magic numbers were said to come from `magic.h`** (nit): three come from
    out-of-tree sources and three from the file systems' own headers. Corrected.
-4. **A second signal was swallowed** (nit): after the first, the default is restored,
-   so a second kills a replica whose stop hangs on a failing disk. This has no test:
-   a hang can't be made to order here.
+4. **A second signal was swallowed** (nit). Changed, then changed back after the
+   seventh review: a second signal that killed the process could interrupt the
+   marker as it is written, which is worse. A replica whose stop hangs on a failing
+   disk is ended with SIGKILL; the marker's tmpfs copy is written before its disk
+   sync, so a kill there still leaves it in place for the boot.
 
 ### Not yet
 
 - Reporting an unreachable peer and a snapshot's outcome to Raft, with snapshots.
 - A snapshot larger than `MaxMessage` will need its own streamed transfer.
 - TLS between replicas, before any deployment off one machine.
+- The shard in the marker's ID, with sharding.

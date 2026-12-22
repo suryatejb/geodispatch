@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -51,6 +52,7 @@ type replica struct {
 	id                 uint64
 	raftAddr, apiAddr  string
 	data, tmpfs, peers string
+	cwd                string // the process's working directory
 	cmd                *exec.Cmd
 	out                *syncBuffer
 	exited             chan struct{}
@@ -99,6 +101,10 @@ func (r *replica) start(t *testing.T, extra ...string) {
 	args := append([]string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
 		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}, extra...)
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
+	if r.cwd == "" {
+		r.cwd = t.TempDir() // so that a relative path stays out of the source tree
+	}
+	cmd.Dir = r.cwd
 	cmd.Env = append(os.Environ(), asMain+"=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL} // gone with the test binary
 	r.out = &syncBuffer{}
@@ -271,6 +277,15 @@ func TestStartRefusesBadArguments(t *testing.T) {
 		r.start(t, append([]string{"-new"}, c.args...)...)
 		if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), c.says) {
 			t.Errorf("%v: exit %d, want 1 saying %q; output:\n%s", c.args, code, c.says, r.out)
+		}
+		data := c.args[len(c.args)-1]
+		if !filepath.IsAbs(data) {
+			data = filepath.Join(r.cwd, data)
+		}
+		for _, sub := range []string{"wal", "state"} {
+			if _, err := os.Stat(filepath.Join(data, sub)); c.args[0] == "-data" && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%v: the refused start made %s (%v)", c.args, sub, err)
+			}
 		}
 	}
 }
