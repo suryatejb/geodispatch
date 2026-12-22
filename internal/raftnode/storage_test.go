@@ -223,6 +223,7 @@ func TestReplicasRestartFromTheirLogs(t *testing.T) {
 			if len(longest) == 0 {
 				t.Fatal("nothing was committed")
 			}
+			t.Logf("%d proposed, %d committed, %d restarts", proposed, len(longest), restarts)
 			for _, m := range ms {
 				if !slices.EqualFunc(m.applied, longest, bytes.Equal) {
 					t.Fatalf("replica %d applied %d commands; another applied %d, or the same position differs", m.id, len(m.applied), len(longest))
