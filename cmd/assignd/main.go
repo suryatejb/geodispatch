@@ -3,7 +3,7 @@
 // Clients call AssignmentService on -listen; the replicas send each other Raft's
 // messages on the addresses in -peers.
 //
-// Every address defaults to 127.0.0.1. A replica is started with -new only the first
+// -listen defaults to 127.0.0.1; -peers has no default. A replica is started with -new only the first
 // time, when the group is created; after that it restarts from its log, and a lost log
 // refuses the start (a lost replica is replaced, not restarted empty).
 //
@@ -136,6 +136,12 @@ func run(ctx context.Context, o options) int {
 	bootID, err := bootmark.BootID()
 	if err != nil {
 		logf("%v", err)
+		return 1
+	}
+	// The marker's Check refuses a tmpfs directory that is relative or not on a tmpfs;
+	// a relative one is refused here already, before anything is made for it.
+	if !filepath.IsAbs(o.tmpfs) {
+		logf("-tmpfs-dir must be an absolute path")
 		return 1
 	}
 	if err := os.MkdirAll(o.tmpfs, 0o700); err != nil {

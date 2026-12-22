@@ -2786,7 +2786,9 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   exits with 1. `TestBadFlagExitsWith1`: so does one given a flag it does not know.
   `TestBadListenAddressIsRefused`: and one given `-listen :50061`.
   `TestStartRefusesBadArguments`: and one given an `-id` not in `-peers`, a relative
-  `-data`, or a `-data` on tmpfs (so the process itself runs the directory checks).
+  `-data`, a `-data` on tmpfs (so the process itself runs the directory checks), a
+  relative `-tmpfs-dir`, or a `-tmpfs-dir` on a disk (the marker's own check); a
+  refused start makes nothing in its directories.
 - `TestLogDirOnAVolumeRootIsRefused`: `/`, `/dev/shm` and a symlink to `/dev/shm`
   are refused; a directory inside a volume, one not made yet, and a symlink placed in
   `/dev/shm` that points inside a volume are accepted.
@@ -3042,6 +3044,23 @@ path where a known `wal.ErrUnsafe` exits without the marker.
 4. **"A kill leaves the marker" holds only once the failure is known** (nit). Said
    so: a stop that hangs before the log has reported anything leaves no marker,
    because nothing was known to be unsafe.
+
+### After the ninth review
+
+A ninth independent review found no blocker, 2 points to fix and 2 nits, and again no
+path where a known `wal.ErrUnsafe` exits without the marker.
+
+1. **`-tmpfs-dir` was not checked here.** Answered and tested: the marker's `Check`
+   (package bootmark) refuses a relative tmpfs directory or one not on a tmpfs, with
+   its own planted faults in that package. `run` now also refuses a relative one
+   before it makes the directory, and `TestStartRefusesBadArguments` covers both at
+   the process level.
+2. **Some checks had test inputs but no planted fault** (the 16-bit port bound, the
+   root check only on a directory that exists, each half of the root test). Fixed: a
+   fault for each.
+3. **`tmpfsDir` skipped the process tests without `/dev/shm`** (nit). Fixed: it
+   fails, as `diskTempDir` does.
+4. **The package comment said every address defaults to 127.0.0.1** (nit): fixed.
 
 ### Not yet
 

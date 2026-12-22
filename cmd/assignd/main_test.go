@@ -87,7 +87,7 @@ func tmpfsDir(t *testing.T) string {
 	t.Helper()
 	d, err := os.MkdirTemp("/dev/shm", "assignd-test-")
 	if err != nil {
-		t.Skipf("no /dev/shm: %v", err)
+		t.Fatalf("no /dev/shm, which the marker's tests need: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(d) })
 	return d
@@ -272,6 +272,8 @@ func TestStartRefusesBadArguments(t *testing.T) {
 		{[]string{"-id", "9"}, "-id 9 is not one of -peers"},
 		{[]string{"-data", "relative/dir"}, "-data must be an absolute path"},
 		{[]string{"-data", tmpfsDir(t)}, "not a local disk"},
+		{[]string{"-tmpfs-dir", "relative/shm"}, "-tmpfs-dir must be an absolute path"},
+		{[]string{"-tmpfs-dir", diskTempDir(t)}, "not on a tmpfs"},
 	} {
 		r := group(t, 1)[0]
 		r.start(t, append([]string{"-new"}, c.args...)...)
@@ -285,6 +287,11 @@ func TestStartRefusesBadArguments(t *testing.T) {
 		for _, sub := range []string{"wal", "state"} {
 			if _, err := os.Stat(filepath.Join(data, sub)); c.args[0] == "-data" && !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("%v: the refused start made %s (%v)", c.args, sub, err)
+			}
+		}
+		if c.args[0] == "-tmpfs-dir" && !filepath.IsAbs(c.args[1]) {
+			if _, err := os.Stat(filepath.Join(r.cwd, c.args[1])); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%v: the refused start made the directory (%v)", c.args, err)
 			}
 		}
 	}
