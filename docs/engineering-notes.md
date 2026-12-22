@@ -2288,9 +2288,9 @@ it.
   state), and only then records its rules. Recorded rules therefore mean the log was
   made before them, so a new start that finds rules but no log is a replica whose log
   is lost: it gets `ErrNoLog`, as a start that is not new does, and must be replaced.
-  A replica that has lost its log and its state directory both (one volume replaced,
-  say) can't tell that it ran before: only the operator keeps it from being started
-  as new under its old ID.
+  A replica that has lost its log and its rules file both (one volume replaced, say)
+  can't tell that it ran before: only the operator keeps it from being started as new
+  under its old ID.
   A replica that is not new opens its log (so a lost log gets `ErrNoLog`) and then
   checks its rules. A new replica bootstraps the group from `Peers`.
 - One goroutine owns Raft and the state machine. Each Ready is handled in this order:
@@ -2535,8 +2535,9 @@ could be started as new with the same rules, and would bootstrap an empty log. W
 an empty log it votes as if it had never acknowledged anything: in a group of three
 where it and the leader held a committed command, the leader's loss and its vote
 could elect the replica without the command, and the command would be overwritten.
-Now a new start that finds rules recorded first opens the log as not new, and gets
-`ErrNoLog` if there is none. Once the log's `Open` with `Create` returns, the log and
+Now a new start that finds rules recorded opens the log without creating it, and
+gets `ErrNoLog` if there is none (after the sixth review, in one open; at first by a
+probe before the real open). Once the log's `Open` with `Create` returns, the log and
 its directories survive a power cut (the log's `TestCreateIsAtomic`, which creates it
 under missing parents too), and the rules are written only after that, so recorded
 rules with no log can only mean a lost log. `TestStartRefusals` starts such a replica
@@ -2544,10 +2545,14 @@ as new: `ErrNoLog`, and no log is made.
 
 The smaller points:
 
+- A start cut short in the middle of Raft's first `Persist` would leave entries
+  without their hard state. A new group's first state (its configuration entries and
+  hard state) fits in one frame, so `SaveAll` writes it as one `Save`, which the log
+  keeps whole or not at all. Anticipated, not yet encountered; no test covers it.
 - That a new start refused with `ErrNotNew` changes nothing in the log was a property
   of the storage, not checked here. `TestStartRefusals` now compares the names and
   bytes of the log's files before and after each refused new start: with the rules
-  recorded (through the probe) and with them missing.
+  recorded and with them missing.
 
 ### After the fifth review
 
@@ -2555,8 +2560,8 @@ A fifth independent review, of the fourth fix, found no blocker and four things 
 fix, all fixed:
 
 1. The notes and `Config.New`'s comment said a lost log always refuses a start; that
-   holds only while the state directory survives. Both now say that a replica that
-   lost both can't tell, and only the operator stops it being started as new.
+   holds only while the rules file survives. Both now say that a replica that lost
+   both can't tell, and only the operator stops it being started as new.
 2. The before-and-after check of the log's files did not cover the refused start that
    goes through the probe; it now does.
 3. The claim that recorded rules imply a durable log rested on the log's creation
@@ -2565,12 +2570,32 @@ fix, all fixed:
    (its lock held) would have told the operator to replace a healthy replica. The
    advice now comes only with `ErrNoLog`.
 
-The probe closes the log before the real open; a process that takes the lock in
-between makes that open fail, which the comment now says.
-- A start cut short in the middle of Raft's first `Persist` would leave entries
-  without their hard state. A new group's first state (its configuration entries and
-  hard state) fits in one frame, so `SaveAll` writes it as one `Save`, which the log
-  keeps whole or not at all. Anticipated, not yet encountered; no test covers it.
+I also added, on my own, a sentence on the probe: it closes the log before the real
+open, and a process that takes the lock in between makes that open fail. (The sixth
+review showed that this claimed too much; see there.)
+
+### After the sixth review
+
+A sixth independent review, of the fifth round of fixes, found no blocker and two
+things to fix:
+
+1. A bullet of the fourth review's section had slipped under the fifth's heading; it
+   is back in its place.
+2. No test had a log directory that exists but is empty, which is what a replaced
+   volume looks like. `TestStartRefusals` now starts such a replica, new and not new,
+   with its rules recorded: `ErrNoLog` both times, and nothing is written there.
+
+The smaller points:
+
+- The probe opened the log, closed it, and opened it again; a directory wiped in
+  between (no lock is needed for that) would have been created afresh and started
+  empty. There is now one open: a new start that finds its rules recorded opens the
+  log without creating it, and requires it to hold no state.
+- The narrower "replace it" advice was pinned by no test. `TestStartRefusals` now
+  checks that a second start while the replica runs is refused without it, and that
+  the lost-log refusal gives it.
+- What a lost log can't stop is now said as "its log and its rules file", not its
+  whole state directory: losing the file alone is enough.
 
 ### Not yet
 

@@ -38,10 +38,10 @@ type Config struct {
 	Peers []uint64 // every replica of the group, this one included
 	// New says the replica is joining for the first time: only then is its log
 	// created, and the group bootstrapped with Peers. A replica that has run before is
-	// never started as new (ErrNotNew); one whose log is lost while its state
-	// directory survives gets ErrNoLog, as new or not, and must be replaced. A replica
-	// that has lost both can't tell that it ran before: only the operator keeps it from
-	// being started as new under its old ID.
+	// never started as new (ErrNotNew); one whose log is lost while its rules file
+	// survives gets ErrNoLog, as new or not, and must be replaced. A replica that has
+	// lost both can't tell that it ran before: only the operator keeps it from being
+	// started as new under its old ID.
 	New bool
 	// LogDir is the write-ahead log's directory. StateDir holds the replica's other
 	// state: the timing rules it was created with. Neither may be inside the other.
@@ -183,33 +183,25 @@ func Start(cfg Config) (*Node, error) {
 	// A new replica first compares its rules with any recorded (other rules refuse the
 	// start before a log is made), then creates its log (a log that holds state
 	// refuses it, ErrNotNew), and only then records its rules. So recorded rules mean
-	// the log was created, and synced, before them: a new start that finds rules but no
-	// log is a replica whose log is lost, and it is refused (ErrNoLog), since starting
-	// it empty would let it vote as if it had never acknowledged anything. A start cut
-	// short before Raft's first state reaches the log can be done again as new: the
-	// log holds nothing yet. A replica that is not new opens its log first, so that one
+	// the log was created, and synced, before them: a new start that finds its rules
+	// recorded opens the log without creating it, and one that finds no log is a
+	// replica whose log is lost. It is refused (ErrNoLog), since starting it empty
+	// would let it vote as if it had never acknowledged anything. A start cut short
+	// before Raft's first state reaches the log can be done again as new: the log
+	// holds nothing yet. A replica that is not new opens its log first, so that one
 	// whose log is lost gets ErrNoLog, whatever else it lost.
+	create := cfg.New
 	if cfg.New {
 		missing, err := compareRules(cfg.StateDir, cfg.Rules)
 		if err != nil {
 			return nil, err
 		}
-		if !missing {
-			// The probe closes the log before the real open below; a process that takes
-			// the log's lock in between makes that open fail, never see a stale log.
-			probe, err := OpenStorage(cfg.FS, cfg.LogDir, false)
-			if errors.Is(err, ErrNoLog) {
-				return nil, fmt.Errorf("%w (its rules are recorded, so it has run before: replace it)", err)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if err := probe.Close(); err != nil {
-				return nil, err
-			}
-		}
+		create = missing
 	}
-	st, err := OpenStorage(cfg.FS, cfg.LogDir, cfg.New)
+	st, err := openStorageAs(cfg.FS, cfg.LogDir, wal.Options{Create: create}, cfg.New)
+	if cfg.New && !create && errors.Is(err, ErrNoLog) {
+		return nil, fmt.Errorf("%w (its rules are recorded, so it has run before: replace it)", err)
+	}
 	if err != nil {
 		return nil, err
 	}

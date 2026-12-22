@@ -502,6 +502,9 @@ func TestStartRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { s, _ := n.Status(); return s.IsLeader })
+	if _, err := Start(cfg); err == nil || strings.Contains(err.Error(), "replace it") {
+		t.Fatalf("a second start while the replica runs: %v, want a refusal that does not say to replace it", err)
+	}
 	if err := n.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -526,11 +529,24 @@ func TestStartRefusals(t *testing.T) {
 		t.Fatalf("no log: %v, want ErrNoLog", err)
 	}
 	lost.New = true // its rules are recorded: it has run before
-	if _, err := Start(lost); !errors.Is(err, ErrNoLog) {
-		t.Fatalf("no log, started as new with its rules recorded: %v, want ErrNoLog", err)
+	if _, err := Start(lost); !errors.Is(err, ErrNoLog) || !strings.Contains(err.Error(), "replace it") {
+		t.Fatalf("no log, started as new with its rules recorded: %v, want ErrNoLog, and the advice to replace it", err)
 	}
 	if _, err := os.Stat(lost.LogDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the refused new start made a log: %v", err)
+	}
+	// A replaced volume: the log's directory is there, and empty.
+	if err := os.Mkdir(lost.LogDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, isNew := range []bool{false, true} {
+		lost.New = isNew
+		if _, err := Start(lost); !errors.Is(err, ErrNoLog) {
+			t.Fatalf("an empty log directory, new %v, its rules recorded: %v, want ErrNoLog", isNew, err)
+		}
+		if names := dirFiles(t, lost.LogDir); len(names) != 0 {
+			t.Fatalf("the refused start wrote %v into the empty log directory", names)
+		}
 	}
 	rules := filepath.Join(cfg.StateDir, rulesFile)
 	saved, err := os.ReadFile(rules)
