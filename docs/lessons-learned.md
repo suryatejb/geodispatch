@@ -7,6 +7,10 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - [Finding k vehicles is not a reason to stop searching](#finding-k-vehicles-is-not-a-reason-to-stop-searching)
 - [The spatial library no longer needs a C compiler](#the-spatial-library-no-longer-needs-a-c-compiler)
 - [A duplicate and a late update are not errors](#a-duplicate-and-a-late-update-are-not-errors)
+- [Latency must be measured from when a request was due](#latency-must-be-measured-from-when-a-request-was-due)
+- [A wait loop that waited for itself](#a-wait-loop-that-waited-for-itself)
+- [A mutex profile blames whoever ends the wait](#a-mutex-profile-blames-whoever-ends-the-wait)
+- [A wait for a free slot that outlived the run](#a-wait-for-a-free-slot-that-outlived-the-run)
 
 ## Phase 0
 
@@ -58,3 +62,79 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **Takeaway:** a counter means something only if it separates the expected from the
   wrong.
 
+### Latency must be measured from when a request was due
+
+- **Status:** Caught before it happened.
+- **Problem:** a load generator that measures from the moment it sends hides server stalls.
+  In a run with a planted 200 ms pause every 5 seconds, p99 from the send time was 3.5 ms;
+  from the scheduled time it was 155 ms, close to the 150 ms that arithmetic predicts.
+- **Why it happens:** when the server stalls, requests in flight pile up to the generator's
+  limit and it stops sending. The waiting requests leave late and come back quickly, so
+  their own round trip looks fine. This happens only when that limit is hit; below it, both
+  measures show the stall.
+- **How it was found:** it is a known trap (coordinated omission), so the generator was
+  built to record both measures, and the planted pause shows the difference.
+- **Fix:** every request has a scheduled time, and latency starts there.
+- **Prevention:** a run is valid only if the generator sent at least 99% of its scheduled
+  requests before the stop time (the rule counts what was sent, not how late it went out;
+  lateness shows in the latency from the scheduled time). A starved run is marked invalid.
+- **Who did what:** I set the requirements: open loop, the 99% rule, and the pause proof. An
+  AI tool wrote the load generator and its tests.
+- **Takeaway:** a latency number is only as honest as the clock it starts from.
+
+### A wait loop that waited for itself
+
+- **Status:** Encountered.
+- **Problem:** a local command started a test in the background and then waited for it with
+  `while pgrep -f "tags long"; do sleep 2; done`. The test finished in about 21 seconds. The
+  loop never ended, and about 8 minutes were lost before it was stopped.
+- **Why it happened:** `pgrep -f` searches whole command lines. The loop ran inside
+  `bash -c '...'`, whose own command line contains the text `tags long`, so the search
+  always found the shell doing the waiting.
+- **How it was found:** the command ran into its time limit, while the test's saved output
+  showed that it had passed long before.
+- **Fix:** the loop was stopped, and later commands use the shell's own `wait`, which waits
+  for the processes that shell started.
+- **Prevention:** wait for a process by its ID, never by searching for its name, and give
+  every wait a time limit.
+- **Who did what:** an AI tool wrote the loop, found the cause and stopped it. I asked for
+  the lesson to be recorded.
+- **Takeaway:** a check that can match itself always finds something.
+
+### A mutex profile blames whoever ends the wait
+
+- **Status:** Encountered.
+- **Problem:** with a planted reader holding the index's read lock for 50 ms every second,
+  I expected Go's mutex profile to blame that reader. It charged it only 1.4 s of 25.2 s of
+  waiting, and 23.8 s to updates releasing the lock.
+- **Why it happens:** the profile charges each wait to the unlock that ends it. The slow
+  reader ends one writer's wait per hold. Everything queued behind that writer is let go by
+  the writers themselves.
+- **How it was found:** I wrote down the expected result before the run, and the profile
+  didn't match it. The expected time for the reader, 30 holds of about 47 ms, did match.
+- **Fix:** none needed in the code. The notes say the profile shows where time is lost
+  waiting, not who started the queue.
+- **Prevention:** before changing the lock, I read the profile for which lock the waiting
+  is on, not for which function to blame.
+- **Who did what:** I required the planted-reader proof and the saved profile. An AI tool
+  wrote the planted reader, ran it and explained the profile.
+- **Takeaway:** a profile answers a narrower question than it seems to. Planting a known
+  cause shows which question it answers.
+
+### A wait for a free slot that outlived the run
+
+- **Status:** Encountered.
+- **Problem:** when the generator's in-flight limit was reached, it waited for a slot to
+  come free with no time limit. Against a server that stopped answering, that wait lasted
+  until a request's own 10 s deadline, past the end of the run.
+- **Why it happens:** a slot comes back only when a reply does, or when a request gives up.
+  The wait was written for a slow server, not for one that never answers.
+- **How it was found:** a new test runs the generator against a server that never answers,
+  and expects it to stop soon after the drain. It hung instead.
+- **Fix:** the wait for a slot ends at the stop time, and the requests not sent count as
+  unsent, with the time they had waited.
+- **Prevention:** every wait in the generator has a limit tied to the run's own timeline,
+  and the test with a server that never answers stays.
+- **Who did what:** an automated review asked for tests of the run with a stalled server.
+  An AI tool wrote the test, found the cause and fixed it.
+- **Takeaway:** test against a server that never answers, not only a slow one.

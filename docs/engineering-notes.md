@@ -381,6 +381,254 @@ whole run. I haven't changed the test, its size or the time limit.
   `/usr/bin/time -v` and are saved with the evidence.
 - **Not yet done:** the load generator (PR 4) and the baseline measurements (PR 5).
 
+## 2026-12-20: Phase 0, the load generator
+
+### What it does
+
+`cmd/loadgen` sends open-loop load to `indexd`: every request has a time fixed in advance,
+and goes out then whatever the server does. Latency is measured from that scheduled time.
+The time from the actual send is recorded too, only to show what it would hide.
+
+- **Fleet:** N vehicles in GeoPulse's area (112.40 km²), each with a heading and a speed
+  up to a top speed (flag), changing a little at each update. A vehicle reaching an edge
+  turns back. Every update has the next sequence number and the real time it was made.
+- **Hot spots:** a share of vehicles, and a share of query points, are placed around a few
+  hot spots whose popularity falls with rank (Zipf); the rest are spread evenly. Count,
+  exponent, shares and spread are flags. The seed fixes the fleet and the query points.
+- **Rates:** updates per second (sent in batches of a fixed size, a flag) and queries per
+  second, evenly spaced. An optional rush hour ramps both up to a peak and down again.
+- **Validity:** a run counts only if each stream sent at least 99% of what it scheduled
+  after the warm-up. The result says `"valid": false` otherwise, and the command exits 3.
+  The number of requests in flight per stream is bounded; every time the bound is hit is
+  counted, and the request waits, with the wait included in its latency.
+- **Output:** one JSON file per run (the whole configuration, seed, git commit, Go version,
+  CPUs, rates, p50/p90/p99/p99.9/max per call) and an HDR histogram log, written to the
+  evidence folder outside the repository by default.
+- [loadtest.sh](../tools/loadtest.sh) starts a fresh `indexd` and the generator, each
+  pinned to its own CPUs with `taskset`, stops both within 2 minutes, and writes the
+  pinning into the result.
+
+Evenly spaced arrivals were chosen over random ones, so that the generator adds no noise of
+its own to the measured latency. Random arrivals can be added for the baseline if wanted.
+
+### Proof that it sees a stalled server
+
+`indexd` built with `-tags faultinject` can pause all request handling, here for 200 ms
+every 5 seconds. A normal build doesn't contain this code; a test checks the symbol table of
+both builds. Two 30-second runs, 5 s warm-up, 10,000 vehicles, 2,000 updates per second in
+batches of 100, 500 queries per second with k = 10, at most 16 requests in flight per
+stream, `indexd` on CPUs 0 to 3 and the generator on CPUs 4 to 7 of 16:
+
+| Run | p99 from scheduled time | p99.9 from scheduled time | p99 from send time | p99.9 from send time | In-flight limit hits | Valid |
+|---|---|---|---|---|---|---|
+| No pause | 1.7 ms | 2.5 ms | 0.9 ms | 1.7 ms | 0 | yes |
+| Pause 200 ms every 5 s | 155 ms | 198 ms | 3.5 ms | 198 ms | 511 | yes |
+
+These are FindNearest numbers from runs on 2026-12-21, built from commit `7e447fd` with no
+uncommitted changes. A first pair of runs, before the code was committed, gave 156 ms and
+198 ms from the scheduled time.
+
+**What to expect.** Requests are evenly spaced, so a pause of D = 200 ms every T = 5 s
+catches D / T = 4% of them. One that is due u after the pause begins waits D - u. The share
+of all requests that wait longer than x is therefore (D - x) / T, and the latency at
+quantile q is the x for which that share is 1 - q:
+
+    x = D - (1 - q) * T
+    p99:    200 ms - 0.01  * 5,000 ms = 150 ms
+    p99.9:  200 ms - 0.001 * 5,000 ms = 195 ms
+
+The measured 155 ms and 198 ms are 5 ms and 3 ms above that. The formula leaves out the
+normal latency, the generator's own lag (1.1 ms at p99 without the pause), and the time to
+work off the queue after a pause, which likely explain the difference.
+
+**The contrast with send time appears only when the in-flight limit is hit.** At 500
+queries per second, the limit of 16 fills about 32 ms into a pause. The generator then
+waits, and the later requests leave after the pause, so their own round trip looks fast.
+Only the requests already in flight see the pause in full: 16 in each of 5 pauses, 80 of
+12,500 or 0.64%. That is less than 1%, so the send-time p99 misses the pause, and more than
+0.1%, so the send-time p99.9 still shows it. The update stream, at 20 batches per second,
+never hit the limit, and both of its measures rose together, to 143 ms and 142 ms at p99.
+With a limit too large to be hit, the queries would behave the same way.
+
+### Proof that a starved generator is caught
+
+The generator on one CPU, asked for 400,000 queries per second for 15 seconds, sent 4.89%
+of its schedule (from the same commit, 2026-12-21). The run is marked invalid and the
+command exits 3. Its numbers (a p99 lag of 11.4 s) are the generator's, not the server's.
+
+The three results are saved outside the repo, in my evidence folder
+(`%LOCALAPPDATA%\geodispatch\evidence\2026-12-21`), as `loadgen-*.json` and `.hlog`, and
+the first, uncommitted runs in `evidence\2026-12-20` there. These are proof runs only. The
+baseline comes in the next pull request.
+
+## 2026-12-20: end of the load-generator session
+
+- **CI:** green on all four pull requests. Go is now installed in CI from `go.mod` and
+  checked against `tools/go.sha256`. The concurrency test runs in its own job: 8 min 46 s
+  to 8 min 48 s of a 40-minute limit. The main test job now takes under 2 minutes.
+- **Local memory:** WSL had about 6.4 GB available before each heavy step. The largest
+  peak was the vulnerability scan, at about 1.07 GB. A load-generator proof run (server and
+  generator together) peaked at 269 MB, and the race-detector tests at 269 MB.
+- **Next:** the baseline. Before it, decide whether update latency under query load needs
+  a change to the index's single lock: the concurrency test showed writers waiting behind
+  readers on 2 cores.
+
+## 2026-12-21: decided before the baseline
+
+Written down before any baseline run, so the results can't influence the rules.
+
+### What would justify changing the index lock
+
+The index has one read-write lock, and on 2 cores a test showed writers waiting behind
+readers. I measure first, and change the lock only if the baseline shows one of these:
+
+1. **Updates don't keep up:** with queries running, less than 99% of the scheduled updates
+   are sent, although the same update rate without queries reaches 99%.
+2. **Updates get much slower:** the p99 update latency with queries running is more than 3
+   times the p99 without them, at the same update rate, **and** more than 5 ms. Both must
+   hold. Each side is the median of three runs.
+
+The 5 ms minimum is there because 3 times a very small number is still a small number. The
+outline sets no target for update latency, so I chose 5 ms.
+
+If neither happens, the single lock stays, and the numbers are recorded as the reason.
+
+How it is measured:
+
+- **With and without queries, on two settings:** `indexd` on its normal CPUs, and limited to
+  2 CPUs, where the problem showed up. The result records which setting triggers the rule,
+  if either does.
+- **The server's own call times decide the second condition**
+  (`geodispatch_rpc_duration_seconds`). The generator's numbers are reported beside them.
+  They contain the generator's own lag, about 1 ms at p99, on both sides, which makes the
+  ratio look smaller than it is.
+- **The server's timer must see lock waits:** shown before the baseline, with a planted
+  reader that holds the lock (see "Does the server's timer see lock waits?" below).
+- **Enough calls:** at least 5,000 update calls in the measured part of every run of this
+  rule (not of the other baseline settings), so that 50
+  of them lie above the p99. Updates go in batches, so the measured time must be at least
+  5,000 × batch size ÷ update rate: 50 s for 10,000 updates/s in batches of 100. If the batch
+  size changes, the runs get longer. Every run stops after 2 minutes; if a setting would need
+  more than that, I ask first.
+- **Mutex profile in every run of the rule:** `indexd -mutex-profile-rate 1`, with and without
+  queries alike, so both sides are measured the same way, and the profile is saved as evidence.
+- **No held-back updates:** if the update stream hits its in-flight limit, the server's times
+  are too low (see below). The rule is then **inconclusive** for that setting, not passed, and
+  the mutex profile is what I look at instead.
+- **The cause is checked:** two CPUs shared with queries slow updates down even without a
+  lock. If the rule triggers, I look at the mutex profile before changing anything, to see
+  whether the time really goes into waiting for the index lock.
+
+### Arrival timing
+
+The baseline uses evenly spaced requests. In addition, three runs at k = 10 use random
+arrivals (Poisson, each with its own fixed seed), because real requests come in bursts and
+even spacing never does. The 99% validity rule applies to them too.
+
+## 2026-12-21: random arrivals, and the server's own times
+
+### Poisson arrivals
+
+`loadgen -arrivals poisson` draws the request times from the seed; even spacing stays the
+default. The tests check:
+
+- the number of requests, within 4 standard deviations of rate × time, for five seeds;
+- the gaps against the exponential distribution (Kolmogorov-Smirnov test), and that each gap
+  is independent of the one before;
+- the rate in each quarter of a rush hour;
+- that the same seed gives the same schedule, and another seed a different one;
+- that a generator that falls behind is marked invalid.
+
+A test that can't fail shows nothing, so the gap test must also reject three wrong schedules:
+even spacing, random gaps with the right mean but the wrong shape, and a rate that is 5% off.
+
+A seed gives its own number of requests: 496.7 per second instead of 500 in the run below.
+The 99% rule compares what was sent with what that seed scheduled.
+
+### Server times precise enough to decide with
+
+The histogram in `indexd` had buckets that double in width. A p99 read from it can be wrong
+by up to a factor of 2, which is no use for a rule about a factor of 3. The buckets are now
+19% apart. The result gives each percentile with the limits of its bucket.
+
+The generator reads the histogram at the end of the warm-up and at the end of the run, and
+reports only the calls in between.
+
+### Check runs
+
+20 seconds each, the first 5 left out, from commit `d251f02` with no uncommitted changes:
+10,000 vehicles, 2,000 updates/s in batches of 100, 500 queries/s at k = 10, at most 16 in
+flight per stream, `indexd` on CPUs 0–3 and the generator on 4–7. All three were valid. These
+check the tools; they are not the baseline. FindNearest:
+
+| Run | p99, scheduled time | p99, server | p99.9, scheduled time | p99.9, server |
+|---|---|---|---|---|
+| Even spacing | 1.6 ms | 0.15 ms | 2.6 ms | 0.36 ms |
+| Poisson | 2.0 ms | 0.21 ms | 3.0 ms | 0.60 ms |
+| Even, with a 200 ms pause every 5 s | 158 ms | 0.41 ms | 199 ms | 199 ms |
+
+The last row shows what the server's times can't see. During a pause only the 16 requests in
+flight wait inside the server. The others wait in the generator, so they never reach the
+server's clock: its p99 says 0.41 ms while the p99 from the scheduled time is 158 ms. The
+server's times are right for comparing time spent on the lock, but they are no measure of
+what a client sees, and only hold if requests aren't being held back.
+
+Update calls were too few here for a useful p99 (about 300 per run), which is why the lock
+rule asks for 5,000 in each of its runs.
+
+## 2026-12-21: does the server's timer see lock waits?
+
+The lock rule is decided on the server's own call times, so they must include time spent
+waiting for the index lock. To show it, a build with the `faultinject` tag can hold the
+index's read lock at intervals, as a slow query would (`-fault-read-hold-every`,
+`-fault-read-hold-for`). A normal build doesn't contain it; a test checks the symbol table.
+
+Two tests under the tag (run in CI) check that an update waits for a held lock, and that the
+server's call time includes that wait. With the hold made to take no lock, both fail.
+
+### Prediction, written before the run
+
+The lock is held for 50 ms every second. An update arriving at a random moment finds it
+held with probability 5%, and then waits between 0 and 50 ms, evenly spread. So the share
+of updates waiting longer than w is (50 ms − w) / 1,000 ms, which gives a p99 wait of 40 ms
+and a p99.9 wait of 49 ms, on top of the normal call time.
+
+### Result
+
+35 s runs, the first 5 left out, from commit `ec19aa2` with no uncommitted changes: 10,000
+vehicles, 2,000 updates/s in batches of 10 (6,000 update calls measured), 500 queries/s at
+k = 10, `indexd` on CPUs 0–3 and the generator on 4–7, mutex profile on in both runs. Both
+runs were valid, and the update stream never hit its in-flight limit.
+
+| UpdateLocations | Server p99 | Server p99.9 | Generator p99 | Generator p99.9 |
+|---|---|---|---|---|
+| Without the holds | 0.12 ms | 0.21 ms | 1.6 ms | 2.0 ms |
+| Holding the read lock 50 ms every 1 s | 40.2 ms | 50.0 ms | 40.5 ms | 49.1 ms |
+| Predicted with the holds | 40 ms + 0.1 | 49 ms + 0.2 | | |
+
+The server's p99 rose by 40.1 ms, as predicted. Its bucket at p99 spans 36.2 to 43.1 ms.
+So the server's timer sees lock waits, and the baseline can use it for the rule.
+
+Queries waited too: FindNearest's server p99 rose from 0.13 ms to 37.3 ms, although
+queries only read. Go's read-write lock makes new readers wait once a writer is waiting,
+so one slow reader holds up the next writer, and every reader after it.
+
+### What the mutex profile shows
+
+I expected the profile to blame the planted reader. It didn't. Of 25.2 s of waiting in the
+measured 29.5 s, it charges 1.4 s to the reader (`HoldReadLock`) and 23.8 s to updates
+releasing the lock (`Index.Apply`).
+
+Go charges a wait to whoever's unlock ends it. The reader ends only the first waiting
+update's wait at each hold: 30 holds of about 47 ms, which is the 1.4 s. The updates queued
+behind that one, and the queries queued behind them, are let go by the updates' own unlocks,
+so those waits are charged to `Apply`. Without the holds, the profile showed 19 ms of waiting
+in all.
+
+So the profile shows *where* time is lost to waiting, here the index lock, but not *who
+started* the queue. That is enough for the check the rule needs: whether time goes into
+waiting for the index lock at all.
+
 ## 2026-12-22: foundations, changes after an automated review
 
 An automated review of the foundations pull request found these, and they are fixed here:
@@ -519,3 +767,118 @@ Answered rather than changed:
 - **Whole requests are refused for:** a batch over 1,000; k outside 1 to 100; and, for
   queries, a missing or invalid position (`invalid_position`), which the list above left out.
 
+
+## 2026-12-22: the load generator, changes after an automated review
+
+An automated review of the load generator's pull request found 17 problems. The most
+serious: when the server stalled, its slowest requests could disappear from the results.
+These are fixed here:
+
+- **Every measured request is now in the latency from the scheduled time:**
+  - A failed request counts with the time it took to fail.
+  - A request still unanswered when the run gives up on it, or never sent before the stop
+    time, counts with the time it had waited by then. These are lower bounds, counted in
+    the result as `censored`. Before, all of these were left out, and up to 1% of the
+    schedule could go unsent with no trace in the percentiles: the requests that would have
+    waited longest.
+  - A test checks that the histogram holds exactly one value per measured request, with a
+    server that never answers.
+- **A run is valid only if** every stream sent at least 99% of its schedule, every
+  measured request got an OK reply, and the server rejected no update as invalid. The
+  result lists what failed in `invalid_because`. Before, a run with failed requests could
+  still come out valid.
+- **Updates the server drops** as not newer than the stored one are recorded, not counted
+  against the run. The server checks the seq under the write lock, so a dropped update
+  still takes the lock, and the write load on it is the same.
+- **The end of a run:**
+  - Each request has a 10 s deadline, and the generator waits 15 s for replies after the
+    last send, so that normally every request ends by its own deadline first.
+  - After that, what is left is cancelled, and the generator waits for all of it before
+    reading any result. Before, results could be read while requests were still writing
+    them (a data race).
+  - Unanswered requests are counted for their own stream; before, every stream got one.
+  - Waiting for a free in-flight slot now ends at the stop time. A test with a server that
+    never answers found that, without it, the generator waited for a request's own deadline
+    before it could stop (see the lessons).
+- **Settings are checked before the run:**
+  - rates must be numbers of zero or more;
+  - the rush-hour peak must be at least the base rate;
+  - a rush hour needs a positive rate, or none at all;
+  - `-vehicles` must be at least `-batch`.
+
+  Before, `-rush-hour -query-rate 0` (the "without queries" side of the lock rule) made the
+  schedule loop until memory ran out. A peak factor below 1 made the random arrivals come
+  at the peak rate throughout. The schedules now refuse invalid settings themselves, too.
+- **Evenly spaced streams start at a random phase,** drawn from the seed. At 2,000 queries
+  and 100 update batches per second, both starting at 0, every 20th query was due at the
+  same moment as a batch, so how often they met was fixed rather than sampled. Random
+  arrivals are unchanged, so earlier Poisson runs repeat exactly.
+- **Counted for the measured window only:** waits for a free slot and lateness. The lock
+  rule calls a setting inconclusive when updates are held back, and connecting to the server
+  slows the first requests. The warm-up's slot waits are reported apart.
+- **Per-second counts** of calls due, calls sent and OK replies, for the whole run, warm-up
+  included. They are what the "schedule vs achieved rate" chart needs.
+- **The server describes itself.** `indexd` now reports `geodispatch_server_info`. Its
+  labels give:
+  - the resolution, the fault injection, the mutex-profile rate and the shutdown drain;
+  - GOMAXPROCS, the CPUs it may run on (read from the process), the commit and the Go
+    version.
+
+  The generator saves these in the result, with the server's counts of applied, rejected
+  and dropped updates. It refuses a server that doesn't report them, or whose description
+  changes during the run. Before, the server's settings were only in a free-text note.
+- **`tools/loadtest.sh`:**
+  - It works out its time limits from `-duration`, which must be given in whole seconds.
+    Before, a fixed 2-minute limit could kill the server in the middle of a long run.
+  - It fails if the server isn't running at the end, or doesn't stop cleanly.
+  - It keeps the generator's own exit status.
+  - It saves the server's output beside the result.
+- **Smaller fixes:**
+  - Latencies are rounded up to whole microseconds, not down.
+  - Lateness is reported in fractions of a millisecond.
+  - The result says that update rates are in calls of N updates.
+  - The path-wide lint exclusion for seeded random numbers is replaced by a comment on each
+    seeded source.
+- **Tests that depended on timing:** the two lock-wait tests slept 10 ms and hoped the
+  planted reader had the lock by then. The reader now reports when it has the lock, and the
+  tests measure from that moment. If the test itself is too slow to issue its call in time,
+  it skips, and CI fails on any skipped test, so it can't pass by accident.
+- **New tests:**
+  - a call in progress at SIGTERM finishes, and the server then stops cleanly (with the
+    pause fault holding the call);
+  - only the mutex profile is served on the metrics address, and only when asked for;
+  - the server info is right;
+  - the server's percentile is interpolated exactly within a bucket;
+  - bucket bounds must match between the two reads;
+  - the generator's settings check.
+
+### Does the server's timer still see lock waits?
+
+The server now times calls with a gRPC stats handler instead of an interceptor, so that
+requests it can't decode are timed too. So I repeated the check from 2026-12-21 with the
+same settings, from commit `eb7f6a5` with no uncommitted changes. Both runs were valid,
+with no in-flight hits, and 6,000 update calls were measured in each.
+
+| UpdateLocations | Server p99 | Server p99.9 | Generator p99 | Generator p99.9 |
+|---|---|---|---|---|
+| Without the holds | 0.17 ms | 0.37 ms | 1.6 ms | 2.3 ms |
+| Holding the read lock 50 ms every 1 s | 43.1 ms | 51.0 ms | 44.0 ms | 51.6 ms |
+| Predicted with the holds | 40 ms + 0.2 | 49 ms + 0.4 | | |
+
+The server's p99 lies in the bucket from 36.2 to 43.1 ms, as on 2026-12-21. The new timer
+sees lock waits too. The results are in my evidence folder (outside the repo,
+`evidence\2026-12-22`, `loadgen-*-lockwait-*.json`), with the mutex profiles.
+
+### Answered rather than changed
+
+- **The fault-injection step in CI could run no test** if the tests were renamed. The test
+  gate fails when no test passed. A proof renames them and the step fails.
+- **Importing `net/http/pprof`** registers every profile on Go's default HTTP mux. `indexd`
+  never serves that mux, and a test now checks that `/debug/pprof/heap` and the others
+  answer 404.
+- **Results in `bench/`:** the baseline's pull request saves the results its charts are
+  drawn from.
+- **Two batches for the same vehicle in flight at once** can arrive out of order. Then the
+  server drops the older one, which the result now counts. Each vehicle comes round once
+  per `vehicles ÷ batch` calls, a full second at the default rate, so it happens only when
+  a call is held up that long.

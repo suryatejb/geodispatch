@@ -117,6 +117,34 @@ func TestSmoke(t *testing.T) {
 	}
 }
 
+// TestFaultInjectionOnlyWithItsTag checks that the faults exist in a build with the
+// faultinject tag and in no other build.
+func TestFaultInjectionOnlyWithItsTag(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	symbols := func(tags ...string) string {
+		bin := filepath.Join(t.TempDir(), "indexd")
+		args := append([]string{"build", "-o", bin}, tags...)
+		if out, err := exec.CommandContext(ctx, "go", append(args, ".")...).CombinedOutput(); err != nil {
+			t.Fatalf("build %v: %v\n%s", tags, err, out)
+		}
+		out, err := exec.CommandContext(ctx, "go", "tool", "nm", bin).CombinedOutput()
+		if err != nil {
+			t.Fatalf("nm: %v", err)
+		}
+		return string(out)
+	}
+	normal, tagged := symbols(), symbols("-tags", "faultinject")
+	for _, sym := range []string{"main.pauseRequests", "index.(*Index).HoldReadLock"} {
+		if strings.Contains(normal, sym) {
+			t.Errorf("a normal build contains the fault injection %s", sym)
+		}
+		if !strings.Contains(tagged, sym) {
+			t.Errorf("the faultinject build lacks %s, so the check above proves nothing", sym)
+		}
+	}
+}
+
 // Nothing is reachable from other machines unless asked for.
 func TestDefaultsAreLoopback(t *testing.T) {
 	o := defineFlags(flag.NewFlagSet("indexd", flag.ContinueOnError))

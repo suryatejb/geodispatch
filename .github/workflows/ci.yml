@@ -1,7 +1,7 @@
 # GeoDispatch CI: no AWS access and no secrets. The jobs run in parallel.
 #
-#   test      every test without a build tag, with the race detector; a failed or skipped
-#             test fails the job
+#   test      every test without a build tag, with the race detector, then the tests that
+#             need the faultinject tag; a failed or skipped test fails the job
 #   long      tests built with the "long" tag (slow on small machines), race detector on,
 #             through the same gate
 #   fuzz      every fuzz target for 30 seconds; fails if there is none to run
@@ -55,6 +55,8 @@ jobs:
       - uses: ./.github/actions/go
       - name: Test, and fail on any skipped test
         run: go test -race -json ./... | go run ./tools/testgate
+      - name: Fault-injection tests (faultinject tag), and fail on any skipped test
+        run: go test -race -tags faultinject -run 'LockWait|HeldReadLock|FaultInjection' -json ./... | go run ./tools/testgate
       - name: Keep the failing inputs, so the failure can be replayed
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
