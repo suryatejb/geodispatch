@@ -213,7 +213,9 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   as a regression case.
 - **Prevention:** what goes into a replicated log is validated whole, not field by field,
   and the encoder refuses whatever the decoder would.
-- **Who did what:** an AI tool wrote the state machine and the fuzz target, and fixed it.
+- **Who did what:** an AI tool wrote the state machine and the fuzz target, and fixed the
+  bug; an automated review found the encoder half. None of these choices were mine: they
+  wait for my review.
 - **Takeaway:** a log entry must decode to exactly what was applied, so check every field
   it carries.
 
