@@ -1882,4 +1882,14 @@ above. Five faults for these checks were each caught on a clean copy of `d70784a
 missing-snapshot and empty-segment errors; `Compact` working after `Close`; and
 `SaveSnapshot` after `Close` wrapped in `ErrCorrupt`.
 
+A third review, of those fixes, found no blockers and one should-fix: three of the new
+name checks (an older segment cut short, a byte flipped mid-segment, a huge frame length)
+went through an error that no fault had taken the name out of. With the segment's name
+removed from that error, on a clean copy of `675bfb9`, four damage cases fail
+(`evidence/2026-12-22/proofs-pr12-review3b`; the first try, `proofs-pr12-review3`,
+planted nothing because the fault was missing from my list, and its README says so).
+Its two nits are answered, not changed: the colon in the unknown-file error is wording,
+which the tests leave alone; and the error for snapshots with no segment names no file
+because no one file is at fault, so it is left as it is.
+
 The whole package's tests pass with the race detector, and lint finds nothing.
