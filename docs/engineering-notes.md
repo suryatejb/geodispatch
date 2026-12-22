@@ -1829,14 +1829,42 @@ check the log alone:
 Moving from words to errors must not weaken any check, so every planted fault of the
 log was run again on a clean copy of commit `efbe020`:
 
-- `evidence/2026-12-22/proofs-pr12`: the 48 faults of the log's own pull request, the
-  five new damage faults (each rule's check removed), the fuzz run and the CI crash
-  step: 58 runs, all caught, none failing to build;
-- `evidence/2026-12-22/proofs-r4-on-sentinels`: the 22 faults from the fourth review and
-  the lock, 21 caught. The one not caught, `os-no-flock` against `TestLogIsLocked`, is
-  a mistake in the fault list, not a gap: it removes the real `flock`, and that test
-  runs on the test disk, which never takes one. The same fault, in the same run, was
-  caught by the two tests that use the real lock (`os-no-flock-same-process` and
-  `os-no-flock-other-process`), as it was in `proofs-wal-lock`.
+- `evidence/2026-12-22/proofs-pr12`: 58 runs, all caught, none failing to build. They
+  are the 48 faults of the log's own pull request, three of which run against two tests
+  each (their own, and the crash test), so 51 runs; the five new damage faults, each
+  rule's check removed; the fuzz run; and the CI crash step.
+- `evidence/2026-12-22/proofs-r4-on-sentinels`: 22 runs, 21 caught. They are the 14 of
+  the fourth review, the 4 runs of the lock's 3 faults (one fault run against two
+  tests), and the 4 from the pull request's own review.
+
+The run not caught is `os-no-flock` against `TestLogIsLocked`. It is not a gap. That
+fault removes the real `flock`. When the fourth review's faults were run, on `025a2cf`,
+`TestLogIsLocked` had a part on a real disk, and that part caught it. Commit `85e5f7e`
+then moved that part, with the same check, into `TestSecondOpenInTheSameProcessFails`.
+The fault list kept the old test name. In the same run, the same fault was caught by
+the two tests that now use the real lock (`os-no-flock-same-process` and
+`os-no-flock-other-process`).
+
+The pull request's own review found no blockers. It had two should-fix findings:
+
+- four refusals were still checked only for an error. A committed entry changed, a
+  snapshot against a commit, and two snapshots that go back now each check the rule's
+  error, and that the error is not `ErrCorrupt`;
+- the run counts above, which I had given without their breakdown.
+
+Its nits, all fixed:
+
+- the newer-base good case now holds, in the older segment, a commit index that replay
+  would refuse, so it passes only if replay starts at the newer base;
+- `TestDamageIsRefused` checks that the error names the file to look at: an unknown
+  file, the snapshot, or the damaged or missing segment;
+- a new test reaches the two errors no test reached: a frame without records
+  (`records` of an empty body) and a call after `Close`;
+- the record helpers have longer names;
+- a doc comment is back on its test;
+- one error had a "wal:" prefix the other rule errors lack, and no longer has it.
+
+Seven faults for these new checks, each run on a clean copy of the fixed commit, are in
+`evidence/2026-12-22/proofs-pr12-review`.
 
 The whole package's tests pass with the race detector, and lint finds nothing.

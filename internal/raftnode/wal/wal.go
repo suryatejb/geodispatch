@@ -444,7 +444,7 @@ func (l *Log) Save(hs HardState, ents []Entry) error {
 		fb.add(recState, encodeState(hs))
 	}
 	if fb.Len() > maxFrame {
-		return fmt.Errorf("wal: %w: %d bytes; the limit is %d, so save fewer entries at once", errSaveTooBig, fb.Len(), maxFrame)
+		return fmt.Errorf("%w: %d bytes; the limit is %d, so save fewer entries at once", errSaveTooBig, fb.Len(), maxFrame)
 	}
 	if err := l.write(fb.frame(l.seq, uint64(l.size))); err != nil { //nolint:gosec // G115: a size is never negative
 		return err

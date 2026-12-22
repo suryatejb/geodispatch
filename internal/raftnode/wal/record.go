@@ -133,7 +133,7 @@ func records(body []byte) ([]record, error) {
 		recs = append(recs, record{typ: body[0], body: body[recHead : recHead+int(n)]})
 		body = body[recHead+int(n):]
 	}
-	if len(recs) == 0 {
+	if len(recs) == 0 { // only if frameAt ever accepts a frame of length 0
 		return nil, errEmptyFrame
 	}
 	return recs, nil
