@@ -1286,17 +1286,18 @@ snapshot.
   makes is one frame: a header, then its records. The header holds the body's length, a
   CRC-32C of the body, and a CRC-32C of the length with the segment's number and the
   frame's offset, so a frame is valid only at its own place: a stale block of another
-  segment can't pass for one, and a frame hidden in a client's data passes only if it
-  was built for the exact segment and offset where it lands, which would make the
-  replica refuse its log (a risk to availability, not to safety). `Save` writes its
-  entries and the hard state as one frame and syncs the file before it returns, so
-  nothing is acknowledged before it is on disk, and a crash leaves all of a `Save` or a
-  torn frame. After 64 MiB, a new segment starts with a copy of the hard state and the
-  snapshot's position, synced, and the directory synced. If a write or sync fails, the
-  log cuts the segment back to its last synced end (or removes a new segment), because
-  Linux may keep the failed bytes in its page cache marked as written, where a reopen in
-  the same boot would read them and a later sync would report success without writing
-  them.
+  segment can pass for one only if that segment had the same number, on a file system
+  that shows old blocks after a crash (see "2026-12-22: the log, changes after a fourth
+  review"), and a frame hidden in a client's data passes only if it was built for the
+  exact segment and offset where it lands, which would make the replica refuse its log
+  (a risk to availability, not to safety). `Save` writes its entries and the hard state
+  as one frame and syncs the file before it returns, so nothing is acknowledged before
+  it is on disk, and a crash leaves all of a `Save` or a torn frame. After 64 MiB, a new
+  segment starts with a copy of the hard state and the snapshot's position, synced, and
+  the directory synced. If a write or sync fails, the log cuts the segment back to its
+  last synced end (or removes a new segment), because Linux may keep the failed bytes in
+  its page cache marked as written, where a reopen in the same boot would read them and
+  a later sync would report success without writing them.
 - **Snapshots.** `SaveSnapshot` writes the snapshot to its own file under a temporary
   name, syncs it, renames it into place and syncs the directory; only then does it add a
   record naming it. The log never names a snapshot that is not on disk. The older

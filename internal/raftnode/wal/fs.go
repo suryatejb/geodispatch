@@ -2,6 +2,7 @@ package wal
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -24,6 +25,10 @@ type FS interface {
 	Rename(oldName, newName string) error
 	Remove(name string) error
 	SyncDir(dir string) error
+	// Lock takes an exclusive lock on the directory dir, without waiting: it fails
+	// with ErrInUse if the lock is held, by this process or another. Closing what it
+	// returns releases the lock, and so does the end of the process.
+	Lock(dir string) (io.Closer, error)
 }
 
 // File is a file open for appending.

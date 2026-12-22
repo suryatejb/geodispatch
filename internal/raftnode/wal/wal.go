@@ -13,11 +13,15 @@
 //
 // After a crash, Open keeps every frame that was synced. A frame that fails at the end of
 // the last segment, with no valid frame after it, is what a crash during a write leaves,
-// and is removed: it was never acknowledged. Any other damage stops Open with ErrCorrupt
-// and changes no file, because dropping a write that was acknowledged could make a
-// replica forget a vote or a committed entry.
+// and is removed, as a write that was never acknowledged. (Damage to that one frame
+// looks the same, and would drop it although it was acknowledged: a CRC can't tell the
+// two apart.) Any other damage stops Open with ErrCorrupt and changes no file, because
+// dropping a write that was acknowledged could make a replica forget a vote or a
+// committed entry.
 //
-// A Log is not safe for concurrent use.
+// Open takes an exclusive lock on the log's directory, held until Close, so that no
+// second Open, in this process or another, changes the files under a running log. A Log
+// is not safe for concurrent use.
 package wal
 
 import (
@@ -26,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"io/fs"
 	"path"
 	"strconv"
@@ -69,11 +74,18 @@ var ErrCorrupt = errors.New("wal: log is damaged")
 // set.
 var ErrNoLog = errors.New("wal: there is no log")
 
-// ErrUnsafe means a sync failed and its bytes could not be removed: until the machine
-// restarts, the log's files may show bytes the disk does not hold, which a reopen would
-// read and return as durable. The replica must not reopen the log before a restart of
-// the machine (a restart of the process is not enough).
+// ErrUnsafe means a write or a sync failed and the log could not make sure that the
+// bytes it failed on will not be read back: until the machine restarts, the log's files
+// may show bytes the disk does not hold, which a reopen would read and return as
+// durable. It is returned when a failed write or sync can't be cut back, when a failed
+// new segment can't be removed, and when Open's own sync fails. The replica must not
+// reopen the log before a restart of the machine (a restart of the process is not
+// enough).
 var ErrUnsafe = errors.New("wal: a sync failed; do not reopen the log before the machine restarts")
+
+// ErrInUse is returned, wrapped, by Open when the log is already open, in this process
+// or another.
+var ErrInUse = errors.New("wal: the log is open elsewhere")
 
 // Options are the log's settings.
 type Options struct {
@@ -103,6 +115,7 @@ type Log struct {
 	fs      FS
 	dir     string
 	segSize int64
+	lock    io.Closer // the directory's lock, held from Open to Close
 
 	f    File   // the last segment, open for appending
 	seq  uint64 // its number
@@ -128,43 +141,59 @@ func Open(fsys FS, dir string, opt Options) (*Log, State, error) {
 		opt.SegmentSize = 64 << 20
 	}
 	l := &Log{fs: fsys, dir: path.Clean(dir), segSize: opt.SegmentSize}
-	names, err := fsys.ReadDir(l.dir)
+	// The lock comes first, so that nothing below reads or changes a log that is open
+	// elsewhere. A missing directory holds no log; it is made only for a new one.
+	lock, err := fsys.Lock(l.dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		names, err = nil, nil
+		if !opt.Create {
+			return nil, State{}, fmt.Errorf("%w in %s", ErrNoLog, l.dir)
+		}
+		if err := fsys.MkdirAll(l.dir); err != nil {
+			return nil, State{}, err
+		}
+		lock, err = fsys.Lock(l.dir)
 	}
 	if err != nil {
 		return nil, State{}, err
+	}
+	l.lock = lock
+	st, err := l.open(opt.Create)
+	if err != nil {
+		return nil, State{}, errors.Join(err, l.Close())
+	}
+	return l, st, nil
+}
+
+// open is Open once the directory is locked.
+func (l *Log) open(create bool) (State, error) {
+	names, err := l.fs.ReadDir(l.dir)
+	if err != nil {
+		return State{}, err
 	}
 	segs, snaps, tmps, err := classify(names)
 	if err != nil {
-		return nil, State{}, err
+		return State{}, err
 	}
 	if len(segs) == 0 {
 		switch {
 		case len(snaps) > 0:
-			return nil, State{}, fmt.Errorf("%w: there are snapshots but no segment", ErrCorrupt)
-		case !opt.Create:
-			return nil, State{}, fmt.Errorf("%w in %s", ErrNoLog, l.dir)
+			return State{}, fmt.Errorf("%w: there are snapshots but no segment", ErrCorrupt)
+		case !create:
+			return State{}, fmt.Errorf("%w in %s", ErrNoLog, l.dir)
 		}
-		if err := l.create(tmps); err != nil {
-			return nil, State{}, errors.Join(err, l.Close())
-		}
-		return l, State{}, nil
+		return State{}, l.create(tmps)
 	}
 	fix, err := l.replay(segs)
 	if err != nil {
-		return nil, State{}, err
+		return State{}, err
 	}
 	st := State{HardState: l.hs, Snap: l.snap, Entries: cloneEntries(l.ents)}
 	if l.snap.Index > 0 {
 		if st.SnapData, err = l.readSnapshot(l.snap); err != nil {
-			return nil, State{}, err
+			return State{}, err
 		}
 	}
-	if err := l.repair(fix, tmps, snaps); err != nil {
-		return nil, State{}, errors.Join(err, l.Close())
-	}
-	return l, st, nil
+	return st, l.repair(fix, tmps, snaps)
 }
 
 // classify sorts a directory's names into segment numbers, snapshot positions and
@@ -375,8 +404,9 @@ func (l *Log) apply(r record) error {
 // they are synced. A zero hard state means it is unchanged. An entry that matches the log
 // (the same index, term and contents) is kept as it is; from the first that differs on,
 // the entries replace the log's tail, as Raft does when a new leader's log differs. That
-// tail must not be committed. If Save returns an error, the log refuses every later call:
-// the replica must stop and reopen it.
+// tail must not be committed. A Save the checks refuse changes nothing, and the log takes
+// later calls. If a write or sync fails, the log refuses every later call: the replica
+// must stop, and reopen it only if the error is not ErrUnsafe.
 func (l *Log) Save(hs HardState, ents []Entry) error {
 	if l.err != nil {
 		return l.err
@@ -476,13 +506,19 @@ func (l *Log) Compact() error {
 	return l.fail(l.fs.SyncDir(l.dir))
 }
 
-// Close closes the log's file.
+// Close closes the log's file and releases the directory's lock.
 func (l *Log) Close() error {
-	if l.f == nil {
+	if l.f == nil && l.lock == nil {
 		return nil
 	}
-	err := l.f.Close()
-	l.f, l.err = nil, errors.New("wal: log is closed")
+	var err error
+	if l.f != nil {
+		err = l.f.Close()
+	}
+	if l.lock != nil {
+		err = errors.Join(err, l.lock.Close())
+	}
+	l.f, l.lock, l.err = nil, nil, errors.New("wal: log is closed")
 	return err
 }
 
@@ -534,11 +570,13 @@ func (l *Log) startSegment(seq uint64, base bool) error {
 		}
 		if err != nil {
 			// As in write: the segment must not be found by a reopen in the same boot,
-			// with bytes that may never reach the disk.
+			// with bytes that may never reach the disk. It is closed first, as some
+			// systems can't remove an open file.
+			err = errors.Join(err, f.Close())
 			if rerr := l.fs.Remove(name); rerr != nil {
-				return fmt.Errorf("%w: %w", ErrUnsafe, errors.Join(err, f.Close(), rerr))
+				return fmt.Errorf("%w: %w", ErrUnsafe, errors.Join(err, rerr))
 			}
-			return errors.Join(err, f.Close())
+			return err
 		}
 		if err := f.Close(); err != nil {
 			return err
@@ -582,7 +620,11 @@ func (l *Log) write(b []byte) error {
 }
 
 func (l *Log) fail(err error) error {
-	if err != nil && l.err == nil {
+	switch {
+	case err == nil || l.err != nil:
+	case errors.Is(err, ErrUnsafe):
+		l.err = fmt.Errorf("wal: a write failed, and the log must not be reopened before the machine restarts: %w", err)
+	default:
 		l.err = fmt.Errorf("wal: a write failed, so the log can't be trusted until it is reopened: %w", err)
 	}
 	return err

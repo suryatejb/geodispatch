@@ -2,7 +2,10 @@ package wal
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
+	stdmaps "maps"
 	"math/rand/v2"
 	"path"
 	"slices"
@@ -23,7 +26,9 @@ import (
 // not, and a power cut later may still lose it.
 //
 // A call can be set to fail, as if the power went during it (calls); such a call may or
-// may not have reached the disk.
+// may not have reached the disk. A file sync, a truncate or a remove can be set to fail
+// with an I/O error instead (failSync, failTruncate, failRemove). A directory can be
+// locked, as OS.Lock does; a kill or a power cut releases every lock.
 type crashFS struct {
 	live       map[string]*inode // the names as the running program sees them
 	synced     map[string]*inode // the names as they are on disk
@@ -39,6 +44,51 @@ type crashFS struct {
 	// written: they still read back, a later sync reports success, but a power cut
 	// loses them.
 	failSync int
+	// failTruncate and failRemove, if above 0, count down those calls the same way; the
+	// one reaching 0 fails with an I/O error and changes nothing.
+	failTruncate, failRemove int
+	// locks holds each locked directory's holder; a kill or a power cut ends the
+	// process, and with it every lock.
+	locks map[string]*crashLock
+}
+
+type crashLock struct {
+	c   *crashFS
+	dir string
+}
+
+// Close releases the lock, if it is still this one's.
+func (l *crashLock) Close() error {
+	if l.c.locks[l.dir] == l {
+		delete(l.c.locks, l.dir)
+	}
+	return nil
+}
+
+// Lock locks dir, as OS.Lock does.
+func (c *crashFS) Lock(dir string) (io.Closer, error) {
+	dir = path.Clean(dir)
+	if !c.dirs[dir] {
+		return nil, fs.ErrNotExist
+	}
+	if c.locks[dir] != nil {
+		return nil, fmt.Errorf("%w: %s", ErrInUse, dir)
+	}
+	if c.locks == nil {
+		c.locks = map[string]*crashLock{}
+	}
+	l := &crashLock{c: c, dir: dir}
+	c.locks[dir] = l
+	return l, nil
+}
+
+// failNow counts down one of the fail counters, and reports whether this call fails.
+func failNow(n *int) bool {
+	if *n > 0 {
+		*n--
+		return *n == 0
+	}
+	return false
 }
 
 var errIO = errors.New("crashFS: input/output error")
@@ -81,11 +131,11 @@ func (c *crashFS) cut() bool {
 func (c *crashFS) mayLand() bool { return c.rnd != nil && c.rnd.IntN(2) == 0 }
 
 // kill ends the process: nothing is lost, and calls work again.
-func (c *crashFS) kill() { c.calls = 0 }
+func (c *crashFS) kill() { c.calls, c.locks = 0, nil }
 
 // crash cuts the power.
 func (c *crashFS) crash() {
-	c.calls = 0
+	c.calls, c.locks = 0, nil
 	if c.rnd != nil {
 		for _, op := range c.pending[:c.rnd.IntN(len(c.pending)+1)] {
 			op.apply(c.synced, c.syncedDirs)
@@ -103,7 +153,9 @@ func (c *crashFS) crash() {
 	}
 	c.dirs = maps(c.syncedDirs)
 	c.live = map[string]*inode{}
-	for name, n := range c.synced {
+	// In name order, so that a seed always draws the same numbers for the same file.
+	for _, name := range slices.Sorted(stdmaps.Keys(c.synced)) {
+		n := c.synced[name]
 		if !c.syncedDirs[path.Dir(name)] {
 			delete(c.synced, name)
 			continue
@@ -210,6 +262,9 @@ func (c *crashFS) Truncate(name string, size int64) error {
 	if c.cut() {
 		return errPowerCut
 	}
+	if failNow(&c.failTruncate) {
+		return errIO
+	}
 	n, ok := c.live[path.Clean(name)]
 	if !ok {
 		return fs.ErrNotExist
@@ -256,6 +311,9 @@ func (c *crashFS) Remove(name string) error {
 	cut := c.cut()
 	if cut && !c.mayLand() {
 		return errPowerCut
+	}
+	if !cut && failNow(&c.failRemove) {
+		return errIO
 	}
 	delete(c.live, name)
 	c.pending = append(c.pending, dirOp{from: name})

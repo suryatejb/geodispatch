@@ -13,9 +13,14 @@ import (
 // length (4 bytes) and the payload. The header is the body's length, a CRC-32C of the
 // segment's number, the frame's offset in the segment and that length, and a CRC-32C of
 // the body, all little-endian. A frame is valid only at its own place in its own
-// segment, so a stale block of an old segment, or bytes inside an entry's data, can't
-// pass for one; and most bytes that are not a frame fail on the header alone, without
-// hashing a body.
+// segment. So a stale block of another segment can pass for one only if that segment
+// had the same number (a number is used again after a failed Compact or new segment),
+// and only on a file system that can show a file's old blocks after a crash, which ext4
+// in its default mode and xfs are documented not to do. Bytes inside an entry's data
+// pass only if they were built for the exact segment and offset where they land; behind
+// a torn write, such a frame makes Open refuse the log, a risk to availability, not to
+// safety. Most bytes that are not a frame fail on the header alone, without hashing a
+// body.
 //
 // A write is a frame so that a crash during it can be told from damage. A crash during a
 // write may leave any part of that one frame: cut short, with blocks never written, or
