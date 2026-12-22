@@ -9,6 +9,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - [A duplicate and a late update are not errors](#a-duplicate-and-a-late-update-are-not-errors)
 - [Latency must be measured from when a request was due](#latency-must-be-measured-from-when-a-request-was-due)
 - [A wait loop that waited for itself](#a-wait-loop-that-waited-for-itself)
+- [A mutex profile blames whoever ends the wait](#a-mutex-profile-blames-whoever-ends-the-wait)
 
 ## Phase 0
 
@@ -97,3 +98,23 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **Who did what:** an AI tool wrote the loop, found the cause and stopped it. I asked for
   the lesson to be recorded.
 - **Takeaway:** a check that can match itself always finds something.
+
+### A mutex profile blames whoever ends the wait
+
+- **Status:** Encountered.
+- **Problem:** with a planted reader holding the index's read lock for 50 ms every second,
+  I expected Go's mutex profile to blame that reader. It charged it only 1.4 s of 25.2 s of
+  waiting, and 23.8 s to updates releasing the lock.
+- **Why it happens:** the profile charges each wait to the unlock that ends it. The slow
+  reader ends one writer's wait per hold. Everything queued behind that writer is let go by
+  the writers themselves.
+- **How it was found:** I wrote down the expected result before the run, and the profile
+  didn't match it. The expected time for the reader, 30 holds of about 47 ms, did match.
+- **Fix:** none needed in the code. The notes say the profile shows where time is lost
+  waiting, not who started the queue.
+- **Prevention:** before changing the lock, I read the profile for which lock the waiting
+  is on, not for which function to blame.
+- **Who did what:** I required the planted-reader proof and the saved profile. An AI tool
+  wrote the planted reader, ran it and explained the profile.
+- **Takeaway:** a profile answers a narrower question than it seems to. Planting a known
+  cause shows which question it answers.
