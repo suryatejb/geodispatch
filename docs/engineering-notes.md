@@ -2040,6 +2040,6 @@ The node loop is not here yet: ticking, sending messages, applying committed com
 the state machine, proposing and waiting. Nor are the transport, taking snapshots and
 compacting. Those are the next parts. A proposal over the log's 64 MiB entry limit
 (`wal.MaxEntryData`) must be refused by the node before it reaches Raft: until then,
-such an entry would stop the replica at every restart. The boot-ID marker that keeps the log closed
-after `wal.ErrUnsafe` is a separate part (part 1); the process that uses it comes with
-`cmd/assignd`.
+such an entry would stop the replica at every restart. The boot-ID marker that keeps
+the log closed after `wal.ErrUnsafe` is a separate part (part 1); the process that uses
+it comes with `cmd/assignd`.
