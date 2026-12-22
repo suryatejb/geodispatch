@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -648,8 +649,10 @@ func TestOldEntryAnswersNoNewProposal(t *testing.T) {
 
 // The fault-injecting transport loses, cuts and delays as told.
 func TestFaults(t *testing.T) {
+	var mu sync.Mutex // a delayed message arrives on a timer's goroutine
 	var got []*pbMessage
-	sink := transportFunc(func(m []*pbMessage) { got = append(got, m...) })
+	sink := transportFunc(func(m []*pbMessage) { mu.Lock(); got = append(got, m...); mu.Unlock() })
+	count := func() int { mu.Lock(); defer mu.Unlock(); return len(got) }
 	f := NewFaults(sink, 9)
 	msg := func(from, to uint64) *pbMessage { return newMessage(from, to) }
 	f.Partition([]uint64{1}, []uint64{2, 3})
@@ -671,7 +674,7 @@ func TestFaults(t *testing.T) {
 	f.Delay(5*testTick, 5*testTick)
 	start := time.Now()
 	f.Send([]*pbMessage{msg(1, 2)})
-	if len(got) != 0 {
+	if count() != 0 {
 		t.Fatal("a delayed message came at once")
 	}
 	f.Wait()
@@ -867,7 +870,9 @@ func TestCutOffLeaderStepsDown(t *testing.T) {
 		t.Fatal("the cut-off leader still leads")
 	}
 	c.faults.Heal()
-	c.proposeRetrying(cmd)
+	if tries := c.proposeRetrying(cmd); tries == 1 {
+		t.Log("the retry was applied on its first try: the cut-off proposal had not been")
+	}
 	c.settle(2)
 	for _, m := range c.stopAndCompare() {
 		if _, ok := m.Vehicle("cut-off"); !ok {
@@ -930,5 +935,58 @@ func TestSnapshotIsRefused(t *testing.T) {
 	defer func() { _ = st.Close() }()
 	if got, _ := st.Snapshot(); got.GetMetadata().GetIndex() != 0 {
 		t.Fatalf("the refused snapshot reached the log: index %d", got.GetMetadata().GetIndex())
+	}
+}
+
+// A new replica's first start, cut short at any point, can be done again with New: after
+// the rules are recorded, and after the log is created but before Raft's first state
+// reaches it. A new start refused for other rules leaves no log behind.
+func TestCutShortNewStartCanBeRedone(t *testing.T) {
+	newConfig := func(dir string) Config {
+		return Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
+			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ExpireEvery: never}
+	}
+	startAndLead := func(cfg Config) {
+		t.Helper()
+		n, err := Start(cfg)
+		if err != nil {
+			t.Fatalf("starting as new again: %v", err)
+		}
+		waitFor(t, func() bool { s, _ := n.Status(); return s.IsLeader })
+		if err := n.Stop(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rulesOnly := newConfig(t.TempDir())
+	if err := checkRules(rulesOnly.StateDir, rulesOnly.Rules, true); err != nil {
+		t.Fatal(err)
+	}
+	startAndLead(rulesOnly)
+
+	emptyLog := newConfig(t.TempDir())
+	if err := checkRules(emptyLog.StateDir, emptyLog.Rules, true); err != nil {
+		t.Fatal(err)
+	}
+	st, err := OpenStorage(emptyLog.FS, emptyLog.LogDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	startAndLead(emptyLog)
+
+	stale := newConfig(t.TempDir())
+	old := stale.Rules
+	old.Lease *= 2
+	if err := checkRules(stale.StateDir, old, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Start(stale); !errors.Is(err, ErrOtherRules) {
+		t.Fatalf("new, with other rules recorded: %v, want ErrOtherRules", err)
+	}
+	if _, err := os.Stat(stale.LogDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused new start left a log directory: %v", err)
 	}
 }

@@ -2283,9 +2283,10 @@ it.
 
 - `Start(cfg)` checks the configuration (the replica is one of `Peers`, no peer is 0
   or given twice, the log and state directories are absolute and neither is inside the
-  other; `ErrBadConfig` otherwise), opens the log (so a replica whose log is lost gets
-  `ErrNoLog`, and one started as new again gets `ErrNotNew`), checks the timing rules,
-  and starts the loop. A new replica bootstraps the group from `Peers`.
+  other; `ErrBadConfig` otherwise). A new replica then records its timing rules and
+  creates its log; a replica that is not new opens its log (so a lost log gets
+  `ErrNoLog`) and then checks its rules. A replica started as new while its log holds
+  state gets `ErrNotNew`. A new replica bootstraps the group from `Peers`.
 - One goroutine owns Raft and the state machine. Each Ready is handled in this order:
   it is made durable (`Persist`), then its messages are sent, then its committed
   entries are applied, then the waiting proposals end if the leader or the term
@@ -2380,8 +2381,13 @@ Three replicas in one process, on real logs in temporary directories, with a tic
   the cut lost no bytes. (The file system model counts renames, removals and
   truncations as durable at once, and keeps directories; it is in `power_test.go`.)
 - `TestCutOffLeaderStepsDown`: a leader cut off from the others steps down, and the
-  proposal waiting on it (with a 10 s deadline) gets `ErrOutcomeUnknown` within 3 s;
-  retried through the new leader, it is applied once.
+  proposal waiting on it (with a 10 s deadline) gets `ErrOutcomeUnknown` within 3 s.
+  Retried through the new leader, it is applied; the cut-off try had not been, since
+  a first try answered `STALE_SEQ` fails the test.
+- `TestCutShortNewStartCanBeRedone`: a new replica's first start, cut short after its
+  rules are recorded, or after its log is created but before Raft's first state
+  reaches it, starts again as new and leads; a new start refused for other rules
+  leaves no log behind.
 - `TestRejoiningReplicaKeepsTheTerm`: a follower cut off for 1 s (five to ten election
   timeouts) comes back without changing the term or the leader.
 - `TestProposeTimeoutBoundsAWait`: a follower's proposal with no deadline, forwarded
@@ -2394,7 +2400,8 @@ Three replicas in one process, on real logs in temporary directories, with a tic
   stays the same.
 - `TestOldEntryAnswersNoNewProposal`, `TestTooBigIsRefused`, `TestFaults`: the rules
   above, one by one.
-- Every acknowledged update's result must be about the vehicle it updated.
+- Every acknowledged update's result must be about the vehicle it updated, in the
+  cluster helpers and in the power-cut test.
 
 The package passes three runs in a row with the race detector (about 35 s; the test
 command, building included, peaked at 300 MB).
@@ -2432,6 +2439,50 @@ The smaller points, answered:
 - `Delay` with an impossible range panicked inside the random draw; it now panics at
   once with a message saying why.
 - Results were checked only by their code; they are now also checked by vehicle.
+
+### After the second review
+
+A second independent review, of the fixed version, found no blocker and three things
+to fix:
+
+1. The bad-configuration cases in `TestStartRefusals` passed with the checks removed:
+   a missing log or rules file refused them anyway. Start's checks now return
+   `ErrBadConfig`, and the test asserts it (this was also found by the planted faults,
+   and fixed before the review's answer).
+2. A new replica's first start cut short between creating its log and recording its
+   rules could not be started again, as new or not, without wiping it by hand; and a
+   new start refused for other rules left a log behind. A new replica now records its
+   rules first. A start cut short later, after the log is created but before Raft's
+   first state reaches it, leaves a log that holds nothing, which still counts as new.
+   `TestCutShortNewStartCanBeRedone` covers all three.
+3. The power-cut file system might let writes bypass the switch through methods it
+   does not override. It does not: `wal.File` has only `Write`, `Sync` and `Close`, and
+   of `wal.FS`'s methods the ones it does not override are reads, `MkdirAll` (whose
+   directories the model keeps, as it says) and `Lock`.
+
+The smaller points:
+
+- `TestFaults` read the delivered messages while a timer could write them; it now
+  holds a lock.
+- The comments said Raft sends lost votes again; a lost vote is replaced by a new
+  election. Both comments now say what is and is not made up for.
+- The notes said a retried command "is applied once", which the test does not show;
+  they now say what it does show.
+- The power-cut test's callers stopped at any error, so a leader change before the
+  cut could end every caller and fail the test for the wrong reason. They now go on
+  until the power is off, and check each result's vehicle.
+- Abandoned proposals are swept on the Expire cadence: with a long `ExpireEvery` they
+  wait that long. In this service it is about a second, and `ProposeTimeout` bounds
+  each one, so I keep a single cadence.
+- For a replica that is not new, `Peers` is not compared with the configuration in its
+  log: Raft takes the voters from the log, and `Peers` only bootstraps a new group and
+  names the transport's addresses. A check against the log belongs with configuration
+  changes, which replacing a replica needs.
+- `ErrTooBig` compares the entry's data, envelope included, with `wal.MaxEntryData`,
+  which is what the log limits (the data of one entry, 64 MiB); the record's own
+  header is not counted against it.
+- `TestMessagesFollowTheLog` checks the log as the loop sees it after `Persist`, not
+  the disk; a sync that is missing is the power-cut test's to catch.
 
 ### Not yet
 

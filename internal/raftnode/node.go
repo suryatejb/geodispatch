@@ -24,9 +24,10 @@ import (
 )
 
 // Transport sends Raft's messages to the other replicas. Send must not block for long:
-// a message it can't deliver is dropped. Raft sends entries, votes and heartbeats again,
-// but not a proposal a follower forwards to the leader: a lost one is never applied,
-// and its caller learns that the outcome is unknown.
+// a message it can't deliver is dropped. Raft makes up for lost appends and heartbeats
+// by sending again, and for a lost vote by a new election, but not for a proposal a
+// follower forwards to the leader: a lost one is never applied, and its caller's wait
+// ends without a result.
 type Transport interface {
 	Send(msgs []*pb.Message)
 }
@@ -177,14 +178,24 @@ func Start(cfg Config) (*Node, error) {
 	if _, err := rand.Read(nb[:]); err != nil {
 		return nil, err
 	}
-	// The log first, so that a replica whose log is lost gets ErrNoLog, whatever else
-	// it lost; then the rules, which a new replica records.
+	// A new replica records its rules before it creates its log, so that a start cut
+	// short at any point can be done again with New: the rules are then the same, and a
+	// log that holds nothing yet still counts as new. A refused new start (other rules)
+	// leaves no log behind. A replica that is not new opens its log first, so that one
+	// whose log is lost gets ErrNoLog, whatever else it lost.
+	if cfg.New {
+		if err := checkRules(cfg.StateDir, cfg.Rules, true); err != nil {
+			return nil, err
+		}
+	}
 	st, err := OpenStorage(cfg.FS, cfg.LogDir, cfg.New)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkRules(cfg.StateDir, cfg.Rules, cfg.New); err != nil {
-		return nil, errors.Join(err, st.Close())
+	if !cfg.New {
+		if err := checkRules(cfg.StateDir, cfg.Rules, false); err != nil {
+			return nil, errors.Join(err, st.Close())
+		}
 	}
 	rn, err := raft.NewRawNode(&raft.Config{
 		ID: cfg.ID, ElectionTick: 10, HeartbeatTick: 1, Storage: st,
@@ -310,7 +321,9 @@ func writeSynced(dir, name string, data []byte) error {
 }
 
 // Step hands the replica a message from another one. It does not block: a message the
-// replica has no room for is dropped, and Raft sends again.
+// replica has no room for is dropped. Raft makes up for a lost append or heartbeat; a
+// lost vote is replaced by a new election; a lost forwarded proposal is not made up
+// for, and its caller's wait ends without a result.
 func (n *Node) Step(m *pb.Message) {
 	select {
 	case n.recvc <- m:

@@ -245,10 +245,12 @@ func TestAcknowledgedCommandsSurviveAPowerCut(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				res, err := n.Propose(ctx, update(v))
 				cancel()
-				if err != nil {
-					return // the power is off, or the outcome is unknown
-				}
-				if res.Code != assign.OK {
+				switch {
+				case sw.off.Load() || errors.Is(err, ErrStopped):
+					return
+				case err != nil:
+					continue // no leader for a moment, or the outcome is unknown: not acknowledged
+				case res.Code != assign.OK || res.Vehicle == nil || res.Vehicle.ID != v:
 					t.Errorf("update %s: %+v", v, res)
 					return
 				}
