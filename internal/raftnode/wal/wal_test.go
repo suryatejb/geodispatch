@@ -491,6 +491,10 @@ func TestCrashKeepsWhatWasAcknowledged(t *testing.T) {
 		fsys := newCrashFS()
 		fsys.rnd = rand.New(rand.NewPCG(rapid.Uint64().Draw(rt, "seed"), 0))
 		opt := Options{SegmentSize: int64(rapid.IntRange(100, 2000).Draw(rt, "segment"))}
+		// A small frame limit, so that a base segment takes several frames and a crash
+		// can tear it between them, as a large log's would; every Save here fits.
+		defer func(old int) { maxFrame = old }(maxFrame)
+		maxFrame = rapid.IntRange(400, 4000).Draw(rt, "frame limit")
 		l, _ := open(rt, fsys, opt)
 		var m model
 		for step := range rapid.IntRange(1, 60).Draw(rt, "steps") {

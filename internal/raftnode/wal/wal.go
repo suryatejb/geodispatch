@@ -3,17 +3,18 @@
 // change durable before the call returns, so that what a replica has acknowledged
 // survives a crash.
 //
-// The log is a directory of segment files. Each holds records, each with its length and
-// a CRC-32C checksum. Save appends records and syncs the file before it returns. A
-// snapshot is written to its own file, synced and renamed into place before the log
-// records it, so the log never names a snapshot that is not on disk. Compact starts a new
-// base segment holding everything still needed, written under a temporary name and
-// renamed once synced, then removes the older segments.
+// The log is a directory of segment files. Each write is one frame, with its length and
+// a CRC-32C checksum, holding records. Save writes one frame and syncs the file before it
+// returns. A snapshot is written to its own file, synced and renamed into place before
+// the log records it, so the log never names a snapshot that is not on disk. Compact
+// starts a new base segment holding everything still needed, written under a temporary
+// name and renamed once synced, then removes the older segments.
 //
-// After a crash, Open keeps every record that was synced. A record cut short at the very
-// end of the last segment, which a crash during a write leaves, is removed: it was never
-// acknowledged. Any other damage stops Open with an error, because dropping a record that
-// was acknowledged could make a replica forget a vote or a committed entry.
+// After a crash, Open keeps every frame that was synced. A frame that fails at the end of
+// the last segment, with no valid frame after it, is what a crash during a write leaves,
+// and is removed: it was never acknowledged. Any other damage stops Open with ErrCorrupt
+// and changes no file, because dropping a write that was acknowledged could make a
+// replica forget a vote or a committed entry.
 //
 // A Log is not safe for concurrent use.
 package wal
@@ -482,7 +483,7 @@ func (l *Log) startSegment(seq uint64, base bool) error {
 	var buf []byte
 	var fb frameBuf
 	add := func(typ byte, payload []byte) {
-		if fb.Len()+recHead+len(payload) > maxFrame {
+		if fb.Len() > 0 && fb.Len()+recHead+len(payload) > maxFrame {
 			buf = append(buf, fb.frame()...)
 			fb.Reset()
 		}

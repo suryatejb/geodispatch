@@ -1307,18 +1307,21 @@ snapshot.
   returns `ErrNoLog` otherwise. A replica that has run before and finds no log must not
   start again from an empty one, which could make it vote twice in one term. A new log's
   directory is synced in its parent before `Open` returns.
-- **What Save accepts.** The rules Raft keeps are checked, on `Save` and again when a log
-  is read back: entries follow on without gaps and in order, terms never go back, an
-  entry that matches the log is kept as it is, a differing one replaces the tail from its
-  index on, and that tail must not be committed. The term and the commit index never go
-  back, and a vote cast in a term never changes. A refused `Save` changes nothing. The
-  checks look at the entries being saved and the log's entries next to them, so their
-  cost grows with the entries saved, not with the log's length. (A first version checked
-  on a copy of the whole log, so each `Save` cost time in the log's length; that was
-  changed before the Phase 1 measurements.) An entry may hold at most 64 MiB and one
-  `Save` at most 256 MiB; a snapshot has no limit. A failed write makes the log refuse
-  every later call, because the file is then in an unknown state: the replica must stop
-  and reopen it.
+- **What Save accepts.** Raft's rules on what is stored are checked, on `Save` and
+  again when a log is read back: entries follow on without gaps and in order, terms never go back, an
+  entry that matches the log is kept as it is, a differing one replaces the tail from
+  its index on, and that tail must not be committed. The term and the commit index never
+  go back, and a vote cast in a term never changes. One rule of Raft's is not checked:
+  that no entry or snapshot has a term above the hard state's. Within one `Ready`, a
+  leader's snapshot is saved before the hard state that carries the new term, so the log
+  can't tell that order from a mistake; the Raft library keeps the rule. A refused
+  `Save` changes nothing. The checks look at the entries being saved and the log's
+  entries next to them, so their cost grows with the entries saved, not with the log's
+  length. (A first version checked on a copy of the whole log, so each `Save` cost time
+  in the log's length; that was changed before the Phase 1 measurements.) An entry may
+  hold at most 64 MiB and one `Save` at most 256 MiB; a snapshot has no limit. A failed
+  write makes the log refuse every later call, because the file is then in an unknown
+  state: the replica must stop and reopen it.
 
 ### Decisions
 
@@ -1364,8 +1367,11 @@ snapshot.
   sequences of saves (new entries, replaced tails, new terms and votes), snapshots (of
   committed entries, a leader's past the log's end, and a leader's that disagrees with
   an entry not yet committed) and compactions, with small segments so that segments
-  rotate. The process is killed or the power cut after some calls and during others,
-  and sometimes during the next `Open` too. After each reopen, the log must hold exactly
+  rotate, and a small frame limit so that a base segment takes several frames, as a
+  large log's does. (With one frame, a base segment torn by a crash is dropped whole, so
+  a test with only small logs could not tell whether `Compact` writes it atomically.)
+  The process is killed or the power cut after some calls and during others, and
+  sometimes during the next `Open` too. After each reopen, the log must hold exactly
   what was acknowledged; after a call that was cut short, the state before it or after
   it, and nothing in between. After a kill, a power cut must then lose nothing `Open`
   returned. Every test run tries rapid's default 100 sequences; CI's long job tries
