@@ -10,7 +10,8 @@
 //   - An assignment is made only if the vehicle is available at the version the caller
 //     expects (a conditional write).
 //   - A command whose idempotency key already succeeded returns that first result again,
-//     instead of being applied a second time.
+//     instead of being applied a second time (with, for an assign, where the assignment
+//     stands now).
 //   - Completing or renewing an assignment needs its fencing token, and only the current
 //     token of the vehicle is accepted, so a caller acting on an older assignment changes
 //     nothing.
@@ -179,7 +180,7 @@ func (c Code) String() string {
 }
 
 // Result is the outcome of a command. Vehicle and Assignment are copies, as they were
-// after the command.
+// after the command; for a retry, after the command that first used the key.
 type Result struct {
 	Code       Code        `json:"code"`
 	Reason     string      `json:"reason,omitempty"`
@@ -187,6 +188,11 @@ type Result struct {
 	Assignment *Assignment `json:"assignment,omitempty"`
 	// Expired counts the assignments an Expire command ended.
 	Expired int `json:"expired,omitempty"`
+	// Retried is set when the result is that of an earlier command with the same key.
+	Retried bool `json:"retried,omitempty"`
+	// Current is, for a retried assign, the assignment as it is now, so a caller can
+	// tell that a ride it is told about has since ended. Nil if it has been forgotten.
+	Current *Assignment `json:"current,omitempty"`
 }
 
 // Limits on what a command may carry.
@@ -232,9 +238,10 @@ type Machine struct {
 	keys         map[string]keyed
 	created      uint64 // assignments made so far; the next ID is derived from it
 	appliedIndex uint64
-	// now is the latest time of a command that succeeded. Every rule about time uses it,
-	// never a command's own time if that is earlier, so the machine's time never goes
-	// back, whichever replica proposed a command.
+	// now is the latest time of any valid command, refused or not, moved forward at most
+	// a lease by one command. Every rule about time uses it, never a command's own time
+	// if that is earlier, so the machine's time never goes back, whichever replica
+	// proposed a command.
 	now int64
 }
 
@@ -297,13 +304,16 @@ func (m *Machine) Apply(index uint64, c Command) (Result, error) {
 	if reason := m.validate(c); reason != "" {
 		return Result{Code: Invalid, Reason: reason}, nil
 	}
-	t := max(m.now, c.At) // a command proposed by a replica whose clock is behind
+	// The time of a valid command is recorded whether or not it succeeds, so a later
+	// command can't act as if the refusal had not happened.
+	t := m.clock(c.At)
+	m.now = t
 	if c.IdempotencyKey != "" {
 		if k, ok := m.keys[c.IdempotencyKey]; ok {
 			if reason := sameRequest(k, c); reason != "" {
 				return Result{Code: Invalid, Reason: reason}, nil
 			}
-			return m.retry(k, t), nil
+			return m.retry(k), nil
 		}
 	}
 	var r Result
@@ -322,7 +332,6 @@ func (m *Machine) Apply(index uint64, c Command) (Result, error) {
 	if r.Code != OK {
 		return r, nil
 	}
-	m.now = t
 	// Only a success is remembered. A ride request keeps its key while it tries one
 	// candidate after another, so a conflict on one vehicle must not block the next; once
 	// one succeeds, every retry gets that same assignment back.
@@ -332,24 +341,30 @@ func (m *Machine) Apply(index uint64, c Command) (Result, error) {
 	return r, nil
 }
 
-// retry answers a command whose idempotency key already succeeded. A retried assign gets
-// its assignment as it is now: OK while it is active, NotActive once it has ended (or its
-// lease has lapsed), so a late retry never reports a ride that is over as current. A
-// retried complete gets its first result again.
-func (m *Machine) retry(k keyed, t int64) Result {
-	if k.Kind != Assign {
-		return k.Result.clone()
+// clock is the time a command is applied at: the machine's time or the command's,
+// whichever is later, so time never goes back; but at most one lease past the machine's
+// time, so that one command from a clock far ahead can't end every ride and forget every
+// key at once. After a quiet spell, the leader's regular Expire commands bring the time
+// up to date a lease at a time; until then leases end later, never earlier.
+func (m *Machine) clock(at int64) int64 {
+	t := max(m.now, at)
+	if m.now > 0 && t-m.now > int64(m.cfg.Lease) {
+		t = m.now + int64(m.cfg.Lease)
 	}
-	a, ok := m.assignments[k.Result.Assignment.ID]
-	if !ok { // can't happen: a key and its assignment are forgotten together
-		return Result{Code: NotActive, Reason: "the assignment of this key has ended and been forgotten"}
-	}
-	r := Result{Code: OK, Vehicle: copyOf(m.vehicles[a.VehicleID]), Assignment: copyOfAssignment(a)}
-	switch {
-	case a.State != Active:
-		r.Code, r.Reason = NotActive, "the assignment of this key is "+a.State.String()
-	case m.lapsed(a, t):
-		r.Code, r.Reason = NotActive, "the lease of the assignment of this key has lapsed"
+	return t
+}
+
+// retry answers a command whose idempotency key already succeeded with the original
+// result, as the outline's assign flow says. A retried assign also carries where its
+// assignment stands now (Current), so that a late retry is not mistaken for a ride that
+// is still going: the fencing token then decides what the caller may still do.
+func (m *Machine) retry(k keyed) Result {
+	r := k.Result.clone()
+	r.Retried = true
+	if k.Kind == Assign {
+		if a, ok := m.assignments[k.Result.Assignment.ID]; ok {
+			r.Current = copyOfAssignment(a)
+		}
 	}
 	return r
 }
@@ -362,6 +377,9 @@ func (r Result) clone() Result {
 	}
 	if r.Assignment != nil {
 		r.Assignment = copyOfAssignment(r.Assignment)
+	}
+	if r.Current != nil {
+		r.Current = copyOfAssignment(r.Current)
 	}
 	return r
 }
@@ -415,19 +433,32 @@ func (m *Machine) validate(c Command) string {
 	}
 	switch c.Kind {
 	case UpdateVehicle:
-		if !idOK(c.VehicleID, true) || c.Seq == 0 || (c.Status != Available && c.Status != Offline) {
-			return "an update needs a vehicle ID, a seq above 0, and status available or offline"
+		switch {
+		case !idOK(c.VehicleID, true):
+			return "an update needs a vehicle ID, of valid UTF-8 and at most the maximum length"
+		case c.Seq == 0:
+			return "an update needs a seq above 0"
+		case c.Status != Available && c.Status != Offline:
+			return "an update's status must be available or offline"
 		}
 		if c.IdempotencyKey != "" {
 			return "an update carries no idempotency key: its seq makes it idempotent"
 		}
 	case Assign:
-		if !idOK(c.VehicleID, true) || !idOK(c.RiderID, true) || c.ExpectedVersion == 0 {
-			return "an assign needs a vehicle ID, a rider ID and an expected version"
+		switch {
+		case !idOK(c.VehicleID, true):
+			return "an assign needs a vehicle ID, of valid UTF-8 and at most the maximum length"
+		case !idOK(c.RiderID, true):
+			return "an assign needs a rider ID, of valid UTF-8 and at most the maximum length"
+		case c.ExpectedVersion == 0:
+			return "an assign needs an expected version"
 		}
 	case Complete, Renew:
-		if !idOK(c.AssignmentID, true) || c.FencingToken == 0 {
-			return "needs an assignment ID and a fencing token"
+		switch {
+		case !idOK(c.AssignmentID, true):
+			return "needs an assignment ID, of valid UTF-8 and at most the maximum length"
+		case c.FencingToken == 0:
+			return "needs a fencing token"
 		}
 		if c.Kind == Renew && c.IdempotencyKey != "" {
 			return "a renewal carries no idempotency key: renewing twice is harmless"
@@ -599,6 +630,9 @@ func (m *Machine) Check() error {
 	if m.now < 0 || m.now > math.MaxInt64-m.horizon() {
 		return fmt.Errorf("time %d is out of range", m.now)
 	}
+	if m.created == math.MaxUint64 {
+		return errors.New("the assignment counter is at its limit: the next ID would wrap")
+	}
 	for _, id := range sortedKeys(m.vehicles) {
 		v := m.vehicles[id]
 		switch {
@@ -610,6 +644,9 @@ func (m *Machine) Check() error {
 			return fmt.Errorf("vehicle %s last reported %v", id, v.Reported)
 		case v.Version == 0 || v.LastSeq == 0:
 			return fmt.Errorf("vehicle %s has version %d and seq %d; both start at 1", id, v.Version, v.LastSeq)
+		case v.Version == math.MaxUint64 || v.FencingToken == math.MaxUint64:
+			// The next change would wrap the version, or the next assign the token, to 0.
+			return fmt.Errorf("vehicle %s has version %d and token %d, at their limit", id, v.Version, v.FencingToken)
 		case v.Status != Assigned && (v.AssignmentID != "" || v.LeaseExpiry != 0):
 			return fmt.Errorf("vehicle %s is %v but holds assignment %q", id, v.Status, v.AssignmentID)
 		case v.Status != Assigned && v.Status != v.Reported:
@@ -676,6 +713,8 @@ func (m *Machine) checkKey(key string, k keyed) error {
 		return fmt.Errorf("stored at %d; the time is %d", k.At, m.now)
 	case (k.Kind != Assign && k.Kind != Complete) || r.Code != OK || r.Assignment == nil || r.Vehicle == nil:
 		return fmt.Errorf("holds a %v result of a kind-%d command", r.Code, k.Kind)
+	case r.Reason != "" || r.Expired != 0 || r.Retried || r.Current != nil:
+		return errors.New("its result has fields a first success does not have")
 	case r.Vehicle.ID != r.Assignment.VehicleID:
 		return fmt.Errorf("its result names vehicle %s and an assignment of %s", r.Vehicle.ID, r.Assignment.VehicleID)
 	}

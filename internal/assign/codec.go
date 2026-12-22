@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"unicode/utf8"
 )
 
 // CommandFormat is the version of the command encoding. A replica refuses a command in a
@@ -23,13 +24,21 @@ type envelope struct {
 	Command Command `json:"command"`
 }
 
-// EncodeCommand returns the bytes proposed to the Raft log.
-func EncodeCommand(c Command) []byte {
+// EncodeCommand returns the bytes proposed to the Raft log. It refuses a command with a
+// string that is not valid UTF-8: JSON would replace the bad bytes, so the entry would not
+// decode to this command, and DecodeCommand would refuse it on every replica. Such a
+// command is invalid anyway; it must be refused before it is proposed, not after.
+func EncodeCommand(c Command) ([]byte, error) {
+	for _, s := range []string{c.VehicleID, c.RiderID, c.IdempotencyKey, c.AssignmentID} {
+		if !utf8.ValidString(s) {
+			return nil, fmt.Errorf("assign: command has a string that is not valid UTF-8: %q", s)
+		}
+	}
 	b, err := json.Marshal(envelope{Format: CommandFormat, Command: c})
 	if err != nil {
-		panic(err) // a Command has only plain fields
+		return nil, fmt.Errorf("assign: encoding a command: %w", err)
 	}
-	return b
+	return b, nil
 }
 
 // DecodeCommand reads a command from the log. Only the exact bytes EncodeCommand writes
@@ -46,7 +55,7 @@ func DecodeCommand(b []byte) (Command, error) {
 	if e.Format != CommandFormat {
 		return Command{}, fmt.Errorf("assign: command format %d, this replica reads %d", e.Format, CommandFormat)
 	}
-	if !bytes.Equal(EncodeCommand(e.Command), b) {
+	if again, err := EncodeCommand(e.Command); err != nil || !bytes.Equal(again, b) {
 		return Command{}, errors.New("assign: command is not in its canonical form")
 	}
 	return e.Command, nil

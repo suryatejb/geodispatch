@@ -1125,15 +1125,15 @@ Raft node, the write-ahead log and the measurements come next.
 - **Assignments:** ID, idempotency key, rider, vehicle, fencing token, creation time, lease
   expiry and state (`active`, `completed`, `expired`).
 - **Idempotency keys:** the first successful result of each key.
-- **The time:** the latest time of a command that succeeded, and the timing rules (lease,
-  key retention, maximum clock skew), which a snapshot records.
+- **The time:** the latest time of any valid command, whether it succeeded or not, and the
+  timing rules (lease, key retention, maximum clock skew), which a snapshot records.
 
 ### Commands
 
 | Command | Does | Refused with |
 |---|---|---|
 | UpdateVehicle | Applies a location's `seq` and status hint; creates the vehicle the first time. The hint can make a vehicle available or offline, never end an assignment; one that arrives during a ride is kept, and the vehicle takes it when the ride ends | `invalid`, `stale_seq` if the `seq` is not newer |
-| Assign | Gives the vehicle to the rider, if it is available at the expected version | `invalid`, `not_found`, `conflict`; a retry of a key whose assignment ended: `not_active` |
+| Assign | Gives the vehicle to the rider, if it is available at the expected version. A retry of a key that succeeded returns the original result, marked as a retry, with the assignment as it is now | `invalid`, `not_found`, `conflict` |
 | Complete | Ends an active assignment, frees the vehicle | `invalid`, `not_found`, `stale_token`, `not_active` (also once its lease has lapsed) |
 | Renew | Extends an active assignment's lease | `invalid`, `not_found`, `stale_token`, `not_active` (also once its lease has lapsed) |
 | Expire | Ends assignments whose lease has lapsed; forgets old keys and ended assignments | `invalid` |
@@ -1146,12 +1146,20 @@ simulation can replay it. Each kind of command carries only its own fields.
 
 - **The machine's time never goes back.** Commands are proposed by whichever replica
   leads, and clocks differ, so a command can carry an earlier time than one before it. The
-  machine keeps the latest time of a command that succeeded, and applies every command at
-  that time or its own, whichever is later. A renewal from a clock that is behind can't
-  shorten a lease, and an assignment is never dated before one made earlier. This is the
-  outline's "leases use monotonic time".
+  machine keeps the latest time of any valid command, refused or not, and applies every
+  command at that time or its own, whichever is later. A renewal from a clock that is
+  behind can't shorten a lease, and an assignment is never dated before one made earlier.
+  This is the outline's "leases use monotonic time".
+- **One command moves the time forward by at most one lease.** A leader whose clock is
+  far ahead (a wrong NTP step, say) would otherwise end every ride with a single command,
+  and the time could never come back. With the cap, a run of commands from that clock
+  still moves time on, but one bad command can't jump it hours ahead. The first command
+  sets the time freely, since there is nothing before it to compare with.
+- **A refused command still records its time.** Otherwise a stream of refused commands
+  would leave the time behind, and whether a later command found a lease lapsed would
+  depend on which earlier ones happened to succeed.
 - **The clock skew is a number: 1 s by default** (`MaxClockSkew`). A lease lapses only once
-  the time is past its expiry by the skew, so a leader whose clock is fast by up to 1 s
+  the time is at or past its expiry plus the skew, so a leader whose clock is fast by up to 1 s
   does not end a ride early; keys and ended assignments are kept for the retention plus the
   skew. If a clock is off by more, a lease can end early, but fencing tokens still refuse
   the old holder, as the outline's assumption says. The skew must be shorter than the
@@ -1160,9 +1168,13 @@ simulation can replay it. Each kind of command carries only its own fields.
 - **Only a success is remembered under an idempotency key.** The gateway keeps one key per
   ride request while it tries candidates in distance order. If a conflict were remembered,
   the request could never move on to the next vehicle. Once one assign succeeds, every
-  retry with the key gets that same assignment back, whatever vehicle it names, as it is
-  now: `ok` while it is active, `not_active` once it has ended or its lease has lapsed, so a
-  late retry is never told about a ride that is over as if it were current. This holds
+  retry with the key gets the original result back, as the outline says, whatever vehicle
+  it names. The result is marked as a retry and also carries the assignment as it is now,
+  so a late retry can see that a ride is completed or expired instead of taking it as
+  current. (An earlier draft returned `not_active` for an ended ride instead; the second
+  review found that breaks the outline's "returns the original result", so it was
+  reverted.) Once the key's retention has passed and the ride has ended, the key is
+  forgotten and the same request is a new one. This holds
   within one assignment shard. Phase 2 shards the tier by vehicle, and then one request
   trying vehicles in two shards could succeed in both. The gateway must then keep, per
   key, the shard where it first succeeded; that is part of the Phase 2 work.
@@ -1176,8 +1188,11 @@ simulation can replay it. Each kind of command carries only its own fields.
 - **A key is kept past its retention while its assignment is active.** Otherwise a ride
   renewed for longer than the retention could be assigned a second time by a late retry
   (invariant 3).
-- **Times are checked for overflow:** a command's time plus the lease or the retention
-  must fit in 64 bits.
+- **Numbers are checked against their limits.** The lease and the retention are each at
+  most half the 64-bit range, and a command's time at most the range less the longer of
+  them plus the skew, so no time plus a lease can overflow. A version, a fencing token or
+  the assignment counter at its 64-bit limit is refused in a snapshot, since the next
+  change would wrap it to zero.
 - **The log index is checked:** an entry at or below the last applied index is refused
   (`ErrAlreadyApplied`), as is one that skips ahead (`ErrGap`). A replica replaying its log
   after a restart must not apply an entry twice.
@@ -1185,7 +1200,8 @@ simulation can replay it. Each kind of command carries only its own fields.
   and every ID it uses must be valid UTF-8, at most the maximum length. Fuzzing found a
   complete with invalid UTF-8 in its unused vehicle ID: it was accepted, but JSON replaces
   invalid UTF-8, so the log entry would not decode to the command that was applied. With
-  this rule, a command that is not refused encodes and decodes to itself.
+  this rule, a command that is not refused encodes and decodes to itself. The encoder also
+  refuses invalid UTF-8 in any ID, so a proposer finds out before the entry reaches the log.
 - **Every replica must use the same timing rules.** A snapshot records them, and Restore
   refuses a snapshot made with others: replicas with different leases would end rides at
   different times and diverge. Changing them later must be a command in the log, so that
@@ -1193,18 +1209,23 @@ simulation can replay it. Each kind of command carries only its own fields.
 - **Commands and snapshots are versioned JSON, in one canonical form.** A command is
   accepted only in the exact bytes the encoder writes, so trailing data, unknown fields,
   field names in another case and fields given twice are all refused. Every new kind of
-  command or field needs a new command format. A snapshot is restored only if it passes the state's own checks and encodes back
-  to the same bytes, so a damaged or hand-edited snapshot is refused rather than served.
+  command or field needs a new command format. A snapshot is restored only if it passes
+  the state's own checks and encodes back to the same bytes, so a snapshot that breaks the
+  state's rules is refused rather than served. Damage that keeps the rules (a lease expiry
+  moved within its allowed range, say) can't be seen this way; the Raft layer's checksums
+  are what catch it.
   JSON is slower than a binary encoding; this is measured with the snapshot time in the
   Raft part, and changed then if it matters.
 
 ### How it is checked
 
 - **Invariant 1** (at most one active assignment per vehicle): `Check`, after every command
-  of every test, and on every restored snapshot.
-- **Invariants 3, 4 and 6**, and "a command that does not succeed changes nothing": a
-  `rapid` property test over random sequences of up to 200 commands on three vehicles,
-  five keys and two riders, from clocks up to 20 ns apart. After each command it compares
+  applied through the tests' helper (all but the log-order test, which only checks the
+  index), and on every restored snapshot.
+- **Invariants 3, 4 and 6**, and "a command that does not succeed changes nothing but the
+  time": a `rapid` property test over random sequences of up to 200 commands on three
+  vehicles, five keys and two riders, from clocks off by up to 20 ns either way, with a
+  long gap one time in ten so leases lapse and keys are forgotten. After each command it compares
   the machine with a model: a second, plain statement of the rules in the test, sharing no
   code with the machine, that says what the command's code must be and what every record
   and the time must be after it. A snapshot taken at a random step must restore to a
@@ -1226,6 +1247,15 @@ These are requirements on the next part, written down here so it can't miss them
   replica. Skipping it would make that replica diverge.
 - The leader proposes Expire often enough that ended rides and old keys don't pile up:
   every second is the starting point, to be measured.
+- Every replica builds its machine with the same timing rules, and a replica replaying
+  its log from the start must use the rules the log was written with. The rules are not
+  in the log yet, so a node started with other rules would diverge without an error; the
+  Raft node must refuse to start then (for example, by recording the rules in the first
+  entry or in its state directory and checking them at start).
+- The leader dates each command from its own clock but must not propose with a time far
+  from the machine's: the cap limits the harm of one bad command, not of a clock that
+  stays wrong. A leader whose clock is more than the skew ahead of the last applied time
+  logs it and counts it in a metric.
 
 ### Who wrote it
 

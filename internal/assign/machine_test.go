@@ -43,6 +43,25 @@ func (a *applier) do(c Command) Result {
 	return r
 }
 
+// advance applies Expire commands until the machine's time reaches to, a lease at a
+// time: the most one command may move the time.
+func (a *applier) advance(to int64) {
+	a.t.Helper()
+	for a.m.now < to {
+		a.do(Command{Kind: Expire, At: min(to, a.m.now+int64(a.m.cfg.Lease))})
+	}
+}
+
+// encode is EncodeCommand for a command known to be encodable.
+func encode(t testing.TB, c Command) []byte {
+	t.Helper()
+	b, err := EncodeCommand(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func update(id string, seq uint64, st VehicleStatus, at int64) Command {
 	return Command{Kind: UpdateVehicle, At: at, VehicleID: id, Seq: seq, Status: st}
 }
@@ -115,7 +134,7 @@ func TestIdempotencyKeys(t *testing.T) {
 	}
 	// Any retry with the key gets the same assignment, whatever vehicle it names.
 	for _, retry := range []Command{assignCmd("v2", "r1", "k1", 1, t0+1), assignCmd("v1", "r1", "k1", 2, t0+2)} {
-		if r := a.do(retry); r.Code != OK || r.Assignment.ID != first.Assignment.ID {
+		if r := a.do(retry); r.Code != OK || !r.Retried || r.Assignment.ID != first.Assignment.ID {
 			t.Errorf("retry %+v: %+v, want assignment %s", retry, r, first.Assignment.ID)
 		}
 	}
@@ -125,11 +144,11 @@ func TestIdempotencyKeys(t *testing.T) {
 	// After the retention (and the skew allowance), the key is forgotten.
 	keep := int64(DefaultConfig.KeyRetention + DefaultConfig.MaxClockSkew)
 	a.do(Command{Kind: Complete, At: t0 + 4, AssignmentID: first.Assignment.ID, FencingToken: 1})
-	a.do(Command{Kind: Expire, At: t0 + keep - 1})
+	a.advance(t0 + keep - 1)
 	if _, ok := a.m.keys["k1"]; !ok {
 		t.Error("the key was forgotten before its retention")
 	}
-	a.do(Command{Kind: Expire, At: t0 + keep})
+	a.advance(t0 + keep)
 	if _, ok := a.m.keys["k1"]; ok {
 		t.Error("the key outlived its retention")
 	}
@@ -208,6 +227,7 @@ func TestLapsedLeaseIsNotRenewed(t *testing.T) {
 		t.Fatalf("a renewal within the lease and skew: %v", got.Code)
 	}
 	renewed := t0 + lapse - 1 + int64(DefaultConfig.Lease)
+	a.do(update("v1", 2, Available, renewed)) // the time reaches the renewed lease's end
 	for _, kind := range []Kind{Renew, Complete} {
 		late := Command{Kind: kind, At: renewed + int64(DefaultConfig.MaxClockSkew), AssignmentID: r.Assignment.ID, FencingToken: 1}
 		if got := a.do(late); got.Code != NotActive {
@@ -218,7 +238,7 @@ func TestLapsedLeaseIsNotRenewed(t *testing.T) {
 
 // The machine's time never goes back: a command proposed by a replica whose clock is
 // behind is applied at the latest time seen, so it can't shorten a lease or date a new
-// assignment in the past.
+// assignment in the past, and an Expire from it ends what the latest time has lapsed.
 func TestTimeNeverGoesBack(t *testing.T) {
 	a := newApplier(t)
 	a.do(update("v1", 1, Available, t0))
@@ -233,33 +253,71 @@ func TestTimeNeverGoesBack(t *testing.T) {
 	if r2.Assignment.CreatedAt != r.Assignment.CreatedAt {
 		t.Errorf("an assign from a clock behind is dated %d, before the machine's time %d", r2.Assignment.CreatedAt, r.Assignment.CreatedAt)
 	}
-	// An Expire from a clock behind ends nothing the latest time would not.
-	if e := a.do(Command{Kind: Expire, At: t0}); e.Expired != 0 {
-		t.Errorf("an Expire from a clock behind ended %d", e.Expired)
+	// Move the time past both leases with location updates, then Expire from a clock
+	// at t0: it must end both.
+	lapse := lease + int64(DefaultConfig.MaxClockSkew)
+	a.do(update("v1", 2, Available, lapse-int64(time.Second)))
+	a.do(update("v1", 3, Available, lapse))
+	if e := a.do(Command{Kind: Expire, At: t0}); e.Expired != 2 {
+		t.Errorf("an Expire from a clock behind ended %d, want the 2 the latest time has lapsed", e.Expired)
 	}
 }
 
-// A retried assign gets its assignment as it is now, so a retry after the ride ended is
-// not told that it is still active.
+// One command from a clock far ahead moves the time by at most a lease, so it can't end
+// every ride, or forget every key, at once.
+func TestTimeJumpsAtMostALease(t *testing.T) {
+	a := newApplier(t)
+	a.do(update("v1", 1, Available, t0))
+	r := a.do(assignCmd("v1", "r1", "k1", 1, t0))
+	day := int64(25 * time.Hour)
+	if e := a.do(Command{Kind: Expire, At: t0 + day}); e.Expired != 0 || a.m.now != t0+int64(DefaultConfig.Lease) {
+		t.Errorf("an Expire from a clock a day ahead ended %d rides, at time t0+%v; want none, at t0+lease",
+			e.Expired, time.Duration(a.m.now-t0))
+	}
+	if got := a.do(assignCmd("v1", "r1", "k1", 2, t0+day)); got.Code != OK || !got.Retried || got.Assignment.ID != r.Assignment.ID {
+		t.Errorf("a retry after the jump: %+v, want the first assignment", got)
+	}
+}
+
+// A refused command's time is recorded too: a lease a command found lapsed stays lapsed
+// for a later command from a clock behind.
+func TestRefusalRecordsTheTime(t *testing.T) {
+	a := newApplier(t)
+	a.do(update("v1", 1, Available, t0))
+	r := a.do(assignCmd("v1", "r1", "k1", 1, t0))
+	lapse := r.Assignment.LeaseExpiry + int64(DefaultConfig.MaxClockSkew)
+	a.do(update("v1", 2, Available, r.Assignment.LeaseExpiry))
+	late := Command{Kind: Complete, At: lapse, AssignmentID: r.Assignment.ID, FencingToken: 1}
+	if got := a.do(late); got.Code != NotActive {
+		t.Fatalf("a complete after the lease lapsed: %v", got.Code)
+	}
+	behind := Command{Kind: Renew, At: lapse - int64(time.Second)/2, AssignmentID: r.Assignment.ID, FencingToken: 1}
+	if got := a.do(behind); got.Code != NotActive {
+		t.Errorf("a renewal from a clock behind, after the lapse was seen: %v, want not_active", got.Code)
+	}
+}
+
+// A retried assign gets its original result, as the outline's assign flow says, and also
+// the assignment as it is now, so a retry after the ride ended can tell.
 func TestRetryAfterTheRideEnded(t *testing.T) {
 	a := newApplier(t)
 	a.do(update("v1", 1, Available, t0))
 	r := a.do(assignCmd("v1", "r1", "k1", 1, t0))
 	a.do(Command{Kind: Complete, At: t0 + 1, AssignmentID: r.Assignment.ID, FencingToken: 1})
 	got := a.do(assignCmd("v1", "r1", "k1", 2, t0+2))
-	if got.Code != NotActive || got.Assignment == nil || got.Assignment.ID != r.Assignment.ID || got.Assignment.State != Completed {
-		t.Errorf("a retry after the ride was completed: %+v, want not_active with %s completed", got, r.Assignment.ID)
+	if got.Code != OK || !got.Retried || !reflect.DeepEqual(got.Assignment, r.Assignment) || !reflect.DeepEqual(got.Vehicle, r.Vehicle) {
+		t.Errorf("a retry after the ride: %+v, want the original result %+v", got, r)
+	}
+	if got.Current == nil || got.Current.ID != r.Assignment.ID || got.Current.State != Completed {
+		t.Errorf("a retry after the ride: current %+v, want %s completed", got.Current, r.Assignment.ID)
 	}
 	if v, _ := a.m.Vehicle("v1"); v.Status != Available {
 		t.Errorf("the retry changed the vehicle: %+v", v)
 	}
-	// And after the lease lapsed, before an Expire ran.
-	b := newApplier(t)
-	b.do(update("v1", 1, Available, t0))
-	r = b.do(assignCmd("v1", "r1", "k1", 1, t0))
-	lapse := int64(DefaultConfig.Lease + DefaultConfig.MaxClockSkew)
-	if got := b.do(assignCmd("v1", "r1", "k1", 2, t0+lapse)); got.Code != NotActive {
-		t.Errorf("a retry after the lease lapsed: %v, want not_active", got.Code)
+	// Once the assignment is forgotten, so is its key: a retry then is a new request.
+	a.advance(t0 + int64(DefaultConfig.KeyRetention+DefaultConfig.MaxClockSkew))
+	if got := a.do(assignCmd("v1", "r1", "k1", 2, a.m.now)); got.Retried {
+		t.Errorf("a retry after the retention was answered from the forgotten key: %+v", got)
 	}
 }
 
@@ -278,12 +336,37 @@ func TestResultsAreCopies(t *testing.T) {
 	if retry.Assignment.State != Active || retry.Assignment.RiderID != "r1" || retry.Vehicle.Status != Assigned {
 		t.Errorf("a retry returned the changed result: %+v %+v", retry.Assignment, retry.Vehicle)
 	}
-	retry.Assignment.RiderID = "changed again"
+	retry.Assignment.RiderID, retry.Current.RiderID = "changed again", "changed again"
+	if again := a.do(assignCmd("v1", "r1", "k1", 2, t0+1)); again.Assignment.RiderID != "r1" || again.Current.RiderID != "r1" {
+		t.Errorf("a second retry returned what the first caller changed: %+v %+v", again.Assignment, again.Current)
+	}
 	c := a.do(Command{Kind: Complete, At: t0 + 2, AssignmentID: r.Assignment.ID, FencingToken: 1, IdempotencyKey: "c1"})
 	c.Assignment.State = Active
 	again := a.do(Command{Kind: Complete, At: t0 + 3, AssignmentID: r.Assignment.ID, FencingToken: 1, IdempotencyKey: "c1"})
 	if again.Code != OK || again.Assignment.State != Completed {
 		t.Errorf("a retried complete returned the changed result: %+v", again.Assignment)
+	}
+	again.Assignment.State = Expired
+	if third := a.do(Command{Kind: Complete, At: t0 + 4, AssignmentID: r.Assignment.ID, FencingToken: 1, IdempotencyKey: "c1"}); third.Assignment.State != Completed {
+		t.Errorf("a third complete returned what the second caller changed: %+v", third.Assignment)
+	}
+}
+
+// Out-of-order and duplicate location updates change nothing (invariant 4).
+func TestStaleSeq(t *testing.T) {
+	a := newApplier(t)
+	a.do(update("v1", 5, Available, t0))
+	before := stateOf(a.m)
+	for _, seq := range []uint64{5, 4, 1} {
+		if got := a.do(update("v1", seq, Offline, t0+1)); got.Code != StaleSeq {
+			t.Errorf("seq %d after 5: %v, want stale_seq", seq, got.Code)
+		}
+	}
+	if !bytes.Equal(before, stateOf(a.m)) {
+		t.Error("a stale update changed the state")
+	}
+	if got := a.do(update("v1", 6, Offline, t0+2)); got.Code != OK || got.Vehicle.Status != Offline {
+		t.Errorf("the next seq: %+v", got)
 	}
 }
 
@@ -342,6 +425,7 @@ func TestInvalidCommands(t *testing.T) {
 		"vehicle ID not UTF-8":    {update("\xff", 1, Available, t0), "vehicle ID"},
 		"assign without key":      {assignCmd("v", "r", "", 1, t0), "idempotency key missing"},
 		"assign key too long":     {assignCmd("v", "r", long, 1, t0), "idempotency key missing, too long"},
+		"assign without vehicle":  {assignCmd("", "r", "k", 1, t0), "vehicle ID"},
 		"assign without rider":    {assignCmd("v", "", "k", 1, t0), "rider ID"},
 		"assign rider too long":   {assignCmd("v", long, "k", 1, t0), "rider ID"},
 		"assign version 0":        {assignCmd("v", "r", "k", 0, t0), "expected version"},
@@ -367,25 +451,37 @@ func TestInvalidCommands(t *testing.T) {
 	// Values exactly at the limits are accepted.
 	most := strings.Repeat("é", MaxIDLength)
 	for name, c := range map[string]Command{
-		"longest IDs":    assignCmd(most, most, most, 1, t0),
-		"latest time":    update("v", 1, Available, limit),
-		"earliest time":  update("v", 1, Available, 1),
-		"longest update": update(most, math.MaxUint64, Offline, t0),
+		"latest time":           update("v", 1, Available, limit),
+		"earliest time":         update("v", 1, Available, 1),
+		"longest update":        update(most, math.MaxUint64, Offline, t0),
+		"longest assignment ID": {Kind: Complete, At: t0, AssignmentID: most, FencingToken: 1},
 	} {
 		a := newApplier(t)
 		if r := a.do(c); r.Code == Invalid {
 			t.Errorf("%s: refused: %s", name, r.Reason)
 		}
 	}
+	// The longest IDs are stored, and survive a snapshot.
+	a := newApplier(t)
+	a.do(update(most, 1, Available, t0))
+	if r := a.do(assignCmd(most, most, most, 1, t0)); r.Code != OK {
+		t.Fatalf("an assign with the longest IDs: %v %s", r.Code, r.Reason)
+	}
+	if _, err := Restore(DefaultConfig, a.m.Snapshot()); err != nil {
+		t.Errorf("a snapshot with the longest IDs: %v", err)
+	}
 }
 
 func TestCommandEncoding(t *testing.T) {
 	c := assignCmd("v1", "r1", "k1", 3, t0)
-	got, err := DecodeCommand(EncodeCommand(c))
+	got, err := DecodeCommand(encode(t, c))
 	if err != nil || got != c {
 		t.Fatalf("round trip: %+v, %v", got, err)
 	}
-	enc := string(EncodeCommand(c))
+	if _, err := EncodeCommand(Command{Kind: Complete, At: t0, AssignmentID: "a1", FencingToken: 1, VehicleID: "\xf5"}); err == nil {
+		t.Error("the encoder accepted invalid UTF-8, which would not decode")
+	}
+	enc := string(encode(t, c))
 	for name, b := range map[string]string{
 		"newer format":  `{"format":2,"command":{"kind":1}}`,
 		"unknown field": `{"format":1,"command":{"kind":1,"color":"red"}}`,
@@ -405,11 +501,12 @@ func TestCommandEncoding(t *testing.T) {
 	}
 }
 
-// stateOf is the snapshot without the applied index, to compare states.
+// stateOf is the snapshot without the applied index and the time, which every valid
+// command advances, to compare states.
 func stateOf(m *Machine) []byte {
-	idx := m.appliedIndex
-	m.appliedIndex = 0
-	defer func() { m.appliedIndex = idx }()
+	idx, now := m.appliedIndex, m.now
+	m.appliedIndex, m.now = 0, 0
+	defer func() { m.appliedIndex, m.now = idx, now }()
 	return m.Snapshot()
 }
 
@@ -450,22 +547,22 @@ func newModel(cfg Config) *model {
 
 // apply returns the code the command must give, and the count an Expire must report.
 func (md *model) apply(c Command) (Code, int) {
+	skew, lease := int64(md.cfg.MaxClockSkew), int64(md.cfg.Lease)
+	// The time: never back, and at most a lease forward per command; recorded for every
+	// valid command, whatever its result.
 	t := md.now
 	if c.At > t {
 		t = c.At
 	}
-	skew, lease := int64(md.cfg.MaxClockSkew), int64(md.cfg.Lease)
+	if md.now > 0 && t > md.now+lease {
+		t = md.now + lease
+	}
+	md.now = t
 	if k := md.keys[c.IdempotencyKey]; c.IdempotencyKey != "" && k != nil {
-		switch {
-		case k.kind != c.Kind, c.Kind == Assign && k.rider != c.RiderID, c.Kind == Complete && k.assignment != c.AssignmentID:
+		if k.kind != c.Kind || (c.Kind == Assign && k.rider != c.RiderID) || (c.Kind == Complete && k.assignment != c.AssignmentID) {
 			return Invalid, 0
-		case c.Kind == Complete:
-			return OK, 0
 		}
-		if a := md.assigns[k.assignment]; a.state != Active || t >= a.lease+skew {
-			return NotActive, 0
-		}
-		return OK, 0
+		return OK, 0 // the original result
 	}
 	release := func(v *mVehicle) {
 		v.status, v.assignment, v.lease = v.reported, "", 0
@@ -542,7 +639,6 @@ func (md *model) apply(c Command) (Code, int) {
 		}
 	}
 	if code == OK {
-		md.now = t
 		if c.IdempotencyKey != "" {
 			id := made
 			if c.Kind == Complete {
@@ -556,9 +652,10 @@ func (md *model) apply(c Command) (Code, int) {
 
 // differs says how the machine differs from the model, or "".
 func (md *model) differs(m *Machine) string {
-	if m.now != md.now || len(m.vehicles) != len(md.vehicles) || len(m.assignments) != len(md.assigns) || len(m.keys) != len(md.keys) {
-		return fmt.Sprintf("time %d, %d vehicles, %d assignments, %d keys; model: %d, %d, %d, %d", m.now, len(m.vehicles),
-			len(m.assignments), len(m.keys), md.now, len(md.vehicles), len(md.assigns), len(md.keys))
+	if m.now != md.now || m.created != uint64(md.created) || len(m.vehicles) != len(md.vehicles) ||
+		len(m.assignments) != len(md.assigns) || len(m.keys) != len(md.keys) {
+		return fmt.Sprintf("time %d, %d made, %d vehicles, %d assignments, %d keys; model: %d, %d, %d, %d, %d", m.now, m.created,
+			len(m.vehicles), len(m.assignments), len(m.keys), md.now, md.created, len(md.vehicles), len(md.assigns), len(md.keys))
 	}
 	for id, w := range md.vehicles {
 		v, ok := m.Vehicle(id)
@@ -576,7 +673,8 @@ func (md *model) differs(m *Machine) string {
 	}
 	for key, w := range md.keys {
 		k, ok := m.keys[key]
-		if !ok || k.Kind != w.kind || k.At != w.at || k.Result.Assignment.ID != w.assignment {
+		if !ok || k.Kind != w.kind || k.At != w.at || k.Result.Assignment.ID != w.assignment ||
+			(w.kind == Assign && k.Result.Assignment.RiderID != w.rider) {
 			return fmt.Sprintf("key %s is %+v; model: %+v", key, k, *w)
 		}
 	}
@@ -622,7 +720,11 @@ func TestInvariantsHoldForAnySequence(t *testing.T) {
 				}
 				restored = r
 			}
-			wall += rapid.Int64Range(0, 40).Draw(rt, "dt")
+			if rapid.IntRange(0, 9).Draw(rt, "a long gap") == 0 {
+				wall += rapid.Int64Range(0, 400).Draw(rt, "gap") // more than a lease: the time catches up
+			} else {
+				wall += rapid.Int64Range(0, 40).Draw(rt, "dt")
+			}
 			at := wall + rapid.Int64Range(-20, 20).Draw(rt, "clock skew")
 			v := rapid.SampledFrom(vehicles).Draw(rt, "vehicle")
 			rider := rapid.SampledFrom([]string{"r1", "r2"}).Draw(rt, "rider")
@@ -673,6 +775,16 @@ func TestInvariantsHoldForAnySequence(t *testing.T) {
 			if d := md.differs(m); d != "" {
 				rt.Fatalf("after %+v (%v): %s", c, r.Code, d)
 			}
+			// What an assign returns is what the model made, or, for a retry, the
+			// assignment the key first made.
+			if c.Kind == Assign && r.Code == OK {
+				w, a := md.assigns[r.Assignment.ID], r.Assignment
+				if k := md.keys[c.IdempotencyKey]; k == nil || k.assignment != a.ID || (w != nil && !r.Retried &&
+					(a.VehicleID != w.vehicle || a.RiderID != w.rider || a.FencingToken != w.token || a.CreatedAt != w.created ||
+						a.LeaseExpiry != w.lease || a.State != Active || r.Vehicle.Status != Assigned)) {
+					rt.Fatalf("%+v returned %+v; the model has %+v", c, *a, w)
+				}
+			}
 			if restored != nil {
 				r2, err := restored.Apply(restored.AppliedIndex()+1, c)
 				if err != nil || !resultsEqual(r, r2) {
@@ -697,13 +809,10 @@ func TestInvariantsHoldForAnySequence(t *testing.T) {
 				ids = append(ids, r.Assignment.ID)
 			}
 			if c.Kind == Expire {
-				for k, id := range byKey {
-					// A key may be forgotten, and then reused, only once its assignment
-					// has ended and the retention has passed: the model decides.
+				for k := range byKey {
+					// A key may be reused once it is forgotten; when it may be forgotten
+					// is the model's rule, which differs checks.
 					if _, kept := md.keys[k]; !kept {
-						if a := md.assigns[id]; a != nil && a.state == Active {
-							rt.Fatalf("invariant 3: key %s forgotten while %s is active", k, id)
-						}
 						delete(byKey, k)
 					}
 				}
@@ -783,6 +892,10 @@ func TestRestoreRefusesBadSnapshots(t *testing.T) {
 		"rider empty":         {changed(func(s *snapshot) { s.Assignments[0].RiderID = "" }), "rider"},
 		"reported assigned":   {changed(func(s *snapshot) { s.Vehicles[1].Reported = Assigned }), "last reported"},
 		"status not reported": {changed(func(s *snapshot) { s.Vehicles[1].Reported = Offline }), "last reported"},
+		"version at limit":    {changed(func(s *snapshot) { s.Vehicles[1].Version = math.MaxUint64 }), "at their limit"},
+		"token at limit":      {changed(func(s *snapshot) { s.Vehicles[1].FencingToken = math.MaxUint64 }), "at their limit"},
+		"counter at limit":    {changed(func(s *snapshot) { s.Created = math.MaxUint64 }), "counter is at its limit"},
+		"key result reason":   {changed(func(s *snapshot) { s.Keys[0].Result.Reason = "x" }), "a first success does not have"},
 	} {
 		_, err := Restore(DefaultConfig, c.b)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -814,12 +927,17 @@ func FuzzApply(f *testing.F) {
 		if r.Code != OK && !bytes.Equal(before, stateOf(a.m)) {
 			t.Fatalf("%v result changed the state: %+v", r.Code, c)
 		}
-		// A command that was not refused must also survive the log: encoded, then decoded,
-		// it is the same command. (A refused one may not: JSON replaces invalid UTF-8.)
-		if r.Code == Invalid {
+		// Every command must survive the log, refused or not: encoded, then decoded, it
+		// is the same command, or the encoder refuses it before it can be proposed; and
+		// one it refuses must be one the machine refuses too.
+		b, err := EncodeCommand(c)
+		if err != nil {
+			if r.Code != Invalid {
+				t.Fatalf("the encoder refused a command the machine accepted (%v): %+v", r.Code, c)
+			}
 			return
 		}
-		if got, err := DecodeCommand(EncodeCommand(c)); err != nil || got != c {
+		if got, err := DecodeCommand(b); err != nil || got != c {
 			t.Fatalf("encoding round trip: %+v, %v; want %+v", got, err, c)
 		}
 	})
@@ -854,48 +972,46 @@ func FuzzRestore(f *testing.F) {
 	})
 }
 
-// exercise applies, to a restored machine, an update and an assign for each vehicle, a
-// renew and a complete for each assignment, retries of each key, and an Expire far
-// ahead, checking the state after each.
+// exercise applies, to a restored machine, an update and then an assign for each vehicle,
+// a renew and a complete for each assignment, a retry of each key, and an Expire far
+// ahead, checking the state after each. Each command is built from the state the one
+// before it left, so the assigns can succeed.
 func exercise(t *testing.T, m *Machine) {
 	t.Helper()
 	if m.AppliedIndex() > math.MaxUint64-1000 {
 		return
 	}
-	at := m.now + 1
-	if at > math.MaxInt64-m.horizon() {
-		at = m.now
-	}
-	var cmds []Command
-	for _, id := range sortedKeys(m.vehicles) {
-		v := m.vehicles[id]
-		cmds = append(cmds, update(id, v.LastSeq+1, Offline, at), assignCmd(id, "rz", "kz", v.Version, at))
-	}
-	for _, id := range sortedKeys(m.assignments) {
-		a := m.assignments[id]
-		cmds = append(cmds, Command{Kind: Renew, At: at, AssignmentID: id, FencingToken: a.FencingToken},
-			Command{Kind: Complete, At: at, AssignmentID: id, FencingToken: a.FencingToken, IdempotencyKey: "cz"})
-	}
-	for _, key := range sortedKeys(m.keys) {
-		k := m.keys[key]
-		c := Command{Kind: k.Kind, At: at, IdempotencyKey: key}
-		if k.Result.Assignment != nil {
-			c.AssignmentID, c.FencingToken = k.Result.Assignment.ID, k.Result.Assignment.FencingToken
-			c.VehicleID, c.RiderID, c.ExpectedVersion = k.Result.Assignment.VehicleID, k.Result.Assignment.RiderID, 1
-		}
-		if c.Kind == Complete {
-			c.VehicleID, c.RiderID, c.ExpectedVersion = "", "", 0
-		}
-		cmds = append(cmds, c)
-	}
-	cmds = append(cmds, Command{Kind: Expire, At: math.MaxInt64 - m.horizon()})
-	for _, c := range cmds {
+	apply := func(c Command) {
+		t.Helper()
 		if _, err := m.Apply(m.AppliedIndex()+1, c); err != nil {
 			t.Fatal(err)
 		}
 		if err := m.Check(); err != nil {
 			t.Fatalf("after %+v on a restored machine: %v", c, err)
 		}
+	}
+	at := m.now
+	for i, id := range sortedKeys(m.vehicles) {
+		apply(update(id, m.vehicles[id].LastSeq+1, Available, at))
+		apply(assignCmd(id, "rz", fmt.Sprintf("kz%d", i), m.vehicles[id].Version, at))
+	}
+	for i, id := range sortedKeys(m.assignments) {
+		token := m.assignments[id].FencingToken
+		apply(Command{Kind: Renew, At: at, AssignmentID: id, FencingToken: token})
+		apply(Command{Kind: Complete, At: at, AssignmentID: id, FencingToken: token, IdempotencyKey: fmt.Sprintf("cz%d", i)})
+	}
+	for _, key := range sortedKeys(m.keys) {
+		k := m.keys[key]
+		c := Command{Kind: k.Kind, At: at, IdempotencyKey: key}
+		if a := k.Result.Assignment; a != nil && k.Kind == Assign {
+			c.VehicleID, c.RiderID, c.ExpectedVersion = a.VehicleID, a.RiderID, 1
+		} else if a != nil {
+			c.AssignmentID, c.FencingToken = a.ID, a.FencingToken
+		}
+		apply(c)
+	}
+	for range 3 {
+		apply(Command{Kind: Expire, At: math.MaxInt64 - m.horizon()})
 	}
 }
 
@@ -906,14 +1022,14 @@ func FuzzDecodeCommand(f *testing.F) {
 	for _, c := range []Command{update("v1", 5, Available, t0), assignCmd("v1", "r1", "k1", 1, t0),
 		{Kind: Complete, At: t0, AssignmentID: "a1", FencingToken: 1, IdempotencyKey: "c"},
 		{Kind: Renew, At: t0, AssignmentID: "a1", FencingToken: 1}, {Kind: Expire, At: t0 + int64(time.Hour)}} {
-		f.Add(EncodeCommand(c))
+		f.Add(encode(f, c))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		c, err := DecodeCommand(data)
 		if err != nil {
 			return
 		}
-		if !bytes.Equal(EncodeCommand(c), data) {
+		if again, err := EncodeCommand(c); err != nil || !bytes.Equal(again, data) {
 			t.Fatalf("decoded %+v from bytes it does not encode to", c)
 		}
 		a := newApplier(t)
