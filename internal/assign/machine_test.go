@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -174,6 +175,57 @@ func TestKeyOfAnActiveAssignmentIsKept(t *testing.T) {
 	if v, _ := a.m.Vehicle("v2"); v.Status != Available {
 		t.Errorf("the retry took a second vehicle: %+v", v)
 	}
+}
+
+// A rider may hold several active assignments at once: this is deliberate, and not an
+// invariant. Assignments are sharded by vehicle, so a limit per rider would need the
+// shards of the rider's vehicles to agree on every assign. Each request has its own
+// key. The assignments stay active together: a renewal keeps each one past the lease
+// the others' Expire would end, a completed one leaves the others active, and they
+// survive a snapshot. (a.do runs the machine's own Check after every command.)
+func TestRiderMayHoldSeveralAssignments(t *testing.T) {
+	a := newApplier(t)
+	vehicles := []string{"v1", "v2", "v3"}
+	for _, v := range vehicles {
+		a.do(update(v, 1, Available, t0))
+	}
+	var ids []string
+	for i, v := range vehicles {
+		r := a.do(assignCmd(v, "r1", fmt.Sprintf("k%d", i+1), 1, t0+int64(i)))
+		if r.Code != OK || r.Retried || r.Assignment.RiderID != "r1" {
+			t.Fatalf("assign %s to r1, who already holds %d: %+v", v, i, r)
+		}
+		ids = append(ids, r.Assignment.ID)
+	}
+	// Each lease ends at about t0+30 s. Renewed at t0+20 s, each lasts to t0+50 s, so the
+	// Expire at t0+40 s, past the old end and the clock skew, must end none of them.
+	lease := int64(DefaultConfig.Lease)
+	for _, id := range ids {
+		if r := a.do(Command{Kind: Renew, At: t0 + lease*2/3, AssignmentID: id, FencingToken: 1}); r.Code != OK {
+			t.Fatalf("renew %s: %v", id, r.Code)
+		}
+	}
+	a.do(Command{Kind: Expire, At: t0 + lease*4/3})
+	active := func(m *Machine, when string, want []string) {
+		t.Helper()
+		for i, id := range ids {
+			as, ok := m.Assignment(id)
+			if slices.Contains(want, id) && (!ok || as.State != Active || as.RiderID != "r1" || as.VehicleID != vehicles[i]) {
+				t.Errorf("%s, assignment %s: %+v, %v; want it active, on %s", when, id, as, ok, vehicles[i])
+			}
+		}
+	}
+	active(a.m, "after the renewals and an Expire", ids)
+	// Completing one of the rider's rides leaves the others as they were.
+	if r := a.do(Command{Kind: Complete, At: t0 + lease*4/3, AssignmentID: ids[0], FencingToken: 1}); r.Code != OK {
+		t.Fatalf("complete %s: %v", ids[0], r.Code)
+	}
+	active(a.m, "after the first ride was completed", ids[1:])
+	m, err := Restore(DefaultConfig, a.m.Snapshot())
+	if err != nil {
+		t.Fatalf("a snapshot with two active assignments of one rider: %v", err)
+	}
+	active(m, "after the snapshot", ids[1:])
 }
 
 // A key reused for another rider or assignment is a client's mistake, and is refused.
