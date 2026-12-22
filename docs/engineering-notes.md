@@ -1886,4 +1886,9 @@ the data in the file, as a real one may. They cover:
 
 The first version had 16 planted faults, each caught
 (`evidence/2026-12-22/proofs-bootmark` and `proofs-bootmark-b`). The reworked version
-has 26, in `proofs-bootmark2`.
+has 26, each caught on a clean copy of `d6be350` (`proofs-bootmark2`, and
+`proofs-bootmark2b` for one whose first planting did not build). Among them: the tmpfs
+copy not written, the disk copy not written, not synced, or its directory not synced;
+the lock not taken, or kept after a refused check; links followed; this boot's
+temporary file not looked at; a marker removed before the refusal; the exit status 0;
+and the tmpfs test always saying yes.
