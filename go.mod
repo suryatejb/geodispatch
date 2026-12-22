@@ -8,6 +8,7 @@ require (
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.72.0
 	github.com/uber/h3-go/v4 v4.6.0
+	go.etcd.io/raft/v3 v3.7.0
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	pgregory.net/rapid v1.3.0
