@@ -1453,3 +1453,34 @@ snapshot.
   Phase 1 measurements).
 - The log syncs directories, which works on Linux, where the replicas run; the tests run
   on Linux in WSL and in CI.
+
+## 2026-12-22: where Phase 1 stands
+
+Two parts of Phase 1 are merged: the assignment state machine (`internal/assign`) and
+the replica's write-ahead log (`internal/raftnode/wal`). Each was merged after automated
+review, without my review. An AI tool wrote both. The outline says the state machine is
+written by hand, so whether it stays, or is rewritten by hand, is my decision for later.
+
+Not started, in the order they come:
+
+- **The Raft node:** etcd Raft (`go.etcd.io/raft/v3`) on the log, a gRPC transport,
+  three replicas and `cmd/assignd`. It must do what the two sections "What the Raft node
+  must do with it" above say. It also has these open items from the log's reviews:
+  - how it keeps from reopening the log after `ErrUnsafe` until the machine restarts;
+  - that the log's directory is not the root of a volume, where `lost+found` would make
+    `Open` refuse it;
+  - the cluster configuration kept inside the snapshot's data;
+  - the record-level damage cases the log's tests don't yet cover (a short entry, a
+    snapshot record of the wrong size, a base flag above 1, each framing error, logs of
+    several hand-built segments).
+- **The Phase 1 measurements:** commit latency with and without batching, assignments
+  per second, and snapshot time, with the size at which to take a snapshot and compact.
+- **The failure test:** kill the leader under load, measure write unavailability, check
+  that no acknowledged assignment is lost, and check that a lagging replica catches up
+  from a snapshot. The history is checked with Porcupine, with a planted bug that skips
+  the version check.
+- **The TLA+ model** of the assign protocol, checked with TLC, with a version that skips
+  the version check as its known-bad input.
+
+The Phase 0 targets proposed in "2026-12-22: the baseline, results" still wait for my
+approval. Until then, the outline's section 2 is unchanged.
