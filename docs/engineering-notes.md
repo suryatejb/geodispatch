@@ -2056,15 +2056,15 @@ A third review found no blockers and four should-fix findings, all fixed:
   replica or boot ID was not valid; that case is now `ErrNotWritten`, with the warning.
 
 Its nits: both directories must be absolute paths; the lock file is opened without
-following a link, with a test; the test file builds on Linux only, where its `/dev/shm` and `/proc`
-are; the replica ID's doc says it must be unique among the replicas sharing the tmpfs,
-shard included; a test checks that an earlier boot's tmpfs marker is removed; and the
-doc names the case of a temporary file that can't be removed, which refuses every start
-until an operator removes it. Two are answered, not changed: `Exit` has no deadline, as
-a process stuck in a disk sync can't be stopped from inside it, and the tmpfs copy is
-written before the disk one (the doc now says so); and in the failed-disk-write test the
-refusal may come from the disk's leftovers as well as the tmpfs copy, which the test's
-comment now says.
+following a link, with a test; the test file builds on Linux only, where its
+`/dev/shm` and `/proc` are; the replica ID's doc says it must be unique among the
+replicas sharing the tmpfs, shard included; a test checks that an earlier boot's
+tmpfs marker is removed; and the doc names the case of a temporary file that can't be
+removed, which refuses every start until an operator removes it. Two are answered,
+not changed: `Exit` has no deadline, as a process stuck in a disk sync can't be
+stopped from inside it, and the tmpfs copy is written before the disk one (the doc
+now says so); and in the failed-disk-write test the refusal may come from the disk's
+leftovers as well as the tmpfs copy, which the test's comment now says.
 
 36 planted faults, each caught on a clean copy of `f4242a9`
 (`evidence/2026-12-22/proofs-bootmark4`): the 32 of `proofs-bootmark3`, less the one
