@@ -494,6 +494,7 @@ func TestFailedSyncStopsTheReplica(t *testing.T) {
 // The timing rules a replica was created with are the only ones it starts with, and a
 // replica that is not new needs its log.
 func TestStartRefusals(t *testing.T) {
+	t.Chdir(t.TempDir()) // the relative directories below must not reach the source tree
 	dir := t.TempDir()
 	cfg := Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
 		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ExpireEvery: never}
