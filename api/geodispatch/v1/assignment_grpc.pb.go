@@ -35,8 +35,11 @@ const (
 // takes a call; a follower hands it to the leader.
 //
 // A call that ends with UNAVAILABLE, DEADLINE_EXCEEDED or CANCELED may still be
-// applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend. An Assign or Complete retried with the same idempotency key
-// returns the first result, with retried set; an UpdateVehicle retried with the same
+// applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend.
+// An Assign or Complete retried with the same idempotency key returns the first
+// result, with retried set (an Assign without a key, retried after it was applied,
+// gets CONFLICT: the vehicle is taken); a Renew retried only moves the lease's end to
+// a lease after the retry's time, never further; an UpdateVehicle retried with the same
 // seq answers STALE_SEQ if the first was applied.
 type AssignmentServiceClient interface {
 	// UpdateVehicle records a vehicle's own status, available or offline, at seq. An
@@ -110,8 +113,11 @@ func (c *assignmentServiceClient) Complete(ctx context.Context, in *CompleteRequ
 // takes a call; a follower hands it to the leader.
 //
 // A call that ends with UNAVAILABLE, DEADLINE_EXCEEDED or CANCELED may still be
-// applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend. An Assign or Complete retried with the same idempotency key
-// returns the first result, with retried set; an UpdateVehicle retried with the same
+// applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend.
+// An Assign or Complete retried with the same idempotency key returns the first
+// result, with retried set (an Assign without a key, retried after it was applied,
+// gets CONFLICT: the vehicle is taken); a Renew retried only moves the lease's end to
+// a lease after the retry's time, never further; an UpdateVehicle retried with the same
 // seq answers STALE_SEQ if the first was applied.
 type AssignmentServiceServer interface {
 	// UpdateVehicle records a vehicle's own status, available or offline, at seq. An

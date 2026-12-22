@@ -61,11 +61,12 @@ func (s *raftServer) receive(stream grpc.ServerStream) error {
 	}
 }
 
-// MaxMessage is the largest Raft message the transport carries: one entry of the log's
-// largest size, with room for its envelope and the message around it. A server that
-// receives Raft's messages must accept messages this large (grpc.MaxRecvMsgSize).
-// Snapshots, when they come, will need more, or to be sent in parts.
-const MaxMessage = wal.MaxEntryData + 1<<20
+// MaxMessage is the largest Raft message the transport carries. Raft puts in one
+// message the entries up to maxSizePerMsg, and always at least one: so its entries hold
+// at most one entry of the log's largest size, or maxSizePerMsg, whichever is more; the
+// rest is room for the entries' and the message's own fields. A server that receives
+// Raft's messages must accept messages this large (grpc.MaxRecvMsgSize).
+const MaxMessage = max(wal.MaxEntryData, maxSizePerMsg) + 1<<20
 
 // NewRaftServer returns a gRPC server for Raft's messages to replica self, handing
 // each to step (Node.Step, which never blocks). It accepts messages up to MaxMessage

@@ -22,6 +22,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
+	"github.com/suryatejb/geodispatch/internal/raftnode"
+	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
 )
 
 // The tests run replicas as processes: the test binary itself, re-run with this
@@ -255,10 +257,10 @@ func TestLostLogRefusesTheStart(t *testing.T) {
 }
 
 // The log's directory may not be the root of a file system, where lost+found would make
-// the log refuse to open; inside one, or not made yet, it may.
+// the log refuse to open; inside one, or not made yet, it may. Links are followed.
 func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
 	for _, root := range []string{"/", "/dev/shm"} {
-		if err := notAVolumeRoot(root); err == nil {
+		if err := checkLogDir(root); err == nil {
 			t.Errorf("%s, the root of a file system, was accepted", root)
 		}
 	}
@@ -267,12 +269,84 @@ func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
 	if err := os.Symlink("/dev/shm", link); err != nil {
 		t.Fatal(err)
 	}
-	if err := notAVolumeRoot(link); err == nil {
+	if err := checkLogDir(link); err == nil {
 		t.Errorf("%s, a link to the root of a file system, was accepted", link)
 	}
-	for _, ok := range []string{dir, dir + "/wal"} {
-		if err := notAVolumeRoot(ok); err != nil {
+	// A link to a directory inside a file system is accepted, though the link itself
+	// sits elsewhere: here, inside /dev/shm, a file system whose root is refused.
+	shm := tmpfsDir(t)
+	inside := shm + "/wal-link"
+	if err := os.Symlink(dir, inside); err != nil {
+		t.Fatal(err)
+	}
+	for _, ok := range []string{dir, dir + "/wal", dir + "/not/yet/made", inside, inside + "/wal"} {
+		if err := checkLogDir(ok); err != nil {
 			t.Errorf("%s: %v", ok, err)
+		}
+	}
+}
+
+// The log's directory must be on a local disk: a network or user-space file system is
+// refused, by the file system's magic number.
+func TestLogDirNotOnALocalDiskIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	if err := checkLogDir(dir); err != nil {
+		t.Fatalf("%s, on a local disk: %v", dir, err)
+	}
+	defer func(old func(string) (uint32, error)) { fsType = old }(fsType)
+	for _, c := range []struct {
+		magic uint32
+		ok    bool
+	}{{0x6969, false}, {0xff534d42, false}, {0xfe534d42, false}, {0x517b, false}, {0x01021997, false}, {0x65735546, false},
+		{0xef53, true} /* ext4 */, {0x58465342, true} /* xfs */, {0x01021994, true} /* tmpfs */} {
+		fsType = func(string) (uint32, error) { return c.magic, nil }
+		if err := checkLogDir(dir + "/wal"); (err == nil) != c.ok {
+			t.Errorf("a file system with magic %#x: %v, want accepted %v", c.magic, err, c.ok)
+		}
+	}
+}
+
+// A bad flag is refused with status 1: status 2 means the marker was written.
+func TestBadFlagExitsWith1(t *testing.T) {
+	r := group(t, 1)[0]
+	r.start(t, "-no-such-flag")
+	if code := r.wait(t, 10*time.Second); code != 1 {
+		t.Fatalf("exit %d, want 1; output:\n%s", code, r.out)
+	}
+}
+
+type fakeReplica struct{ stopErr, err error }
+
+func (f fakeReplica) Stop() error { return f.stopErr }
+func (f fakeReplica) Err() error  { return f.err }
+
+// Every exit after Start goes through stopReplica, which sends a log that failed
+// unsafely to the marker whatever the reason to stop: a signal at the same moment as
+// the failure, or the failure only as the log closed.
+func TestStopRoutesUnsafeThroughTheMarker(t *testing.T) {
+	unsafe := fmt.Errorf("%w: wrapped", wal.ErrUnsafe)
+	for _, c := range []struct {
+		name         string
+		r            fakeReplica
+		status, want int
+		marker       bool
+	}{
+		{"a signal, nothing failed", fakeReplica{}, 0, 0, false},
+		{"a signal as the log failed", fakeReplica{err: fmt.Errorf("%w: %w", raftnode.ErrStopped, unsafe)}, 0, 2, true},
+		{"the log failed as it closed", fakeReplica{stopErr: unsafe}, 0, 2, true},
+		{"the replica stopped for another reason", fakeReplica{err: raftnode.ErrBadEntry}, 1, 1, false},
+		{"closing the log failed otherwise", fakeReplica{stopErr: errors.New("close")}, 0, 1, false},
+	} {
+		called := false
+		got := stopReplica(c.r, c.status, func(err error) int {
+			if !errors.Is(err, wal.ErrUnsafe) {
+				t.Errorf("%s: the marker got %v", c.name, err)
+			}
+			called = true
+			return 2
+		}, func(string, ...any) {})
+		if got != c.want || called != c.marker {
+			t.Errorf("%s: status %d, marker %v; want %d, %v", c.name, got, called, c.want, c.marker)
 		}
 	}
 }

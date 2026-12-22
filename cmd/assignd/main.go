@@ -61,7 +61,14 @@ func defineFlags(fs *flag.FlagSet) *options {
 
 func main() {
 	o := defineFlags(flag.CommandLine)
-	flag.Parse()
+	// A bad flag exits with 1 like any other refusal: status 2 is the marker's.
+	flag.CommandLine.Init(os.Args[0], flag.ContinueOnError)
+	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		os.Exit(1)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, *o))
@@ -73,7 +80,8 @@ func parsePeers(s string) (map[uint64]string, error) {
 	for _, p := range strings.Split(s, ",") {
 		k, addr, ok := strings.Cut(strings.TrimSpace(p), "=")
 		id, err := strconv.ParseUint(k, 10, 64)
-		if !ok || err != nil || id == 0 || addr == "" {
+		_, _, hpErr := net.SplitHostPort(addr)
+		if !ok || err != nil || id == 0 || hpErr != nil {
 			return nil, fmt.Errorf("-peers: %q is not id=host:port", p)
 		}
 		if _, dup := peers[id]; dup {
@@ -85,7 +93,8 @@ func parsePeers(s string) (map[uint64]string, error) {
 }
 
 // run returns the exit status: 0 after a signal, 2 after wal.ErrUnsafe (the marker
-// written), 1 for anything else.
+// written), 1 for anything else. (Go's runtime also exits with 2 after a panic, which
+// prints "panic:" and writes no marker.)
 func run(ctx context.Context, o options) int {
 	logf := log.New(os.Stderr, fmt.Sprintf("assignd %d: ", o.id), log.LstdFlags|log.Lmicroseconds).Printf
 	peers, err := parsePeers(o.peers)
@@ -102,7 +111,7 @@ func run(ctx context.Context, o options) int {
 		return 1
 	}
 	logDir, stateDir := filepath.Join(o.data, "wal"), filepath.Join(o.data, "state")
-	if err := notAVolumeRoot(logDir); err != nil {
+	if err := checkLogDir(logDir); err != nil {
 		logf("%v", err)
 		return 1
 	}
@@ -149,24 +158,8 @@ func run(ctx context.Context, o options) int {
 		return 1
 	}
 
-	// stop stops the replica and returns the exit status. Whatever the reason to stop,
-	// a replica whose log failed unsafely exits through the marker: a signal that came
-	// at the same moment as the failure must not hide it.
-	stop := func(status int) int {
-		stopErr := n.Stop()
-		cause := n.Err()
-		if !errors.Is(cause, wal.ErrUnsafe) && errors.Is(stopErr, wal.ErrUnsafe) {
-			cause = stopErr
-		}
-		if errors.Is(cause, wal.ErrUnsafe) {
-			return marker.Exit(bootID, cause, os.Stderr)
-		}
-		if stopErr != nil {
-			logf("closing the log: %v", stopErr)
-			return 1
-		}
-		return status
-	}
+	unsafe := func(cause error) int { return marker.Exit(bootID, cause, os.Stderr) }
+	stop := func(status int) int { return stopReplica(n, status, unsafe, logf) }
 	raftLis, err := net.Listen("tcp", peers[o.id])
 	if err != nil {
 		logf("%v", err)
@@ -193,11 +186,43 @@ func run(ctx context.Context, o options) int {
 		status = 1
 	case <-n.Done():
 		logf("the replica stopped: %v", n.Err())
+		if errors.Is(n.Err(), wal.ErrUnsafe) {
+			// The marker first, before anything else touches the log or the disk:
+			// stopping the servers and closing the log could hang on a failed disk,
+			// and a kill then must find the marker written.
+			return unsafe(n.Err())
+		}
 		status = 1
 	}
 	apiSrv.Stop()
 	raftSrv.Stop()
 	status = stop(status)
 	fmt.Println("assignd: stopped")
+	return status
+}
+
+// stopper is the part of raftnode.Node that stopping it uses.
+type stopper interface {
+	Stop() error
+	Err() error
+}
+
+// stopReplica stops r and returns the exit status: status, unless closing the log
+// failed (1). Whatever the reason to stop, a replica whose log failed unsafely, as it
+// ran or as it closed, exits through unsafe (the marker): a signal that came at the
+// same moment as the failure must not hide it.
+func stopReplica(r stopper, status int, unsafe func(error) int, logf func(string, ...any)) int {
+	stopErr := r.Stop()
+	cause := r.Err()
+	if !errors.Is(cause, wal.ErrUnsafe) && errors.Is(stopErr, wal.ErrUnsafe) {
+		cause = stopErr
+	}
+	if errors.Is(cause, wal.ErrUnsafe) {
+		return unsafe(cause)
+	}
+	if stopErr != nil {
+		logf("closing the log: %v", stopErr)
+		return 1
+	}
 	return status
 }

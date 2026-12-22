@@ -38,6 +38,32 @@ func TestEveryCodeAndStateIsMapped(t *testing.T) {
 		}
 		states[got] = true
 	}
+	if next := assign.Expired + 1; !strings.HasPrefix(next.String(), "state(") {
+		t.Errorf("the state machine has a state after Expired (%v): map it", next)
+	}
+}
+
+// A vehicle status the API does not name as available or offline (UNSPECIFIED, or a
+// value from a newer client) reaches the state machine as no status, which refuses
+// the update as INVALID.
+func TestUnnamedStatusIsRefused(t *testing.T) {
+	for _, st := range []geov1.SelfStatus{geov1.SelfStatus_SELF_STATUS_UNSPECIFIED, geov1.SelfStatus(99)} {
+		m, err := assign.New(assign.DefaultConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &service{node: proposeFunc(func(_ context.Context, c assign.Command) (assign.Result, error) {
+			c.At = 1
+			return m.Apply(1, c)
+		})}
+		resp, err := s.UpdateVehicle(context.Background(), &geov1.UpdateVehicleRequest{VehicleId: "v", Seq: 1, Status: st})
+		if err != nil || resp.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_INVALID {
+			t.Errorf("status %v: %v, %v; want INVALID", st, resp, err)
+		}
+		if _, ok := m.Vehicle("v"); ok {
+			t.Errorf("status %v: the vehicle was recorded", st)
+		}
+	}
 }
 
 type proposeFunc func(context.Context, assign.Command) (assign.Result, error)
@@ -65,6 +91,19 @@ func TestErrorsMapToCodes(t *testing.T) {
 		_, err := s.Assign(context.Background(), &geov1.AssignRequest{})
 		if got := status.Code(err); got != c.want {
 			t.Errorf("%v: %v, want %v", c.err, got, c.want)
+		}
+	}
+}
+
+// -peers is id=host:port, comma-separated, each ID once and not 0.
+func TestParsePeers(t *testing.T) {
+	if got, err := parsePeers("1=127.0.0.1:5001, 2=localhost:5002"); err != nil || len(got) != 2 || got[2] != "localhost:5002" {
+		t.Fatalf("%v, %v", got, err)
+	}
+	for _, bad := range []string{"", "1=127.0.0.1", "1=127.0.0.1:5001,2=", "0=127.0.0.1:5001", "x=127.0.0.1:5001",
+		"1=127.0.0.1:5001,1=127.0.0.1:5002", "1:127.0.0.1:5001"} {
+		if got, err := parsePeers(bad); err == nil {
+			t.Errorf("%q was accepted: %v", bad, got)
 		}
 	}
 }

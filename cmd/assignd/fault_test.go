@@ -38,6 +38,11 @@ func TestFaultInjectionUnsafeLogExitsThroughTheMarker(t *testing.T) {
 	if code := r.wait(t, time.Second); code != 2 || !strings.Contains(r.out.String(), "keeps it closed until the machine restarts") {
 		t.Fatalf("exit %d, want 2 with the marker written; output:\n%s", code, r.out)
 	}
+	// The running replica failed, not its start; and the marker was written before the
+	// servers and the log were stopped.
+	if out := r.out.String(); !strings.Contains(out, "the replica stopped:") || strings.Contains(out, "assignd: stopped") {
+		t.Fatalf("want the running replica's failure, with the marker written before stopping; output:\n%s", out)
+	}
 	r.start(t)
 	if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), "restart the machine") {
 		t.Fatalf("the restart in the same boot: exit %d, want a refusal; output:\n%s", code, r.out)
@@ -63,6 +68,9 @@ func TestFaultInjectionUnsafeOpenExitsThroughTheMarker(t *testing.T) {
 	r.start(t, "-fault-fail-sync-after", "0")
 	if code := r.wait(t, 10*time.Second); code != 2 || !strings.Contains(r.out.String(), "keeps it closed until the machine restarts") {
 		t.Fatalf("exit %d, want 2 with the marker written; output:\n%s", code, r.out)
+	}
+	if strings.Contains(r.out.String(), "assignd: id=") {
+		t.Fatalf("the replica started, so its log failed after Start, not in it; output:\n%s", r.out)
 	}
 	r.start(t)
 	if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), "restart the machine") {
