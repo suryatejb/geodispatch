@@ -72,6 +72,9 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// After the first signal, a second one kills the process as by default: an
+	// operator can end a replica whose stop hangs on a failing disk.
+	go func() { <-ctx.Done(); stop() }()
 	os.Exit(run(ctx, *o))
 }
 

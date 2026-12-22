@@ -256,6 +256,25 @@ func TestLostLogRefusesTheStart(t *testing.T) {
 	}
 }
 
+// The process refuses to start with an -id not in -peers, a relative -data, or a -data
+// on a memory file system, before it touches the data directory.
+func TestStartRefusesBadArguments(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		says string
+	}{
+		{[]string{"-id", "9"}, "-id 9 is not one of -peers"},
+		{[]string{"-data", "relative/dir"}, "-data must be an absolute path"},
+		{[]string{"-data", tmpfsDir(t)}, "not a local disk"},
+	} {
+		r := group(t, 1)[0]
+		r.start(t, append([]string{"-new"}, c.args...)...)
+		if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), c.says) {
+			t.Errorf("%v: exit %d, want 1 saying %q; output:\n%s", c.args, code, c.says, r.out)
+		}
+	}
+}
+
 // The log's directory may not be the root of a file system, where lost+found would make
 // the log refuse to open; inside one, or not made yet, it may. Links are followed.
 func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
@@ -314,8 +333,10 @@ func TestLogDirNotOnALocalDiskIsRefused(t *testing.T) {
 			t.Errorf("a file system with magic %#x: %v, want accepted %v", c.magic, err, c.ok)
 		}
 	}
-	// Every file system refused, by its magic number from Linux's magic.h, and only
-	// those: a number mistyped in the list would let that file system through.
+	// Every file system refused, and only those. The numbers are a second copy, typed
+	// from the kernel's headers (magic.h, and the file systems' own) and from the
+	// out-of-tree file systems' sources (Lustre, GPFS, BeeGFS): it catches a change to
+	// the list, not a number typed wrong in both.
 	want := map[uint32]string{
 		0x01021994: "tmpfs", 0x858458f6: "ramfs", 0x6969: "NFS", 0x517b: "SMB", 0xff534d42: "CIFS",
 		0xfe534d42: "SMB2", 0x01021997: "9P", 0x00c36400: "Ceph", 0x5346414f: "AFS", 0x6b414653: "kAFS",

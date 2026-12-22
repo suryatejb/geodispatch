@@ -2785,11 +2785,15 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
 - `TestLostLogRefusesTheStart`: a replica started without `-new` and without a log
   exits with 1. `TestBadFlagExitsWith1`: so does one given a flag it does not know.
   `TestBadListenAddressIsRefused`: and one given `-listen :50061`.
+  `TestStartRefusesBadArguments`: and one given an `-id` not in `-peers`, a relative
+  `-data`, or a `-data` on tmpfs (so the process itself runs the directory checks).
 - `TestLogDirOnAVolumeRootIsRefused`: `/`, `/dev/shm` and a symlink to `/dev/shm`
   are refused; a directory inside a volume, one not made yet, and a symlink placed in
   `/dev/shm` that points inside a volume are accepted.
 - `TestLogDirNotOnALocalDiskIsRefused`: each of the 19 refused file systems is
-  refused by its magic number from Linux's `magic.h`, and the list holds no other;
+  refused by its magic number, and the list holds no other. The test's numbers are a
+  second copy, typed from the kernel's headers and the out-of-tree file systems'
+  sources: it catches a change to the list, not a number typed wrong in both;
   ext4, XFS, btrfs and overlay are accepted; the test's own
   temporary directory is accepted; the directory checked is the one a link points to;
   a state directory on NFS beside a log on ext4 is refused, as the state directory,
@@ -2985,6 +2989,23 @@ something that could hang.
 6. **`/` through the real entry point was checked only for a refusal** (nit): it now
    checks that the root check refused it.
 7. **The stop test's description was out of date** (nit): corrected.
+
+### After the sixth review
+
+A sixth independent review found no blocker, 2 points to fix and 2 nits; again no path
+where a known `wal.ErrUnsafe` exits without the marker, with another status, or after a
+stop.
+
+1. **The process's own refusals (the directory checks, `-id`, a relative `-data`) had
+   no process test.** Fixed: `TestStartRefusesBadArguments`, with a planted fault
+   for each.
+2. **`TestLostLogRefusesTheStart` had no planted fault.** Fixed: a replica started
+   as new whatever its flag.
+3. **The magic numbers were said to come from `magic.h`** (nit): three come from
+   out-of-tree sources and three from the file systems' own headers. Corrected.
+4. **A second signal was swallowed** (nit): after the first, the default is restored,
+   so a second kills a replica whose stop hangs on a failing disk. This has no test:
+   a hang can't be made to order here.
 
 ### Not yet
 
