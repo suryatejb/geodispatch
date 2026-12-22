@@ -1,8 +1,11 @@
 """Check every relative link and image in the repository's Markdown files.
 
-For each tracked *.md file, every [text](target) and ![alt](target) that is not a web
-or mail link must point to a file that exists, and a #anchor must match a heading in
-the target file (GitHub's heading-to-anchor rules). Exits with 1 if anything is broken.
+For each tracked *.md file, every link that is not a web or mail link must point to a
+file that exists, and a #anchor must match a heading in the target file (GitHub's
+heading-to-anchor rules). Links are [text](target) and ![alt](target), with or without
+a "title" and with or without <angle brackets>; reference definitions ([name]: target);
+and HTML href and src attributes. Code blocks and inline code are not checked. Exits
+with 1 if anything is broken.
 
 Run from anywhere inside the repository:  python tools/check_links.py
 """
@@ -12,19 +15,27 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from urllib.parse import unquote
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FENCE = re.compile(r"```.*?```", re.S)
-LINK = re.compile(r"\]\(([^)\s]+)\)")
+CODE = re.compile(r"`[^`\n]*`")
+TARGET = r"(<[^>\n]*>|[^\s)<>]+)"
+TITLE = r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?"""
+LINKS = [
+    re.compile(r"\]\(\s*" + TARGET + TITLE + r"\s*\)"),  # inline
+    re.compile(r"^ {0,3}\[[^\]\n]+\]:\s*" + TARGET, re.M),  # reference definition
+    re.compile(r"""\b(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)')"""),  # HTML
+]
 HEADING = re.compile(r"^#{1,6}\s+(.*)$", re.M)
 
 
 def markdown_files() -> list[Path]:
     out = subprocess.run(
-        ["git", "ls-files", "*.md"], cwd=ROOT, capture_output=True, text=True, check=True
-    ).stdout.split()
-    return [ROOT / f for f in out]
+        ["git", "ls-files", "-z", "*.md"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    return [ROOT / f for f in out.split("\0") if f]
 
 
 def slug(heading: str) -> str:
@@ -56,9 +67,10 @@ def main() -> int:
     checked = 0
     broken = []
     for md in files:
-        text = FENCE.sub("", md.read_text(encoding="utf-8"))
-        for match in LINK.finditer(text):
-            target = match.group(1)
+        text = CODE.sub("", FENCE.sub("", md.read_text(encoding="utf-8")))
+        targets = [t for link in LINKS for m in link.finditer(text) for t in m.groups() if t is not None]
+        for target in targets:
+            target = unquote(target[1:-1] if target.startswith("<") else target)
             if target.startswith(("http://", "https://", "mailto:")):
                 continue
             checked += 1

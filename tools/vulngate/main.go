@@ -2,7 +2,9 @@
 // can reach a known vulnerability that has not been accepted on purpose.
 //
 // Accepted findings are listed one per line as "ID expiry-date reason". An entry stops
-// working on its expiry date, so an accepted risk has to be looked at again.
+// working on its expiry date, so an accepted risk has to be looked at again, and an
+// expiry date more than 90 days ahead is refused. An entry that matches no finding is
+// reported, so that it can be removed.
 //
 //	govulncheck -format json ./... | go run ./tools/vulngate .vulnaccept
 package main
@@ -57,8 +59,12 @@ func reachable(in io.Reader) (map[string]string, error) {
 	return found, nil
 }
 
+// MaxAcceptDays is how far ahead an expiry date may lie.
+const MaxAcceptDays = 90
+
 // accepted returns the entries that are still valid on the given day.
 func accepted(list string, today time.Time) (map[string]bool, error) {
+	latest := today.AddDate(0, 0, MaxAcceptDays)
 	valid := map[string]bool{}
 	for n, line := range strings.Split(list, "\n") {
 		line = strings.TrimSpace(line)
@@ -72,6 +78,9 @@ func accepted(list string, today time.Time) (map[string]bool, error) {
 		expiry, err := time.Parse(time.DateOnly, fields[1])
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", n+1, err)
+		}
+		if expiry.After(latest) {
+			return nil, fmt.Errorf("line %d: expiry %s is more than %d days ahead", n+1, fields[1], MaxAcceptDays)
 		}
 		if today.Before(expiry) {
 			valid[fields[0]] = true
@@ -102,6 +111,18 @@ func run(in io.Reader, list string, today time.Time, out io.Writer) error {
 			blocking++
 		}
 		if _, err := fmt.Fprintf(out, "%s %s %s https://pkg.go.dev/vuln/%s\n", state, id, found[id], id); err != nil {
+			return err
+		}
+	}
+	unused := make([]string, 0, len(valid))
+	for id := range valid {
+		if _, ok := found[id]; !ok {
+			unused = append(unused, id)
+		}
+	}
+	sort.Strings(unused)
+	for _, id := range unused {
+		if _, err := fmt.Fprintf(out, "unused: %s is accepted but not found; remove it from the list\n", id); err != nil {
 			return err
 		}
 	}

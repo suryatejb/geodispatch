@@ -18,7 +18,7 @@ type Neighbor struct {
 	Lat, Lng       float64
 	DistanceMeters float64
 	Seq            int64
-	UpdatedAt      time.Time // event time of the update the position came from
+	EventTime      time.Time // event time of the update the position came from
 }
 
 // closer orders results by distance, then by vehicle ID, so that the same fleet always
@@ -161,7 +161,7 @@ func (s *search) visit(b *bucket, bound float64) {
 			Lng:            e.lng,
 			DistanceMeters: geo.DistanceMeters(s.lat, s.lng, e.lat, e.lng),
 			Seq:            e.seq,
-			UpdatedAt:      e.updatedAt,
+			EventTime:      e.eventTime,
 		}
 		if len(s.best) < s.k {
 			heap.Push(&s.best, n)

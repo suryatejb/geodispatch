@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -33,6 +34,10 @@ const (
 	// MaxSpeedKmh is GeoPulse's limit.
 	MaxSpeedKmh = 300
 )
+
+// MinEventTime is the earliest event time accepted. Anything before it is a clock that was
+// never set, or a default such as 1970, not a measurement.
+var MinEventTime = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // Server implements LocationService and QueryService.
 type Server struct {
@@ -63,7 +68,7 @@ func (s *Server) Register(g *grpc.Server) {
 // still go in. Only a batch that is too large is refused as a whole.
 func (s *Server) UpdateLocations(_ context.Context, req *pb.UpdateLocationsRequest) (*pb.UpdateLocationsResponse, error) {
 	if len(req.GetUpdates()) > MaxBatch {
-		s.metrics.requestRejected("UpdateLocations", "batch_too_large")
+		s.metrics.requestRejected(pb.LocationService_UpdateLocations_FullMethodName, "batch_too_large")
 		return nil, status.Errorf(codes.InvalidArgument, "a batch may hold at most %d updates, this one has %d", MaxBatch, len(req.GetUpdates()))
 	}
 	resp := &pb.UpdateLocationsResponse{}
@@ -74,7 +79,7 @@ func (s *Server) UpdateLocations(_ context.Context, req *pb.UpdateLocationsReque
 			s.metrics.updateRejected(reason)
 			continue
 		}
-		err := s.index.Apply(index.Update{
+		err := s.index.Apply(index.Update{ // check made sure that lat and lng are present
 			VehicleID: u.GetVehicleId(),
 			Seq:       u.GetSeq(),
 			Lat:       u.GetLat(),
@@ -94,29 +99,53 @@ func (s *Server) UpdateLocations(_ context.Context, req *pb.UpdateLocationsReque
 			resp.Dropped = append(resp.Dropped, &pb.DroppedUpdate{Index: uint32(i), Reason: reason})
 			s.metrics.updateDropped(reason)
 		default:
-			// check accepts nothing the index refuses, so this is a bug.
-			return nil, status.Errorf(codes.Internal, "update %d: %v", i, err)
+			// check repeats the index's rules, so this shouldn't happen. If it does, the
+			// update is still rejected on its own, with the index's reason, rather than
+			// failing a batch that is partly applied already.
+			reason, ok := indexReason(err)
+			if !ok {
+				return nil, status.Errorf(codes.Internal, "update %d: %v", i, err)
+			}
+			resp.Rejected = append(resp.Rejected, &pb.RejectedUpdate{Index: uint32(i), Reason: reason})
+			s.metrics.updateRejected(reason)
 		}
 	}
 	return resp, nil
 }
 
+// indexReason maps the index's reasons for refusing an update to the API's.
+func indexReason(err error) (pb.RejectReason, bool) {
+	switch {
+	case errors.Is(err, index.ErrInvalidVehicleID):
+		return pb.RejectReason_REJECT_REASON_INVALID_VEHICLE_ID, true
+	case errors.Is(err, index.ErrInvalidSeq):
+		return pb.RejectReason_REJECT_REASON_INVALID_SEQ, true
+	case errors.Is(err, index.ErrInvalidPosition):
+		return pb.RejectReason_REJECT_REASON_INVALID_POSITION, true
+	}
+	return 0, false
+}
+
 // check returns why an update is invalid, or REJECT_REASON_UNSPECIFIED if it is valid.
 // It repeats the index's own rules so that each failure gets its own reason.
 func (s *Server) check(u *pb.LocationUpdate, now time.Time) pb.RejectReason {
-	if n := len([]rune(u.GetVehicleId())); n < 1 || n > index.MaxVehicleIDLength {
+	id := u.GetVehicleId()
+	if n := utf8.RuneCountInString(id); n < 1 || n > index.MaxVehicleIDLength || !utf8.ValidString(id) {
 		return pb.RejectReason_REJECT_REASON_INVALID_VEHICLE_ID
 	}
 	if u.GetSeq() < 1 {
 		return pb.RejectReason_REJECT_REASON_INVALID_SEQ
 	}
-	if !validPosition(u.GetLat(), u.GetLng()) {
+	if u.Lat == nil || u.Lng == nil || !validPosition(u.GetLat(), u.GetLng()) {
 		return pb.RejectReason_REJECT_REASON_INVALID_POSITION
+	}
+	if _, ok := pb.VehicleStatus_name[int32(u.GetStatusHint())]; !ok {
+		return pb.RejectReason_REJECT_REASON_INVALID_STATUS
 	}
 	if speed := u.GetSpeedKmh(); !(speed >= 0 && speed <= MaxSpeedKmh) {
 		return pb.RejectReason_REJECT_REASON_INVALID_SPEED
 	}
-	if u.GetEventTime() == nil || u.GetEventTime().CheckValid() != nil {
+	if u.GetEventTime() == nil || u.GetEventTime().CheckValid() != nil || u.GetEventTime().AsTime().Before(MinEventTime) {
 		return pb.RejectReason_REJECT_REASON_INVALID_EVENT_TIME
 	}
 	if u.GetEventTime().AsTime().After(now.Add(MaxFutureSkew)) {
@@ -127,12 +156,12 @@ func (s *Server) check(u *pb.LocationUpdate, now time.Time) pb.RejectReason {
 
 // FindNearest returns the nearest available vehicles.
 func (s *Server) FindNearest(_ context.Context, req *pb.FindNearestRequest) (*pb.FindNearestResponse, error) {
-	if !validPosition(req.GetLat(), req.GetLng()) {
-		s.metrics.requestRejected("FindNearest", "invalid_position")
-		return nil, status.Error(codes.InvalidArgument, "latitude must be -90 to 90 and longitude -180 to 180")
+	if req.Lat == nil || req.Lng == nil || !validPosition(req.GetLat(), req.GetLng()) {
+		s.metrics.requestRejected(pb.QueryService_FindNearest_FullMethodName, "invalid_position")
+		return nil, status.Error(codes.InvalidArgument, "latitude (-90 to 90) and longitude (-180 to 180) are required")
 	}
 	if k := req.GetK(); k < 1 || k > MaxK {
-		s.metrics.requestRejected("FindNearest", "k_out_of_range")
+		s.metrics.requestRejected(pb.QueryService_FindNearest_FullMethodName, "k_out_of_range")
 		return nil, status.Errorf(codes.InvalidArgument, "k must be 1 to %d", MaxK)
 	}
 	found, err := s.index.Nearest(req.GetLat(), req.GetLng(), int(req.GetK()))
@@ -147,7 +176,7 @@ func (s *Server) FindNearest(_ context.Context, req *pb.FindNearestRequest) (*pb
 			Lng:            n.Lng,
 			DistanceMeters: n.DistanceMeters,
 			Seq:            n.Seq,
-			UpdatedAt:      timestamp(n.UpdatedAt),
+			EventTime:      timestamp(n.EventTime),
 		}
 	}
 	return resp, nil

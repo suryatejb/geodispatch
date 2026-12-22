@@ -10,5 +10,4 @@ runs:
       run: |
         bash tools/install-go.sh "$RUNNER_TEMP/go-dist"
         echo "$RUNNER_TEMP/go-dist/go/bin" >> "$GITHUB_PATH"
-        echo "$HOME/go/bin" >> "$GITHUB_PATH"
         echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"

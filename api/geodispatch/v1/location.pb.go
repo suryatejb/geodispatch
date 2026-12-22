@@ -89,14 +89,17 @@ const (
 	RejectReason_REJECT_REASON_INVALID_VEHICLE_ID RejectReason = 2
 	// seq is missing (GeoPulse allows that) or below 1.
 	RejectReason_REJECT_REASON_INVALID_SEQ RejectReason = 3
-	// Latitude or longitude is out of range or not a number.
+	// Latitude or longitude is missing, out of range or not a number.
 	RejectReason_REJECT_REASON_INVALID_POSITION RejectReason = 4
 	// speed_kmh is out of the range 0 to 300, or not a number.
 	RejectReason_REJECT_REASON_INVALID_SPEED RejectReason = 5
-	// event_time is missing or not a valid time.
+	// event_time is missing, not a valid time, or before the year 2000 (a clock or a
+	// default value, not a measurement).
 	RejectReason_REJECT_REASON_INVALID_EVENT_TIME RejectReason = 6
 	// event_time is further in the future than clock differences can explain.
 	RejectReason_REJECT_REASON_EVENT_TIME_IN_FUTURE RejectReason = 7
+	// status_hint is not one of the values of VehicleStatus.
+	RejectReason_REJECT_REASON_INVALID_STATUS RejectReason = 8
 )
 
 // Enum value maps for RejectReason.
@@ -110,6 +113,7 @@ var (
 		5: "REJECT_REASON_INVALID_SPEED",
 		6: "REJECT_REASON_INVALID_EVENT_TIME",
 		7: "REJECT_REASON_EVENT_TIME_IN_FUTURE",
+		8: "REJECT_REASON_INVALID_STATUS",
 	}
 	RejectReason_value = map[string]int32{
 		"REJECT_REASON_UNSPECIFIED":          0,
@@ -120,6 +124,7 @@ var (
 		"REJECT_REASON_INVALID_SPEED":        5,
 		"REJECT_REASON_INVALID_EVENT_TIME":   6,
 		"REJECT_REASON_EVENT_TIME_IN_FUTURE": 7,
+		"REJECT_REASON_INVALID_STATUS":       8,
 	}
 )
 
@@ -156,7 +161,8 @@ type DropReason int32
 
 const (
 	DropReason_DROP_REASON_UNSPECIFIED DropReason = 0
-	// seq equals the stored one: the same update again.
+	// seq equals the stored one. Usually the same update sent again; a different update
+	// that reuses a seq is dropped the same way, since seq alone decides.
 	DropReason_DROP_REASON_DUPLICATE DropReason = 1
 	// seq is lower than the stored one: an older update that arrived late.
 	DropReason_DROP_REASON_OUT_OF_ORDER DropReason = 2
@@ -207,15 +213,16 @@ func (DropReason) EnumDescriptor() ([]byte, []int) {
 // the JSON name in GeoPulse differs, it is given beside the field.
 type LocationUpdate struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 1 to 100 characters, as in GeoPulse.
+	// 1 to 100 characters, as in GeoPulse. Characters are Unicode code points, not bytes.
 	VehicleId string `protobuf:"bytes,1,opt,name=vehicle_id,json=vehicleId,proto3" json:"vehicle_id,omitempty"`
 	// GeoPulse: sequence_number. Starts at 1 and increases for each vehicle. GeoPulse
 	// allows it to be missing; here it is required, because it decides which update wins.
 	Seq int64 `protobuf:"varint,2,opt,name=seq,proto3" json:"seq,omitempty"`
-	// GeoPulse: latitude. Degrees, -90 to 90.
-	Lat float64 `protobuf:"fixed64,3,opt,name=lat,proto3" json:"lat,omitempty"`
-	// GeoPulse: longitude. Degrees, -180 to 180.
-	Lng float64 `protobuf:"fixed64,4,opt,name=lng,proto3" json:"lng,omitempty"`
+	// GeoPulse: latitude. Degrees, -90 to 90. Required: optional only so that a missing
+	// value can be told apart from 0.
+	Lat *float64 `protobuf:"fixed64,3,opt,name=lat,proto3,oneof" json:"lat,omitempty"`
+	// GeoPulse: longitude. Degrees, -180 to 180. Required, as lat.
+	Lng *float64 `protobuf:"fixed64,4,opt,name=lng,proto3,oneof" json:"lng,omitempty"`
 	// 0 to 300, as in GeoPulse.
 	SpeedKmh   float64       `protobuf:"fixed64,5,opt,name=speed_kmh,json=speedKmh,proto3" json:"speed_kmh,omitempty"`
 	StatusHint VehicleStatus `protobuf:"varint,6,opt,name=status_hint,json=statusHint,proto3,enum=geodispatch.v1.VehicleStatus" json:"status_hint,omitempty"`
@@ -270,15 +277,15 @@ func (x *LocationUpdate) GetSeq() int64 {
 }
 
 func (x *LocationUpdate) GetLat() float64 {
-	if x != nil {
-		return x.Lat
+	if x != nil && x.Lat != nil {
+		return *x.Lat
 	}
 	return 0
 }
 
 func (x *LocationUpdate) GetLng() float64 {
-	if x != nil {
-		return x.Lng
+	if x != nil && x.Lng != nil {
+		return *x.Lng
 	}
 	return 0
 }
@@ -522,18 +529,20 @@ var File_geodispatch_v1_location_proto protoreflect.FileDescriptor
 
 const file_geodispatch_v1_location_proto_rawDesc = "" +
 	"\n" +
-	"\x1dgeodispatch/v1/location.proto\x12\x0egeodispatch.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xfd\x01\n" +
+	"\x1dgeodispatch/v1/location.proto\x12\x0egeodispatch.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x97\x02\n" +
 	"\x0eLocationUpdate\x12\x1d\n" +
 	"\n" +
 	"vehicle_id\x18\x01 \x01(\tR\tvehicleId\x12\x10\n" +
-	"\x03seq\x18\x02 \x01(\x03R\x03seq\x12\x10\n" +
-	"\x03lat\x18\x03 \x01(\x01R\x03lat\x12\x10\n" +
-	"\x03lng\x18\x04 \x01(\x01R\x03lng\x12\x1b\n" +
+	"\x03seq\x18\x02 \x01(\x03R\x03seq\x12\x15\n" +
+	"\x03lat\x18\x03 \x01(\x01H\x00R\x03lat\x88\x01\x01\x12\x15\n" +
+	"\x03lng\x18\x04 \x01(\x01H\x01R\x03lng\x88\x01\x01\x12\x1b\n" +
 	"\tspeed_kmh\x18\x05 \x01(\x01R\bspeedKmh\x12>\n" +
 	"\vstatus_hint\x18\x06 \x01(\x0e2\x1d.geodispatch.v1.VehicleStatusR\n" +
 	"statusHint\x129\n" +
 	"\n" +
-	"event_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\teventTime\"R\n" +
+	"event_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\teventTimeB\x06\n" +
+	"\x04_latB\x06\n" +
+	"\x04_lng\"R\n" +
 	"\x16UpdateLocationsRequest\x128\n" +
 	"\aupdates\x18\x01 \x03(\v2\x1e.geodispatch.v1.LocationUpdateR\aupdates\"Y\n" +
 	"\rDroppedUpdate\x12\x14\n" +
@@ -550,7 +559,7 @@ const file_geodispatch_v1_location_proto_rawDesc = "" +
 	"\x1aVEHICLE_STATUS_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18VEHICLE_STATUS_AVAILABLE\x10\x01\x12\x1b\n" +
 	"\x17VEHICLE_STATUS_ASSIGNED\x10\x02\x12\x1a\n" +
-	"\x16VEHICLE_STATUS_OFFLINE\x10\x03*\xa6\x02\n" +
+	"\x16VEHICLE_STATUS_OFFLINE\x10\x03*\xc8\x02\n" +
 	"\fRejectReason\x12\x1d\n" +
 	"\x19REJECT_REASON_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x17REJECT_REASON_STALE_SEQ\x10\x01\x1a\x02\b\x01\x12$\n" +
@@ -559,7 +568,8 @@ const file_geodispatch_v1_location_proto_rawDesc = "" +
 	"\x1eREJECT_REASON_INVALID_POSITION\x10\x04\x12\x1f\n" +
 	"\x1bREJECT_REASON_INVALID_SPEED\x10\x05\x12$\n" +
 	" REJECT_REASON_INVALID_EVENT_TIME\x10\x06\x12&\n" +
-	"\"REJECT_REASON_EVENT_TIME_IN_FUTURE\x10\a*b\n" +
+	"\"REJECT_REASON_EVENT_TIME_IN_FUTURE\x10\a\x12 \n" +
+	"\x1cREJECT_REASON_INVALID_STATUS\x10\b*b\n" +
 	"\n" +
 	"DropReason\x12\x1b\n" +
 	"\x17DROP_REASON_UNSPECIFIED\x10\x00\x12\x19\n" +
@@ -615,6 +625,7 @@ func file_geodispatch_v1_location_proto_init() {
 	if File_geodispatch_v1_location_proto != nil {
 		return
 	}
+	file_geodispatch_v1_location_proto_msgTypes[0].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

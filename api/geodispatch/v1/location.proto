@@ -8,9 +8,12 @@ option go_package = "github.com/suryatejb/geodispatch/api/geodispatch/v1;geodisp
 
 // LocationService is the write path: it feeds vehicle positions to the spatial index.
 service LocationService {
-  // UpdateLocations applies a batch of updates. Updates are independent: a bad one is
-  // reported in the response and does not affect the others. Sending a batch again is
-  // safe, because an update whose seq is not newer than the stored one changes nothing.
+  // UpdateLocations applies a batch of at most 1,000 updates, in the order given; a
+  // larger batch is refused with INVALID_ARGUMENT. A bad update is reported in the
+  // response and does not stop the others. Two updates for the same vehicle in one batch
+  // are applied in order, so the later one wins only if its seq is higher. Sending a
+  // batch again is safe, because an update whose seq is not newer than the stored one
+  // changes nothing.
   rpc UpdateLocations(UpdateLocationsRequest) returns (UpdateLocationsResponse);
 }
 
@@ -27,15 +30,16 @@ enum VehicleStatus {
 // LocationUpdate is one position report. It carries everything in a GeoPulse ping; where
 // the JSON name in GeoPulse differs, it is given beside the field.
 message LocationUpdate {
-  // 1 to 100 characters, as in GeoPulse.
+  // 1 to 100 characters, as in GeoPulse. Characters are Unicode code points, not bytes.
   string vehicle_id = 1;
   // GeoPulse: sequence_number. Starts at 1 and increases for each vehicle. GeoPulse
   // allows it to be missing; here it is required, because it decides which update wins.
   int64 seq = 2;
-  // GeoPulse: latitude. Degrees, -90 to 90.
-  double lat = 3;
-  // GeoPulse: longitude. Degrees, -180 to 180.
-  double lng = 4;
+  // GeoPulse: latitude. Degrees, -90 to 90. Required: optional only so that a missing
+  // value can be told apart from 0.
+  optional double lat = 3;
+  // GeoPulse: longitude. Degrees, -180 to 180. Required, as lat.
+  optional double lng = 4;
   // 0 to 300, as in GeoPulse.
   double speed_kmh = 5;
   VehicleStatus status_hint = 6;
@@ -55,21 +59,25 @@ enum RejectReason {
   REJECT_REASON_INVALID_VEHICLE_ID = 2;
   // seq is missing (GeoPulse allows that) or below 1.
   REJECT_REASON_INVALID_SEQ = 3;
-  // Latitude or longitude is out of range or not a number.
+  // Latitude or longitude is missing, out of range or not a number.
   REJECT_REASON_INVALID_POSITION = 4;
   // speed_kmh is out of the range 0 to 300, or not a number.
   REJECT_REASON_INVALID_SPEED = 5;
-  // event_time is missing or not a valid time.
+  // event_time is missing, not a valid time, or before the year 2000 (a clock or a
+  // default value, not a measurement).
   REJECT_REASON_INVALID_EVENT_TIME = 6;
   // event_time is further in the future than clock differences can explain.
   REJECT_REASON_EVENT_TIME_IN_FUTURE = 7;
+  // status_hint is not one of the values of VehicleStatus.
+  REJECT_REASON_INVALID_STATUS = 8;
 }
 
 // DropReason says why a valid update changed nothing. Dropping is normal: retries and
 // replays send updates again, and networks reorder them.
 enum DropReason {
   DROP_REASON_UNSPECIFIED = 0;
-  // seq equals the stored one: the same update again.
+  // seq equals the stored one. Usually the same update sent again; a different update
+  // that reuses a seq is dropped the same way, since seq alone decides.
   DROP_REASON_DUPLICATE = 1;
   // seq is lower than the stored one: an older update that arrived late.
   DROP_REASON_OUT_OF_ORDER = 2;

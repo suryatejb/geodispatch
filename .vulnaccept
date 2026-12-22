@@ -1,4 +1,5 @@
 # Vulnerabilities accepted on purpose, read by tools/vulngate: ID, expiry date, reason.
-# An entry stops working on its expiry date; anything not listed fails CI.
+# An entry stops working on its expiry date, which may be at most 90 days ahead;
+# anything not listed fails CI.
 #
 # None are accepted.

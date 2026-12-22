@@ -4,11 +4,14 @@ import (
 	"math"
 	"testing"
 
+	"github.com/uber/h3-go/v4"
 	"pgregory.net/rapid"
 )
 
+// The expected values are written out, not computed from EarthRadiusMeters, so that a wrong
+// radius fails the test.
 func TestDistanceMetersKnownValues(t *testing.T) {
-	half := math.Pi * EarthRadiusMeters // half way round the Earth
+	const half = 20_015_109.355541296 // half way round the Earth: pi times H3's mean radius
 	tests := []struct {
 		name                   string
 		lat1, lng1, lat2, lng2 float64
@@ -49,6 +52,21 @@ func TestDistanceMetersIsAMetric(t *testing.T) {
 		// Rounding costs up to about 0.1 m when two points are nearly opposite.
 		if ab > ac+cb+0.5 {
 			t.Fatalf("direct %f m is longer than the detour %f m", ab, ac+cb)
+		}
+	})
+}
+
+// The index's cells come from H3, and its stop rule compares distances with the size of
+// those cells, so distances must be H3's own.
+func TestDistanceMetersMatchesH3(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		lat, lng := rapid.Float64Range(-90, 90), rapid.Float64Range(-180, 180)
+		aLat, aLng := lat.Draw(t, "aLat"), lng.Draw(t, "aLng")
+		bLat, bLng := lat.Draw(t, "bLat"), lng.Draw(t, "bLng")
+		got := DistanceMeters(aLat, aLng, bLat, bLng)
+		want := h3.GreatCircleDistanceM(h3.NewLatLng(aLat, aLng), h3.NewLatLng(bLat, bLng))
+		if math.Abs(got-want) > 1e-6*want+1e-6 {
+			t.Fatalf("got %f m, H3 says %f m", got, want)
 		}
 	})
 }
