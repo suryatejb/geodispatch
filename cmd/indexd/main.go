@@ -33,25 +33,45 @@ import (
 // shutdownGrace is how long calls in progress get to finish after SIGINT or SIGTERM.
 const shutdownGrace = 10 * time.Second
 
-func main() {
-	listen := flag.String("listen", "127.0.0.1:50051", "gRPC address")
-	metricsAddr := flag.String("metrics", "127.0.0.1:9090", "HTTP address for /metrics")
-	resolution := flag.Int("resolution", 9, "H3 resolution of the index cells (8, 9 or 10)")
-	mutexRate := flag.Int("mutex-profile-rate", 0,
+// options are the command-line flags.
+type options struct {
+	listen, metrics string
+	resolution      int
+	drain           time.Duration
+	mutexRate       int
+}
+
+func defineFlags(fs *flag.FlagSet) *options {
+	o := &options{}
+	fs.StringVar(&o.listen, "listen", "127.0.0.1:50051", "gRPC address")
+	// Not 9090, which Prometheus itself uses by default.
+	fs.StringVar(&o.metrics, "metrics", "127.0.0.1:9095", "HTTP address for /metrics")
+	fs.IntVar(&o.resolution, "resolution", 9, "H3 resolution of the index cells (8, 9 or 10)")
+	fs.DurationVar(&o.drain, "shutdown-drain", 0,
+		"on SIGINT or SIGTERM, report NOT_SERVING for this long before refusing new calls, so that health checks see it first")
+	fs.IntVar(&o.mutexRate, "mutex-profile-rate", 0,
 		"if above 0, record 1 in this many lock waits and serve them at /debug/pprof/mutex on the metrics address")
+	return o
+}
+
+func main() {
+	o := defineFlags(flag.CommandLine)
 	flag.Parse()
-	if *mutexRate > 0 {
-		runtime.SetMutexProfileFraction(*mutexRate)
+	if o.mutexRate > 0 {
+		runtime.SetMutexProfileFraction(o.mutexRate)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *listen, *metricsAddr, *resolution, *mutexRate > 0); err != nil {
+	if err := run(ctx, stop, *o); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, listen, metricsAddr string, resolution int, mutexProfile bool) error {
+// run serves until ctx ends. stop then restores the default signal handling, so a second
+// SIGINT ends the process at once instead of waiting for the shutdown.
+func run(ctx context.Context, stop func(), o options) error {
+	listen, metricsAddr, resolution := o.listen, o.metrics, o.resolution
 	ix, err := index.New(resolution)
 	if err != nil {
 		return err
@@ -66,20 +86,26 @@ func run(ctx context.Context, listen, metricsAddr string, resolution int, mutexP
 	}
 	metricsLis, err := net.Listen("tcp", metricsAddr)
 	if err != nil {
+		_ = grpcLis.Close()
 		return err
 	}
-	// The metrics interceptor is outermost, so the time it measures includes everything.
-	interceptors := append([]grpc.UnaryServerInterceptor{metrics.Interceptor}, faultInterceptors(ctx, ix)...)
-	g := grpc.NewServer(grpc.ChainUnaryInterceptor(interceptors...))
+	// The stats handler times each call from its arrival, so the time it records includes
+	// any delay the fault-injection interceptors add.
+	g := grpc.NewServer(
+		grpc.StatsHandler(metrics.StatsHandler()),
+		grpc.ChainUnaryInterceptor(faultInterceptors(ctx, ix)...),
+	)
 	server.New(ix, metrics, nil).Register(g)
 	// The health service keeps its own status and never touches the index, so a server
 	// that is busy answering queries still answers health checks.
 	healthy := health.NewServer()
-	healthpb.RegisterHealthServer(g, healthy)
+	watchesOver, endWatches := context.WithCancel(context.Background())
+	defer endWatches()
+	healthpb.RegisterHealthServer(g, endingWatches{healthy, watchesOver})
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
-	if mutexProfile {
+	if o.mutexRate > 0 {
 		// Only the mutex profile: no other profiling endpoint is served. With ?seconds=N
 		// it covers the next N seconds only.
 		mux.Handle("/debug/pprof/mutex", pprof.Handler("mutex"))
@@ -96,20 +122,56 @@ func run(ctx context.Context, listen, metricsAddr string, resolution int, mutexP
 	case err := <-errs:
 		return err
 	}
+	stop()
 	fmt.Println("indexd: shutting down")
-	healthy.Shutdown() // report NOT_SERVING, so load balancers stop sending new calls
+	// NOT_SERVING tells health checks to stop sending new calls. They only see it if the
+	// server keeps answering for a while, which is what -shutdown-drain is for.
+	healthy.Shutdown()
+	if o.drain > 0 {
+		fmt.Printf("indexd: draining for %v\n", o.drain)
+		time.Sleep(o.drain)
+	}
+	// A health Watch stream never ends on its own, and a graceful stop waits for every
+	// call, so open watches would turn every shutdown into a hard stop.
+	endWatches()
 	done := make(chan struct{})
 	go func() { g.GracefulStop(); close(done) }()
+	var cutOff error
 	select {
 	case <-done:
 	case <-time.After(shutdownGrace):
 		g.Stop()
+		cutOff = fmt.Errorf("calls still running after %v were cut off", shutdownGrace)
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	if err := web.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	if cutOff != nil {
+		return cutOff
+	}
 	fmt.Println("indexd: stopped")
 	return nil
 }
+
+// endingWatches is the health service, with Watch streams that end once over is done.
+type endingWatches struct {
+	*health.Server
+	over context.Context
+}
+
+func (h endingWatches) Watch(req *healthpb.HealthCheckRequest, stream healthpb.Health_WatchServer) error {
+	ctx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+	defer context.AfterFunc(h.over, cancel)()
+	return h.Server.Watch(req, watchStream{stream, ctx})
+}
+
+// watchStream is a Watch stream with its own context.
+type watchStream struct {
+	healthpb.Health_WatchServer
+	ctx context.Context
+}
+
+func (s watchStream) Context() context.Context { return s.ctx }

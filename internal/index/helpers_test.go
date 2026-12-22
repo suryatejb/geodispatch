@@ -1,7 +1,6 @@
 package index
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -59,7 +58,7 @@ func (m model) nearest(lat, lng float64, k int) []Neighbor {
 				Lng:            u.Lng,
 				DistanceMeters: geo.DistanceMeters(lat, lng, u.Lat, u.Lng),
 				Seq:            u.Seq,
-				UpdatedAt:      u.EventTime,
+				EventTime:      u.EventTime,
 			})
 		}
 	}
@@ -231,15 +230,6 @@ func cellCorners(t fataler, lat, lng float64, resolution int) h3.CellBoundary {
 		t.Fatalf("boundary of %v: %v", cell, err)
 	}
 	return corners
-}
-
-func isOneOf(err error, allowed ...error) bool {
-	for _, a := range allowed {
-		if errors.Is(err, a) {
-			return true
-		}
-	}
-	return false
 }
 
 var _ fataler = (*testing.T)(nil)

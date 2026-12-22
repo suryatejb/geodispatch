@@ -1,7 +1,7 @@
 # GeoDispatch CI: no AWS access and no secrets. The jobs run in parallel.
 #
-#   test      every test with the race detector; a failed or skipped test fails the job
-#             then the tests that need the faultinject tag, through the same gate
+#   test      every test without a build tag, with the race detector, then the tests that
+#             need the faultinject tag; a failed or skipped test fails the job
 #   long      tests built with the "long" tag (slow on small machines), race detector on,
 #             through the same gate
 #   fuzz      every fuzz target for 30 seconds; fails if there is none to run
@@ -32,7 +32,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a pull request makes its older run pointless. On main, every commit
+  # keeps its own complete run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GOTOOLCHAIN: local # use the Go installed here; never download another one
@@ -55,12 +57,23 @@ jobs:
         run: go test -race -json ./... | go run ./tools/testgate
       - name: Fault-injection tests (faultinject tag), and fail on any skipped test
         run: go test -race -tags faultinject -run 'LockWait|HeldReadLock|FaultInjection' -json ./... | go run ./tools/testgate
+      - name: Keep the failing inputs, so the failure can be replayed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failing-inputs-test
+          path: |
+            **/testdata/fuzz/**
+            **/testdata/rapid/**
+          if-no-files-found: ignore
 
   long:
     name: Long tests (race detector)
     runs-on: ubuntu-24.04
-    # Locally, on 2 cores, the concurrency test needs about 5.3 minutes. CI took about 10
-    # minutes for the whole test job while it was part of it. 40 minutes leaves room.
+    # Locally, on 2 cores, the concurrency test had done 45,710 of its 48,000 writes when
+    # it was stopped at 5 minutes, so it needs a little more than that (an estimate). CI
+    # took about 10 minutes for the whole test job while it was part of it. 40 minutes
+    # leaves room.
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,6 +94,15 @@ jobs:
       - uses: ./.github/actions/go
       - name: Fuzz
         run: bash tools/fuzz.sh 30s
+      - name: Keep the failing inputs, so the failure can be replayed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failing-inputs-fuzz
+          path: |
+            **/testdata/fuzz/**
+            **/testdata/rapid/**
+          if-no-files-found: ignore
 
   proto:
     name: API (buf)
@@ -108,10 +130,7 @@ jobs:
             || 'origin/main' }}
         run: bash tools/check-breaking.sh "$BASE"
       - name: Generated code is up to date
-        run: |
-          buf generate
-          git add -A api
-          git diff --cached --exit-code
+        run: bash tools/check-generated.sh
 
   lint:
     name: Go lint

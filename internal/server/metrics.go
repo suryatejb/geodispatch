@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"math"
-	"time"
+	"slices"
+	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"google.golang.org/grpc"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/suryatejb/geodispatch/api/geodispatch/v1"
@@ -43,11 +45,9 @@ func NewMetrics(reg prometheus.Registerer, vehicles func() int) *Metrics {
 		}, []string{"method", "reason"}),
 		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "geodispatch_rpc_duration_seconds",
-			Help: "Time to handle a gRPC call, by method and status code.",
-			// 50 microseconds to 2.8 seconds, each bucket 19% wider than the one before.
-			// Percentiles read from the buckets decide whether the index lock has to
-			// change, by a factor of 3; buckets that double could be off by a factor of 2.
-			Buckets: prometheus.ExponentialBuckets(50e-6, math.Pow(2, 0.25), 64),
+			Help: "Server time per gRPC call, from the request's arrival to the response, " +
+				"decoding and encoding included, by method and status code.",
+			Buckets: DurationBuckets(),
 		}, []string{"method", "code"}),
 	}
 	vehicleCount := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -66,15 +66,30 @@ func NewMetrics(reg prometheus.Registerer, vehicles func() int) *Metrics {
 			m.dropped.WithLabelValues(label(name, "DROP_REASON_"))
 		}
 	}
-	m.requestsRejected.WithLabelValues("UpdateLocations", "batch_too_large")
-	m.requestsRejected.WithLabelValues("FindNearest", "invalid_position")
-	m.requestsRejected.WithLabelValues("FindNearest", "k_out_of_range")
+	m.requestsRejected.WithLabelValues(pb.LocationService_UpdateLocations_FullMethodName, "batch_too_large")
+	m.requestsRejected.WithLabelValues(pb.QueryService_FindNearest_FullMethodName, "invalid_position")
+	m.requestsRejected.WithLabelValues(pb.QueryService_FindNearest_FullMethodName, "k_out_of_range")
 	return m
 }
 
-// label turns REJECT_REASON_INVALID_SEQ into invalid_seq.
+// DurationBuckets are the upper bounds of the call-time histogram: 50 microseconds to
+// about 2.8 seconds, each 19% above the one before, so that a percentile read from them is
+// off by at most 19%. The targets of 20 ms (p99) and 50 ms (p99.9) are bounds themselves,
+// so whether a target is met can be read exactly.
+func DurationBuckets() []float64 {
+	b := append(prometheus.ExponentialBuckets(50e-6, math.Pow(2, 0.25), 64), 0.020, 0.050)
+	slices.Sort(b)
+	return b
+}
+
+// label turns REJECT_REASON_INVALID_SEQ into invalid_seq. A name without the prefix,
+// which only a value missing from the enum has, becomes "unknown".
 func label(enumName, prefix string) string {
-	b := []byte(enumName[len(prefix):])
+	rest, ok := strings.CutPrefix(enumName, prefix)
+	if !ok || rest == "" {
+		return "unknown"
+	}
+	b := []byte(rest)
 	for i, c := range b {
 		if c >= 'A' && c <= 'Z' {
 			b[i] = c + 'a' - 'A'
@@ -97,10 +112,43 @@ func (m *Metrics) requestRejected(method, reason string) {
 	m.requestsRejected.WithLabelValues(method, reason).Inc()
 }
 
-// Interceptor times every call.
-func (m *Metrics) Interceptor(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-	start := time.Now()
-	resp, err := handler(ctx, req)
-	m.duration.WithLabelValues(info.FullMethod, status.Code(err).String()).Observe(time.Since(start).Seconds())
-	return resp, err
+// StatsHandler times every call, from the moment gRPC starts on it to the moment the
+// response is sent. Unlike an interceptor, it also sees calls that fail before the handler
+// runs: a request that can't be decoded, or one that is too large. Those are recorded with
+// the status code gRPC gives them.
+func (m *Metrics) StatsHandler() stats.Handler { return statsHandler{m} }
+
+type statsHandler struct{ m *Metrics }
+
+type methodKey struct{}
+
+// knownMethods are recorded by name. The name comes from the client, so any other is
+// recorded as "other": a client sending made-up names can't create new time series. (gRPC
+// answers unknown methods without calling the stats handler today, so this is a guard.)
+var knownMethods = map[string]bool{
+	pb.LocationService_UpdateLocations_FullMethodName: true,
+	pb.QueryService_FindNearest_FullMethodName:        true,
+	healthpb.Health_Check_FullMethodName:              true,
+	healthpb.Health_Watch_FullMethodName:              true,
 }
+
+func (statsHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
+	method := info.FullMethodName
+	if !knownMethods[method] {
+		method = "other"
+	}
+	return context.WithValue(ctx, methodKey{}, method)
+}
+
+func (h statsHandler) HandleRPC(ctx context.Context, s stats.RPCStats) {
+	end, ok := s.(*stats.End)
+	if !ok || end.IsClient() {
+		return
+	}
+	method, _ := ctx.Value(methodKey{}).(string)
+	h.m.duration.WithLabelValues(method, status.Code(end.Error).String()).Observe(end.EndTime.Sub(end.BeginTime).Seconds())
+}
+
+func (statsHandler) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
+
+func (statsHandler) HandleConn(context.Context, stats.ConnStats) {}

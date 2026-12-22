@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/suryatejb/geodispatch/api/geodispatch/v1"
@@ -96,7 +97,7 @@ func UpdateSender(client pb.LocationServiceClient, fleet *Fleet, batch int) func
 		req := &pb.UpdateLocationsRequest{Updates: make([]*pb.LocationUpdate, len(vs))}
 		for i, v := range vs {
 			req.Updates[i] = &pb.LocationUpdate{
-				VehicleId: v.ID, Seq: v.Seq, Lat: v.Lat, Lng: v.Lng, SpeedKmh: v.SpeedKmh,
+				VehicleId: v.ID, Seq: v.Seq, Lat: proto.Float64(v.Lat), Lng: proto.Float64(v.Lng), SpeedKmh: v.SpeedKmh,
 				EventTime: timestamppb.New(now),
 			}
 		}
@@ -112,7 +113,7 @@ func QuerySender(client pb.QueryServiceClient, spots *HotSpots, rng *rand.Rand, 
 		mu.Lock()
 		lat, lng := spots.Point(rng)
 		mu.Unlock()
-		_, err := client.FindNearest(ctx, &pb.FindNearestRequest{Lat: lat, Lng: lng, K: k})
+		_, err := client.FindNearest(ctx, &pb.FindNearestRequest{Lat: proto.Float64(lat), Lng: proto.Float64(lng), K: k})
 		return err
 	}
 }

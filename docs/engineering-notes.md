@@ -3,6 +3,10 @@
 My dated working notebook: measurements, experiments, dead ends, and how each number was
 produced. Output is copied from saved runs and shortened only where it says so.
 
+Raw output stays outside the repository, in a local evidence folder, one subfolder per
+day: `evidence/<date>/<file>` below means that folder. It is not published, so every entry
+also says how the run was made and can be repeated.
+
 ## 2026-12-20: Phase 0, foundations
 
 ### Environment
@@ -38,8 +42,8 @@ race detector needs a compiler.
 
 ### Proof that the check can fail
 
-`speed_kmh` was deleted from `LocationUpdate` in the working tree and compared with the
-commit before it (`3039559`). The edit was then reverted.
+`speed_kmh` was deleted from `LocationUpdate` in the working tree and compared with `HEAD`,
+which was then commit `3039559`. The edit was then reverted.
 
 ```text
 $ git diff --stat
@@ -55,12 +59,27 @@ This was repeated on the same day after the move to Go 1.26.12, with the same re
 output of that run, including the edit and the clean check after reverting it, is saved
 outside the repository as `evidence/2026-12-20/a3-breaking.txt`.
 
-The same deletion with the number and the name reserved is allowed, as intended:
+The same deletion with the number and the name reserved is allowed, as intended. The run
+above didn't save this case; it was repeated on 2026-12-22 and saved as
+`evidence/2026-12-22/proofs-pr1b/breaking-reserved-allowed.txt`:
 
 ```text
-$ buf breaking --against .git#ref=HEAD   # field removed, number and name reserved
+$ bash tools/check-breaking.sh HEAD   # speed_kmh removed, number and name reserved
+self-test: buf reports a deleted field
+no breaking changes against HEAD
 exit status 0
 ```
+
+### The rules themselves can't be weakened unnoticed
+
+`buf breaking` takes its rules from the `buf.yaml` of the code being checked. A change
+could therefore add an exception to the rules and break the API in the same commit, and the
+check would pass. So when `buf.yaml` differs from the base, the check runs a second time
+with the base's rules. Proof: with an `ignore` for `query.proto` added to `buf.yaml` and a
+field deleted from it, `buf breaking` alone accepts the change, and the check fails on the
+second run (`evidence/2026-12-22/proofs-pr1c/breaking-weakened-rules.txt`). Two earlier
+attempts proved nothing and are kept beside it: one had the wrong path in `ignore`, and one
+ignored `location.proto`, which also switched off the self-test.
 
 ### A check with nothing to compare must not look like a pass
 
@@ -77,18 +96,25 @@ When the API is first added, `main` has no earlier version to compare with.
 With Go 1.26.0, `govulncheck` reported 25 vulnerabilities that the code can reach, all in
 Go's own standard library and all fixed by Go 1.26.12. They were accepted by ID in
 `.vulnaccept` for a short time, and then I moved to Go 1.26.12 and removed the entries.
+That first run's output wasn't saved. It was repeated on 2026-12-22 in a throwaway copy of
+this pull request with the `go` line set back to 1.26.0
+(`evidence/2026-12-22/proofs-pr1b/vuln-go1.26.0.txt`).
 
 With the standard library clean, one more showed up: GO-2026-7052 in `golang.org/x/net`
-v0.60.0, which gRPC pulls in. Version 0.64.0 fixes it. After both upgrades `govulncheck`
+v0.60.0, which gRPC pulls in (saved as `evidence/2026-12-20/a1-vuln.txt`). Version 0.64.0 fixes it. After both upgrades `govulncheck`
 finds nothing reachable, and `.vulnaccept` lists nothing.
 
-`tools/vulngate` fails CI on any reachable vulnerability not listed in `.vulnaccept`, and
-on a listed one once its expiry date has passed.
+`tools/vulngate` fails CI on any reachable vulnerability not listed in `.vulnaccept`. A
+listed one stops being accepted on its expiry date, and a date more than 90 days ahead is
+refused, so no acceptance is permanent. A listed ID that no longer appears is reported, so
+the list doesn't fill up with old entries.
 
 ### Nothing needs cgo
 
 `h3-go` used to need cgo, and a dependency like that would make cross-compiling and static
-builds harder. [check-nocgo.sh](../tools/check-nocgo.sh) fails CI if one comes back. A
+builds harder. The outline still assumes it does (section 6); I've left its wording as it
+is. The index pull request adds `h3-go` v4.6.0, and the check then passing with it is the
+evidence that it has no cgo files. [check-nocgo.sh](../tools/check-nocgo.sh) fails CI if one comes back. A
 build with `CGO_ENABLED=0` alone is not enough: a package can carry a cgo version and a
 pure Go version of the same code, and the build then quietly picks the pure Go one. So the
 script first lists every dependency outside the standard library that has cgo files, and
@@ -221,8 +247,10 @@ do.
 ### Test run
 
 All checks passed locally before the commit: 82 tests with the race detector, none skipped,
-and 30 seconds of fuzzing (728,176 inputs) without a failure. This shows that the answers
-are right. It says nothing yet about speed, which hasn't been measured.
+and 30 seconds of fuzzing (728,176 inputs) without a failure. That run's output wasn't
+saved; the same checks at this pull request's final commit are. Agreeing with a brute-force
+search on every input the tests draw is strong evidence that the answers are right, not a
+proof. It says nothing yet about speed, which hasn't been measured.
 
 **A test that was cut, then restored.** The test that runs updates and queries at the same
 time was written for 200 vehicles × 60 updates. To make one local run faster, it was cut to
@@ -244,10 +272,16 @@ difference. The difference is the number of cores: 16 (`GOMAXPROCS=16`) against 
 | 2 | 130 to 220 | 11,000 to 25,000 | 18 to 26 ms | 0.16 to 0.25 ms | 45,710 of 48,000 writes after the 5-minute cap |
 
 On 2 cores, reads barely slowed down, but writes fell about 30 times and each write call
-took about 100 times as long as a read. So this is not simply a lack of CPU: **writers wait
-behind a steady stream of readers.** A likely explanation, not proven: 8 busy goroutines
-share 2 cores, and a writer woken when the lock frees up waits for a turn on a core while
-readers keep running. The mean write call is about two of Go's 10 ms scheduling slices.
+took about 100 times as long as a read. So this is not simply a lack of CPU. Two explanations
+fit, and neither is proven:
+
+- Writers wait for the lock. But Go's read-write lock stops new readers once a writer is
+  waiting, so readers can't starve a waiting writer for long.
+- A writer woken when the lock frees up waits for a turn on a core, while 8 busy goroutines
+  share 2 of them. The mean write call is about two of Go's 10 ms scheduling slices.
+
+The counters measured whole calls, so they can't tell lock waiting from waiting for a core.
+The baseline measures this with the mutex profile.
 (Saved as `evidence/2026-12-20/c2-probe-16cpu-race.txt` and `c2-probe-2cpu-race.txt`.)
 
 **What changed:** the test moved, unchanged and at full size, to a file built only with the
@@ -306,7 +340,7 @@ The API changes are additive. `DropReason` and `dropped` are new, and the old
 | `geodispatch_updates_rejected_total{reason}` | invalid updates |
 | `geodispatch_updates_dropped_total{reason}` | duplicates and late arrivals |
 | `geodispatch_requests_rejected_total{method, reason}` | whole requests refused |
-| `geodispatch_rpc_duration_seconds{method, code}` | time per call, 50 µs to 2.6 s buckets |
+| `geodispatch_rpc_duration_seconds{method, code}` | time per call (see the review changes below for its buckets) |
 | `geodispatch_vehicles_indexed` | vehicles the index knows |
 
 Every reason starts at zero, so a dashboard shows a flat line rather than a gap.
@@ -592,3 +626,142 @@ in all.
 So the profile shows *where* time is lost to waiting, here the index lock, but not *who
 started* the queue. That is enough for the check the rule needs: whether time goes into
 waiting for the index lock at all.
+
+## 2026-12-22: foundations, changes after an automated review
+
+An automated review of the foundations pull request found these, and they are fixed here:
+
+- **API, before any client exists:**
+  - `lat` and `lng` are now `optional` in `LocationUpdate` and `FindNearestRequest`. In
+    proto3, a missing `double` reads as 0, so an update without a position would have been
+    taken as a fix at 0°, 0°. Now a missing position can be refused.
+  - `NearbyVehicle.updated_at` is now `event_time`: it is the vehicle's own time, not the
+    time the index changed. A later freshness measure must not mistake one for the other.
+  - The limits are part of the contract: at most 1,000 updates per request, k from 1 to
+    100, both refused with `INVALID_ARGUMENT` beyond that. A batch is applied in order.
+  - `vehicle_id` lengths count Unicode code points, not bytes.
+- **Link check:** it missed links with a title, links in angle brackets, reference
+  definitions, and HTML `href` and `src`. It now checks all of them, and reads file names
+  with `git ls-files -z`. Proof: each of five broken forms fails it
+  (`evidence/2026-12-22/proofs-pr1b/links-*.txt`).
+- **Generated code:** `buf generate` never deletes a file, so generated code left over from
+  a deleted `.proto` passed the check. [check-generated.sh](../tools/check-generated.sh) now
+  also fails on a generated file without its `.proto`
+  (`evidence/2026-12-22/proofs-pr1b/generated-orphan.txt`).
+- **CI on main:** a newer run cancelled an older one on `main` too, so a commit on `main`
+  could end up without a complete run. Only pull-request runs are cancelled now.
+- **Go's path in CI:** `$HOME/go/bin` was added after the checked Go, and could have put a
+  different `go` first. Nothing needs it, so it is gone.
+
+Two findings are answered rather than changed:
+
+- `tools/testgate` judges "no test ran" over the whole run, not per package, because CI
+  also runs filtered subsets in which most packages match nothing. Its comment says so.
+- Pushes to branches other than `main` and `phase0/**` get no push run. Pull requests run
+  every job anyway, so nothing goes unchecked.
+
+## 2026-12-22: the index, changes after an automated review
+
+An automated review of the index pull request found these, and they are fixed here:
+
+- **Planted-fault proofs:** every check of this pull request was run at its final commit in
+  a throwaway clone. Each check had to pass on the clean commit and fail with the fault
+  planted (`evidence/2026-12-22/proofs-pr2`, and `proofs-pr2b` for the fixes below):
+  - the nearest-k search stopping at k, a halved cell reach, and reversed tie-breaking;
+  - an equal or an older seq accepted, a moved vehicle left in its old cell, and a wrong
+    count of available vehicles;
+  - out-of-range positions and resolutions accepted;
+  - **the race detector, with the lock removed from `Nearest`:** the outline's
+    "unsynchronised map access";
+  - the fuzzer finding an out-of-range latitude that the seed inputs alone don't catch;
+  - `fuzz.sh` with no fuzz target, and the long job with its test skipped or renamed.
+- **One check failed its proof:** with the Earth's radius changed from H3's 6,371,007 m to
+  6,378,137 m, the distance tests still passed, because their expected values were computed
+  from the same constant. They are now written out, and a new test compares every distance
+  with H3's own.
+- **Invalid UTF-8 in a vehicle ID** was accepted, but protobuf can't send it back, so one
+  such vehicle would have broken every query that found it. It is now refused.
+- **The cell-reach test checked only cell corners.** It now also checks 200,000 random points
+  per resolution, 24,000 of them crowded around the 12 pentagons. Each point must lie within
+  the limit of the center of the cell H3 puts it in.
+- **Tests that could pass without testing their claim:**
+  - The cell-edge test now checks that the vehicle really is across the edge, and that the
+    search really goes ring by ring.
+  - The far-away search must finish within 10 seconds, or it fails instead of hanging.
+  - The fuzz test now expects the one right error, in the documented order of the checks.
+- **Names:** `UpdatedAt` is now `EventTime`, as in the API. It is the vehicle's clock, not
+  the index's.
+- **CI:**
+  - `fuzz.sh` no longer skips a package whose tests don't build.
+  - The test and fuzz jobs keep their failing inputs when they fail, so a failure can be
+    replayed.
+- **Wording:**
+  - The 5-minute figure for 2 cores is an estimate.
+  - "The answers are right" is now "strong evidence".
+  - "Writers wait behind readers" is now one of two unproven explanations.
+
+Answered rather than changed:
+
+- **Counting rejected updates** (Phase 0's failure test) is the server's job, in the next
+  pull request. The index only reports why it refused an update.
+- **The long job can't pass by running nothing:** `testgate` fails when no test passed,
+  shown with the test renamed (`proofs-pr2b/long-job-renamed.txt`).
+- **The `faultinject` build tag in `.golangci.yml`** is used by the load generator's pull
+  request. It stays so that the lint covers those files.
+
+## 2026-12-22: the server, changes after an automated review
+
+An automated review of the server pull request found these, and they are fixed here:
+
+- **Undecodable requests weren't counted.** gRPC decodes a request before any interceptor
+  runs, so a request it can't decode (invalid UTF-8 in a string, corrupt bytes, over 4 MB)
+  never reached the metrics. Calls are now timed by a stats handler, which sees every call
+  from its arrival to its response, with the status code gRPC gave it. A test sends raw
+  bytes with invalid UTF-8 and finds the call counted. The time now includes decoding and
+  encoding, which the interceptor left out. The method label only takes the API's own
+  names, so made-up names from a client can't add series.
+- **An unknown `status_hint`** (proto3 enums accept any number) was taken as "not
+  available", and the vehicle vanished from queries without anything being counted. It is
+  now refused as `invalid_status`.
+- **A missing position** is refused (`invalid_position`), now that the API can tell it from
+  0, 0. So is a query without one.
+- **Event times before the year 2000** are refused as `invalid_event_time`: a clock that was
+  never set, or a default such as 1970.
+- **If the index ever refused an update that the server's checks accepted,** the whole batch
+  failed with `Internal`, after part of it was applied. Such an update is now rejected on
+  its own with the index's reason. A fuzz test checks that it can't happen: anything the
+  checks accept, the index accepts (1.6 million inputs in 20 seconds, no failure).
+- **Buckets:** doubling buckets can't tell whether a p99 is under 20 ms, and the range in
+  these notes was wrong (it ended at 1.6 s). The buckets are now 19% apart, from 50 µs to
+  about 2.8 s, and 20 ms and 50 ms, the outline's targets, are bounds themselves.
+- **Shutdown:**
+  - `healthy.Shutdown()` was followed at once by the graceful stop, so no health check
+    could see NOT_SERVING. `-shutdown-drain` now keeps answering for a set time first.
+  - A stop that has to cut off calls exits with an error instead of "stopped".
+  - A second SIGINT ends the process at once.
+- **A bug the new shutdown test found:** an open health `Watch` stream counts as a call in
+  progress. Graceful stop waited the full 10 seconds for it, cut it off, and exited with an
+  error, so any client watching health turned every shutdown into a failure. Watch streams
+  now end when the drain is over.
+- **Labels:** the method label is the full method name in both metrics, so they can be
+  joined. An enum value without a name becomes `unknown` instead of crashing the server.
+- **Tests:**
+  - every refused request is also timed with code `InvalidArgument`;
+  - the default addresses are 127.0.0.1;
+  - health shows NOT_SERVING while calls are still answered.
+- **Smaller fixes:**
+  - The default metrics port is 9095, not Prometheus's own 9090.
+  - The gRPC listener is closed if the metrics one fails.
+  - The `DROP_REASON_DUPLICATE` comment no longer claims that equal seqs mean the same update.
+
+Answered rather than changed:
+
+- **A call in progress finishing during shutdown** needs a call held open on purpose. The
+  load generator's pull request adds fault injection that can do that, and tests it there.
+- **The tests that send SIGTERM** are built only for Linux and macOS: Windows can't send it.
+  CI and the local builds run on Linux, so they still run everywhere they did.
+- **The handlers ignore their context.** A call takes microseconds under one lock, so
+  checking for cancellation would cost more than it saves.
+- **Whole requests are refused for:** a batch over 1,000; k outside 1 to 100; and, for
+  queries, a missing or invalid position (`invalid_position`), which the list above left out.
+
