@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +24,9 @@ import (
 )
 
 // Transport sends Raft's messages to the other replicas. Send must not block for long:
-// a message it can't deliver is dropped, and Raft sends again.
+// a message it can't deliver is dropped. Raft sends entries, votes and heartbeats again,
+// but not a proposal a follower forwards to the leader: a lost one is never applied,
+// and its caller learns that the outcome is unknown.
 type Transport interface {
 	Send(msgs []*pb.Message)
 }
@@ -48,8 +51,10 @@ type Config struct {
 	// ExpireEvery is how often the leader proposes an Expire command.
 	Tick, ExpireEvery time.Duration
 	Now               func() time.Time // the clock commands are dated with; nil: time.Now
-	Logf              func(format string, args ...any)
-	RaftLog           *log.Logger // etcd Raft's own log; nil: discarded
+	// ProposeTimeout bounds a proposal whose context has no deadline; 0: 10 s.
+	ProposeTimeout time.Duration
+	Logf           func(format string, args ...any)
+	RaftLog        *log.Logger // etcd Raft's own log; nil: discarded
 }
 
 // ErrStopped is returned for a proposal to a replica that has stopped.
@@ -65,6 +70,16 @@ var ErrBadEntry = errors.New("raftnode: a committed entry can't be applied")
 
 // ErrTooBig is returned for a command larger than an entry of the log may be.
 var ErrTooBig = errors.New("raftnode: the command is larger than an entry may be")
+
+// ErrOutcomeUnknown is returned for a proposal still waiting when the leader or the term
+// changes: it may be applied later, or never. The caller retries with the same
+// idempotency key, and gets the first result if there was one.
+var ErrOutcomeUnknown = errors.New("raftnode: the leader changed; the proposal's outcome is unknown")
+
+// ErrSnapshot means Raft handed the replica a snapshot to install, which this version
+// can't do yet: the replica stops rather than apply later commands to a state machine
+// that lacks the snapshot's.
+var ErrSnapshot = errors.New("raftnode: installing a snapshot is not supported yet")
 
 // ErrDropped is returned when Raft refused a proposal, which happens while there is no
 // leader. The command was not proposed: the caller may retry.
@@ -102,6 +117,8 @@ type Node struct {
 	waiting map[uint64]*proposal // by sequence number
 
 	maxEntry int // the largest entry proposed: wal.MaxEntryData, lowered by tests
+
+	lead, term uint64 // as of the last Ready: a change ends the waiting proposals
 }
 
 type proposal struct {
@@ -143,8 +160,11 @@ func Start(cfg Config) (*Node, error) {
 	if cfg.RaftLog == nil {
 		cfg.RaftLog = log.New(io.Discard, "", 0)
 	}
-	if cfg.Tick <= 0 || cfg.ExpireEvery <= 0 || cfg.Transport == nil || cfg.FS == nil || cfg.ID == 0 {
-		return nil, errors.New("raftnode: ID, Tick, ExpireEvery, Transport and FS are needed")
+	if cfg.ProposeTimeout <= 0 {
+		cfg.ProposeTimeout = 10 * time.Second
+	}
+	if err := cfg.check(); err != nil {
+		return nil, err
 	}
 	sm, err := assign.New(cfg.Rules)
 	if err != nil {
@@ -187,12 +207,35 @@ func Start(cfg Config) (*Node, error) {
 	return n, nil
 }
 
+func (cfg Config) check() error {
+	if cfg.Tick <= 0 || cfg.ExpireEvery <= 0 || cfg.Transport == nil || cfg.FS == nil || cfg.ID == 0 {
+		return errors.New("raftnode: ID, Tick, ExpireEvery, Transport and FS are needed")
+	}
+	seen := map[uint64]bool{}
+	for _, id := range cfg.Peers {
+		if id == 0 || seen[id] {
+			return fmt.Errorf("raftnode: peers %v: an ID is 0 or given twice", cfg.Peers)
+		}
+		seen[id] = true
+	}
+	if !seen[cfg.ID] {
+		return fmt.Errorf("raftnode: replica %d is not one of the peers %v", cfg.ID, cfg.Peers)
+	}
+	if !filepath.IsAbs(cfg.LogDir) || !filepath.IsAbs(cfg.StateDir) || within(cfg.LogDir, cfg.StateDir) || within(cfg.StateDir, cfg.LogDir) {
+		return errors.New("raftnode: the log and state directories must be absolute paths, neither inside the other")
+	}
+	return nil
+}
+
+// within reports whether dir is base or inside it.
+func within(dir, base string) bool {
+	rel, err := filepath.Rel(base, dir)
+	return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
 // checkRules records the timing rules in the state directory when the replica is new,
 // and otherwise refuses rules other than the recorded ones.
 func checkRules(dir string, rules assign.Config, isNew bool) error {
-	if !filepath.IsAbs(dir) {
-		return errors.New("raftnode: the state directory must be an absolute path")
-	}
 	want, err := json.Marshal(rules)
 	if err != nil {
 		return err
@@ -209,10 +252,37 @@ func checkRules(dir string, rules assign.Config, isNew bool) error {
 	case !isNew:
 		return fmt.Errorf("raftnode: %s is missing, and the replica is not new", name)
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := mkdirSynced(dir); err != nil {
 		return err
 	}
 	return writeSynced(dir, rulesFile, want)
+}
+
+// mkdirSynced makes dir and its missing parents, syncing the parent of each one made,
+// so that a power cut does not lose the directory and the files in it.
+func mkdirSynced(dir string) error {
+	dir = filepath.Clean(dir)
+	if _, err := os.Stat(dir); err == nil {
+		return nil
+	}
+	parent := filepath.Dir(dir)
+	if parent != dir {
+		if err := mkdirSynced(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dir, 0o750); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return syncDir(parent)
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(filepath.Clean(dir))
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 // writeSynced writes a file through a temporary one, synced and renamed, then syncs
@@ -233,11 +303,7 @@ func writeSynced(dir, name string, data []byte) error {
 	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
 		return err
 	}
-	d, err := os.Open(filepath.Clean(dir))
-	if err != nil {
-		return err
-	}
-	return errors.Join(d.Sync(), d.Close())
+	return syncDir(dir)
 }
 
 // Step hands the replica a message from another one. It does not block: a message the
@@ -250,15 +316,21 @@ func (n *Node) Step(m *pb.Message) {
 }
 
 // Propose proposes a command, dated now by this replica's clock, and waits until it is
-// committed and applied here, or ctx ends. A proposal that ends with ctx, or with the
-// replica stopping, may still be applied later: the caller retries with the same
-// idempotency key, and gets the first result.
+// committed and applied here, or ctx ends (after ProposeTimeout, if ctx has no
+// deadline). A proposal that ends with ctx, with ErrOutcomeUnknown, or with the replica
+// stopping, may still be applied later, or never: the caller retries with the same
+// idempotency key, and gets the first result if there was one.
 func (n *Node) Propose(ctx context.Context, c assign.Command) (assign.Result, error) {
 	c.At = n.cfg.Now().UnixNano()
 	return n.send(ctx, &proposal{cmd: c})
 }
 
 func (n *Node) send(ctx context.Context, p *proposal) (assign.Result, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, n.cfg.ProposeTimeout)
+		defer cancel()
+	}
 	p.ctx, p.result = ctx, make(chan proposalResult, 1)
 	select {
 	case n.propc <- p:
@@ -271,10 +343,17 @@ func (n *Node) send(ctx context.Context, p *proposal) (assign.Result, error) {
 	case r := <-p.result:
 		return r.res, r.err
 	case <-n.donec:
-		return assign.Result{}, n.stopped()
 	case <-ctx.Done():
+	}
+	select {
+	case r := <-p.result: // a result that came with the stop or the deadline wins
+		return r.res, r.err
+	default:
+	}
+	if ctx.Err() != nil {
 		return assign.Result{}, ctx.Err()
 	}
+	return assign.Result{}, n.stopped()
 }
 
 // Status reports the replica's state, or false once it has stopped.
@@ -363,6 +442,9 @@ func (n *Node) run() {
 // what it commits.
 func (n *Node) ready() error {
 	rd := n.rn.Ready()
+	if !raft.IsEmptySnap(rd.Snapshot) {
+		return fmt.Errorf("%w: at index %d", ErrSnapshot, rd.Snapshot.GetMetadata().GetIndex())
+	}
 	if err := n.st.Persist(rd); err != nil {
 		return err
 	}
@@ -370,6 +452,24 @@ func (n *Node) ready() error {
 	for _, e := range rd.CommittedEntries {
 		if err := n.apply(e); err != nil {
 			return err
+		}
+	}
+	// A change of leader or term may have lost what this replica proposed: a forwarded
+	// proposal Raft does not send again, or an entry a new leader overwrote. The ones
+	// still waiting learn that their outcome is unknown, after this Ready's commands
+	// have answered theirs.
+	lead, term := n.lead, n.term
+	if ss := rd.SoftState; ss != nil {
+		lead = ss.Lead
+	}
+	if hs := rd.HardState; hs != nil && hs.GetTerm() > term {
+		term = hs.GetTerm()
+	}
+	if lead != n.lead || term != n.term {
+		n.lead, n.term = lead, term
+		for seq, p := range n.waiting {
+			delete(n.waiting, seq)
+			p.reply(assign.Result{}, ErrOutcomeUnknown)
 		}
 	}
 	n.rn.Advance(rd)

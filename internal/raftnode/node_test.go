@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,6 +51,8 @@ type cluster struct {
 	nodes  map[uint64]*Node
 	dirs   map[uint64]string
 	fs     map[uint64]wal.FS
+
+	proposeTimeout time.Duration // for replicas started from now on; 0: the default
 }
 
 // newCluster starts three new replicas. expire is how often the leader proposes an
@@ -56,12 +60,18 @@ type cluster struct {
 // replicas stop at the same command.
 func newCluster(t *testing.T, seed uint64, rules assign.Config, expire time.Duration) *cluster {
 	t.Helper()
+	return newClusterOn(t, seed, rules, expire, func(uint64) wal.FS { return wal.OS{} })
+}
+
+// newClusterOn is newCluster with each replica's log on the file system fs gives.
+func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Duration, fs func(id uint64) wal.FS) *cluster {
+	t.Helper()
 	net := NewMemNet()
 	c := &cluster{t: t, ids: []uint64{1, 2, 3}, net: net, faults: NewFaults(net, seed), rules: rules, expire: expire,
 		nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}}
 	for _, id := range c.ids {
 		c.dirs[id] = t.TempDir()
-		c.fs[id] = wal.OS{}
+		c.fs[id] = fs(id)
 	}
 	t.Cleanup(func() {
 		for _, id := range c.ids {
@@ -82,7 +92,7 @@ func newCluster(t *testing.T, seed uint64, rules assign.Config, expire time.Dura
 func (c *cluster) config(id uint64, isNew bool) Config {
 	return Config{ID: id, Peers: c.ids, New: isNew, LogDir: filepath.Join(c.dirs[id], "wal"),
 		StateDir: filepath.Join(c.dirs[id], "state"), FS: c.fs[id], Rules: c.rules, Transport: c.faults,
-		Tick: testTick, ExpireEvery: c.expire, Logf: c.t.Logf}
+		Tick: testTick, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.t.Logf}
 }
 
 func (c *cluster) start(id uint64, isNew bool) error {
@@ -158,6 +168,7 @@ func (c *cluster) propose(id uint64, cmd assign.Command) assign.Result {
 		cancel()
 		switch {
 		case err == nil:
+			c.checkResult(cmd, res)
 			return res
 		case errors.Is(err, ErrDropped) && time.Now().Before(deadline):
 			time.Sleep(testTick)
@@ -181,15 +192,25 @@ func (c *cluster) proposeRetrying(cmd assign.Command) (tries int) {
 		cancel()
 		switch {
 		case err == nil && (res.Code == assign.OK || tries > 1 && res.Code == assign.StaleSeq):
+			c.checkResult(cmd, res)
 			return tries
 		case err == nil:
 			c.t.Fatalf("Propose(%+v), try %d: %+v", cmd, tries, res)
-		case !errors.Is(err, ErrDropped) && !errors.Is(err, context.DeadlineExceeded):
+		case !errors.Is(err, ErrDropped) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrOutcomeUnknown):
 			c.t.Fatalf("Propose(%+v): %v", cmd, err)
 		}
 	}
 	c.t.Fatalf("Propose(%+v): no result within 60 s", cmd)
 	return tries
+}
+
+// checkResult fails the test if an update's result is not about the vehicle updated:
+// the result of another command handed to the wrong caller.
+func (c *cluster) checkResult(cmd assign.Command, res assign.Result) {
+	c.t.Helper()
+	if cmd.Kind == assign.UpdateVehicle && res.Code == assign.OK && (res.Vehicle == nil || res.Vehicle.ID != cmd.VehicleID) {
+		c.t.Fatalf("the result of updating %s is about another vehicle: %+v", cmd.VehicleID, res)
+	}
 }
 
 // settle waits until the running replicas have applied the same commands, at least
@@ -498,6 +519,39 @@ func TestStartRefusals(t *testing.T) {
 	if _, err := Start(lost); !errors.Is(err, ErrNoLog) {
 		t.Fatalf("no log: %v, want ErrNoLog", err)
 	}
+	rules := filepath.Join(cfg.StateDir, rulesFile)
+	saved, err := os.ReadFile(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(rules); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Start(cfg); err == nil || !strings.Contains(err.Error(), "is missing") {
+		t.Fatalf("the rules file missing, not new: %v, want a refusal", err)
+	}
+	if err := os.WriteFile(rules, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []struct {
+		name string
+		edit func(*Config)
+	}{
+		{"not a peer", func(c *Config) { c.ID = 4 }},
+		{"a peer twice", func(c *Config) { c.Peers = []uint64{1, 1} }},
+		{"peer 0", func(c *Config) { c.Peers = []uint64{0, 1} }},
+		{"a relative log dir", func(c *Config) { c.LogDir = "wal" }},
+		{"a relative state dir", func(c *Config) { c.StateDir = "state" }},
+		{"the state dir in the log dir", func(c *Config) { c.StateDir = filepath.Join(c.LogDir, "state") }},
+		{"the log dir in the state dir", func(c *Config) { c.LogDir = filepath.Join(c.StateDir, "wal") }},
+		{"the same dir", func(c *Config) { c.StateDir = c.LogDir }},
+	} {
+		b := cfg
+		bad.edit(&b)
+		if _, err := Start(b); err == nil {
+			t.Fatalf("%s: started", bad.name)
+		}
+	}
 	n, err = Start(cfg)
 	if err != nil {
 		t.Fatalf("the same rules: %v", err)
@@ -720,18 +774,161 @@ func TestTooBigIsRefused(t *testing.T) {
 	}
 }
 
-// A proposal whose caller stopped waiting is forgotten.
+// A proposal whose caller stopped waiting is forgotten. The proposals are a follower's,
+// forwarded to the leader over a link that loses them: the leader does not change, so
+// only the expire tick's sweep can forget them.
 func TestAbandonedProposalsAreForgotten(t *testing.T) {
-	c := newCluster(t, 12, assign.DefaultConfig, 5*testTick)
+	c := newCluster(t, 12, assign.DefaultConfig, 20*testTick)
 	lead := c.leader()
 	c.propose(lead, update("first"))
-	c.faults.Isolate(lead, c.ids)
+	c.settle(1)
+	f := follower(c, lead)
+	c.faults.Cut(f, lead)
 	for i := range 5 {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*testTick)
-		if _, err := c.nodes[lead].Propose(ctx, update(fmt.Sprint("lost", i))); err == nil {
-			t.Fatal("a cut-off leader's proposal was acknowledged")
+		if _, err := c.nodes[f].Propose(ctx, update(fmt.Sprint("lost", i))); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a proposal whose forward was lost: %v, want the deadline", err)
 		}
 		cancel()
 	}
-	waitFor(t, func() bool { s, _ := c.nodes[lead].Status(); return s.Waiting == 0 })
+	if s, _ := c.nodes[f].Status(); s.Waiting == 0 {
+		t.Log("the sweep came before the check; the proposals were forgotten")
+	}
+	waitFor(t, func() bool { s, _ := c.nodes[f].Status(); return s.Waiting == 0 })
+	if s, _ := c.nodes[f].Status(); s.Lead != lead {
+		t.Fatalf("the leader changed (to %d), which would also have ended the proposals", s.Lead)
+	}
+}
+
+// follower returns a running replica other than lead.
+func follower(c *cluster, lead uint64) uint64 {
+	for _, id := range c.running() {
+		if id != lead {
+			return id
+		}
+	}
+	c.t.Fatal("no follower")
+	return 0
+}
+
+// A proposal with no deadline of its own ends after ProposeTimeout: here a follower's,
+// forwarded over a link that loses it.
+func TestProposeTimeoutBoundsAWait(t *testing.T) {
+	c := newCluster(t, 13, assign.DefaultConfig, never)
+	lead := c.leader()
+	f := follower(c, lead)
+	c.stop(f)
+	c.proposeTimeout = 30 * testTick
+	if err := c.start(f, false); err != nil {
+		t.Fatal(err)
+	}
+	c.leader()
+	c.faults.Cut(f, lead)
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := c.nodes[f].Propose(context.Background(), update("lost"))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a lost proposal with no deadline: %v, want the deadline", err)
+		}
+		if took := time.Since(start); took < c.proposeTimeout {
+			t.Fatalf("it ended after %v, before ProposeTimeout (%v)", took, c.proposeTimeout)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a lost proposal with no deadline still waits after 5 s")
+	}
+}
+
+// A leader cut off from the others steps down (CheckQuorum), and a proposal waiting
+// on it learns that its outcome is unknown, long before its own deadline. Retried
+// through the new leader with the same command, it is applied once.
+func TestCutOffLeaderStepsDown(t *testing.T) {
+	c := newCluster(t, 14, assign.DefaultConfig, never)
+	old := c.leader()
+	c.propose(old, update("first"))
+	c.settle(1)
+	c.faults.Isolate(old, c.ids)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	cmd := update("cut-off")
+	_, err := c.nodes[old].Propose(ctx, cmd)
+	if !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("a proposal to a cut-off leader: %v, want ErrOutcomeUnknown", err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("the cut-off leader took %v to give up", took)
+	}
+	if s, _ := c.nodes[old].Status(); s.IsLeader {
+		t.Fatal("the cut-off leader still leads")
+	}
+	c.faults.Heal()
+	c.proposeRetrying(cmd)
+	c.settle(2)
+	for _, m := range c.stopAndCompare() {
+		if _, ok := m.Vehicle("cut-off"); !ok {
+			t.Fatal("the retried command is missing")
+		}
+	}
+}
+
+// A follower cut off for many election timeouts, then back, does not unseat the leader
+// or raise the term (PreVote): it never won a pre-vote, so it never raised its own.
+func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
+	c := newCluster(t, 15, assign.DefaultConfig, never)
+	lead := c.leader()
+	c.propose(lead, update("first"))
+	c.settle(1)
+	before, _ := c.nodes[lead].Status()
+	f := follower(c, lead)
+	c.faults.Isolate(f, c.ids)
+	time.Sleep(100 * testTick) // five to ten election timeouts
+	c.faults.Heal()
+	c.propose(lead, update("second"))
+	c.settle(2)
+	time.Sleep(30 * testTick)
+	for _, id := range c.ids {
+		s, _ := c.nodes[id].Status()
+		if s.Term != before.Term || s.Lead != lead {
+			t.Fatalf("replica %d: term %d, leader %d; before the cut: term %d, leader %d", id, s.Term, s.Lead, before.Term, lead)
+		}
+	}
+}
+
+// A snapshot Raft hands the replica stops it with ErrSnapshot, before the snapshot is
+// made durable: installing one is not supported yet, and applying later commands
+// without it would make this replica's state differ from the others'.
+func TestSnapshotIsRefused(t *testing.T) {
+	c := newCluster(t, 16, assign.DefaultConfig, never)
+	lead := c.leader()
+	c.propose(lead, update("first"))
+	c.settle(1)
+	f := follower(c, lead)
+	s, _ := c.nodes[f].Status()
+	snap := &pb.Snapshot{Data: []byte("state"), Metadata: &pb.SnapshotMetadata{Index: proto.Uint64(100), Term: proto.Uint64(s.Term),
+		ConfState: &pb.ConfState{Voters: c.ids}}}
+	c.nodes[f].Step(&pb.Message{Type: pb.MessageType_MsgSnap.Enum(), From: proto.Uint64(lead), To: proto.Uint64(f),
+		Term: proto.Uint64(s.Term), Snapshot: snap})
+	select {
+	case <-c.nodes[f].Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the replica handed a snapshot still runs")
+	}
+	if err := c.nodes[f].Err(); !errors.Is(err, ErrSnapshot) {
+		t.Fatalf("the replica stopped with %v, want ErrSnapshot", err)
+	}
+	c.net.Leave(f)
+	c.nodes[f] = nil
+	st, err := OpenStorage(wal.OS{}, filepath.Join(c.dirs[f], "wal"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if got, _ := st.Snapshot(); got.GetMetadata().GetIndex() != 0 {
+		t.Fatalf("the refused snapshot reached the log: index %d", got.GetMetadata().GetIndex())
+	}
 }

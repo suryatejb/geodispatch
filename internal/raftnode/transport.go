@@ -1,6 +1,7 @@
 package raftnode
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -77,9 +78,19 @@ func (f *Faults) Drop(p float64) {
 // Delay holds each message for a time drawn evenly from [lo, hi]. Messages delayed by
 // different times arrive out of order.
 func (f *Faults) Delay(lo, hi time.Duration) {
+	if lo < 0 || hi < lo {
+		panic(fmt.Sprintf("raftnode: Delay(%v, %v): want 0 <= lo <= hi", lo, hi))
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.min, f.max = lo, hi
+}
+
+// Cut cuts the link from one replica to another, one way only.
+func (f *Faults) Cut(from, to uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cut[[2]uint64{from, to}] = true
 }
 
 // Partition cuts every link between replicas in different groups, both ways; links
