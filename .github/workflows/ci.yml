@@ -3,7 +3,8 @@
 #   test      every test without a build tag, with the race detector, then the tests that
 #             need the faultinject tag; a failed or skipped test fails the job
 #   long      tests built with the "long" tag (slow on small machines), and the assignment
-#             property test at 10,000 sequences; race detector on, through the same gate
+#             property test and the write-ahead log's crash test at 10,000 sequences;
+#             race detector on, through the same gate
 #   fuzz      every fuzz target for 30 seconds; fails if there is none to run
 #   proto     lint the API, check it for breaking changes, and check that the committed
 #             Go code is what buf generates from it
@@ -89,6 +90,9 @@ jobs:
       # sequences. Locally, with the race detector on 2 cores, it took 77 s.
       - name: Assignment property test, 10,000 sequences
         run: go test -race -count=1 -run '^TestInvariantsHoldForAnySequence$' -json ./internal/assign -args -rapid.checks=10000 | go run ./tools/testgate
+      # The write-ahead log's crash test at 10,000 sequences; about 19 s in a local WSL run, race detector on, build included.
+      - name: Write-ahead log crash test, 10,000 sequences
+        run: go test -race -count=1 -run '^TestCrashKeepsWhatWasAcknowledged$' -json ./internal/raftnode/wal -args -rapid.checks=10000 | go run ./tools/testgate
 
   fuzz:
     name: Fuzzing (30 s per target)

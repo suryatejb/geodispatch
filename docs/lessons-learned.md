@@ -16,6 +16,8 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 
 **Phase 1**
 - [A field a command does not use was never checked](#a-field-a-command-does-not-use-was-never-checked)
+- [The test disk forgot too much](#the-test-disk-forgot-too-much)
+- [The test disk also forgot too little](#the-test-disk-also-forgot-too-little)
 
 [Who did what](#who-did-what) · [What I'd do next](#what-id-do-next)
 
@@ -218,6 +220,60 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   wait for my review.
 - **Takeaway:** a log entry must decode to exactly what was applied, so check every field
   it carries.
+
+### The test disk forgot too much
+
+- **Status:** Caught before it happened.
+- **Problem:** the write-ahead log's crash test passed with two planted faults that a
+  real disk would expose: a base segment written in place instead of under a temporary
+  name, and recovery that ignored which segment is the newest base.
+- **Why it happens:** the test file system lost every directory change that had not been
+  synced: a file created, renamed or removed without a directory sync was always gone
+  after a crash. A journaling file system may instead write some of those changes out on
+  its own, in order, so a half-written file can survive under its name.
+- **How it was found:** each check of the log was shown failing on a planted fault, and
+  these two did not fail.
+- **Fix:** a crash now keeps a random prefix, in order, of the directory changes made
+  since the last directory sync. Both faults then fail the crash test.
+- **Prevention:** a fake that stands in for the disk must lose no more and no less than
+  a real one may; a planted fault for every rule shows where it is too kind.
+- **Who did what:** an AI tool wrote the log, the test file system and the faults, and
+  found and fixed this. None of these choices were mine: they wait for my review.
+- **Takeaway:** a crash test is only as good as its idea of what a crash leaves behind.
+
+### The test disk also forgot too little
+
+- **Status:** Caught before it happened.
+- **Problem:** after the fix above, an automated review of the write-ahead log found
+  three things a real machine does that the test file system did not. A killed process
+  leaves its unsynced writes in the page cache, where `Open` read them and returned them
+  as durable, although a power cut a moment later could still lose them. A torn write
+  need not be a prefix: a disk may write the later blocks of a write and not the earlier
+  ones, which the log then refused as damage, so a replica could fail to restart after
+  an ordinary crash. And a crash could lose the log's whole directory, after which `Open`
+  silently started an empty log. A second review found two more: after a failed fsync,
+  Linux may keep the unwritten bytes in its cache marked as written, so a reopen in the
+  same boot read them and a later sync "succeeded" without writing them; and a directory
+  survived a power cut although the one above it was lost.
+- **Why it happens:** the test file system modelled only power cuts, and a power cut
+  that kept a prefix of each write. Every planted fault was checked against that model,
+  so the faults could only show where the model was too kind, not what it left out.
+- **How it was found:** two independent reviews of the pull request, each of which reads
+  the diff and the outline and is told to look for defects.
+- **Fix:** the test file system now tells a killed process from a power cut, zeroes
+  random blocks of what was not synced, loses a directory that was never synced or whose
+  parent was lost, and can fail a sync the way Linux does.
+  The log writes each `Save` as one checksummed frame and treats a bad frame as torn
+  only if no valid frame follows it; `Open` syncs what it read before it returns; a
+  failed write is cut back; and a missing log is an error unless the replica is new.
+  Each has a planted fault.
+- **Prevention:** list what the machine can do (kill, power cut, torn blocks, lost
+  directory entries, a failed fsync) before writing the fake, not only what the code
+  under test does.
+- **Who did what:** automated reviews found these; an AI tool wrote the fixes. None of
+  these choices were mine: they wait for my review.
+- **Takeaway:** a planted fault shows that a test sees a rule; it can't show that the
+  test knows every way the world breaks it.
 
 ## Who did what
 
