@@ -37,10 +37,10 @@ func EncodeCommand(c Command) []byte {
 // twice and extra spaces are all refused, so a command is never applied with parts of it
 // ignored, and one command has one encoding.
 func DecodeCommand(b []byte) (Command, error) {
+	// No DisallowUnknownFields here: the canonical check below refuses unknown fields
+	// too, since they are not in what EncodeCommand writes.
 	var e envelope
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&e); err != nil {
+	if err := json.Unmarshal(b, &e); err != nil {
 		return Command{}, fmt.Errorf("assign: decoding a command: %w", err)
 	}
 	if e.Format != CommandFormat {

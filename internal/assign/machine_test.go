@@ -598,7 +598,8 @@ func (md *model) differs(m *Machine) string {
 // a bug in one shows.
 func TestInvariantsHoldForAnySequence(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
-		cfg := Config{Lease: 100, KeyRetention: 1000, MaxClockSkew: 10}
+		// A retention not much longer than the lease, so rides renewed past it are common.
+		cfg := Config{Lease: 100, KeyRetention: 150, MaxClockSkew: 10}
 		m, err := New(cfg)
 		if err != nil {
 			rt.Fatal(err)
@@ -641,7 +642,11 @@ func TestInvariantsHoldForAnySequence(t *testing.T) {
 				if len(ids) > 0 {
 					id = rapid.SampledFrom(ids).Draw(rt, "assignment")
 				}
-				c = Command{Kind: Complete, At: at, AssignmentID: id, FencingToken: uint64(rapid.IntRange(1, 5).Draw(rt, "token"))}
+				token := uint64(rapid.IntRange(1, 5).Draw(rt, "token"))
+				if a, ok := m.assignments[id]; ok && rapid.Bool().Draw(rt, "current token") {
+					token = a.FencingToken
+				}
+				c = Command{Kind: Complete, At: at, AssignmentID: id, FencingToken: token}
 				switch rapid.IntRange(0, 2).Draw(rt, "complete, keyed complete or renew") {
 				case 1:
 					c.IdempotencyKey = rapid.SampledFrom([]string{"c1", "c2", "k1"}).Draw(rt, "complete key")
