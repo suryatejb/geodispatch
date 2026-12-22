@@ -2284,8 +2284,8 @@ it.
 - `Start(cfg)` checks the configuration (the replica is one of `Peers`, no peer is 0
   or given twice, the log and state directories are absolute and neither is inside the
   other; `ErrBadConfig` otherwise). A new replica then compares its timing rules with
-  any recorded (`ErrOtherRules`), creates its log (`ErrNotNew` if the log holds
-  state), and only then records its rules. Recorded rules therefore mean the log was
+  any recorded (`ErrOtherRules`), opens its log (creating it only if no rules are
+  recorded; `ErrNotNew` if it holds state), and only then records its rules. Recorded rules therefore mean the log was
   made before them, so a new start that finds rules but no log is a replica whose log
   is lost: it gets `ErrNoLog`, as a start that is not new does, and must be replaced.
   A replica that has lost its log and its rules file both (one volume replaced, say)
@@ -2375,10 +2375,12 @@ Three replicas in one process, on real logs in temporary directories, with a tic
   not a command, stop every replica after the commands before them.
 - `TestFailedSyncStopsTheReplica`: a follower whose syncs fail stops, says why, and
   refuses proposals; the other two go on.
-- `TestStartRefusals`: other timing rules, a start as new again, a lost log, a rules
-  file missing from a replica that is not new, and eight bad configurations (not a
-  peer, a peer twice, peer 0, relative directories, one directory inside the other,
-  the same directory).
+- `TestStartRefusals`: other timing rules, a start as new again, a lost log (absent,
+  or an empty directory, as new and not), a rules file missing from a replica that is
+  not new, a second start and a second copy while the replica runs, and eight bad
+  configurations (not a peer, a peer twice, peer 0, relative directories, one
+  directory inside the other, the same directory). Each refused new start leaves the
+  log's files as they were.
 - `TestAcknowledgedCommandsSurviveAPowerCut`: three callers propose updates; after 60
   are acknowledged, the power goes off on all three replicas at once, just after a
   write and before its sync. Each file then loses what was written after its last
@@ -2596,6 +2598,28 @@ The smaller points:
   the lost-log refusal gives it.
 - What a lost log can't stop is now said as "its log and its rules file", not its
   whole state directory: losing the file alone is enough.
+
+### After the seventh review
+
+A seventh independent review, of the sixth round of fixes, went through every
+combination of recorded rules (none, the same, other), log (absent, an empty
+directory, created and empty, holding state) and `New`, and found each one refused
+as intended or started safely. It found nothing above a nit, so the reviews end here.
+The nits:
+
+- The second start while the replica runs was refused by `ErrNotNew`, so the log's
+  lock was not what the test showed. A second copy started not new is now also
+  refused, by the lock (`wal.ErrInUse`).
+- The empty-directory case now also checks that the advice to replace the replica
+  comes when it is started as new, and not otherwise.
+- "How it works" and the `TestStartRefusals` bullet now say what the code and test do.
+- A start not new on a log that was created but holds nothing (a first start cut short
+  before its first `Persist`, then restarted without `New`) is not refused: the
+  replica starts with no configuration. Alone it never elects anyone, silently; in a
+  group of three it catches up from the leader, which is safe, since it acknowledged
+  nothing. I keep it allowed, because that is how a replica will join an existing
+  group once configuration changes exist; the operator's rule for a cut-short first
+  start is to start it as new again. Anticipated, not yet encountered.
 
 ### Not yet
 

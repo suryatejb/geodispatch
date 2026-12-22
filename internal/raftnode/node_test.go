@@ -505,6 +505,11 @@ func TestStartRefusals(t *testing.T) {
 	if _, err := Start(cfg); err == nil || strings.Contains(err.Error(), "replace it") {
 		t.Fatalf("a second start while the replica runs: %v, want a refusal that does not say to replace it", err)
 	}
+	copyCfg := cfg
+	copyCfg.New = false
+	if _, err := Start(copyCfg); !errors.Is(err, wal.ErrInUse) {
+		t.Fatalf("a second copy, not new, while the replica runs: %v, want the log's lock (wal.ErrInUse)", err)
+	}
 	if err := n.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -541,8 +546,9 @@ func TestStartRefusals(t *testing.T) {
 	}
 	for _, isNew := range []bool{false, true} {
 		lost.New = isNew
-		if _, err := Start(lost); !errors.Is(err, ErrNoLog) {
-			t.Fatalf("an empty log directory, new %v, its rules recorded: %v, want ErrNoLog", isNew, err)
+		_, err := Start(lost)
+		if !errors.Is(err, ErrNoLog) || isNew != strings.Contains(err.Error(), "replace it") {
+			t.Fatalf("an empty log directory, new %v, its rules recorded: %v, want ErrNoLog, with the advice to replace it if new", isNew, err)
 		}
 		if names := dirFiles(t, lost.LogDir); len(names) != 0 {
 			t.Fatalf("the refused start wrote %v into the empty log directory", names)
