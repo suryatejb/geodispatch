@@ -2024,13 +2024,21 @@ findings, all fixed:
 - **A failed rename.** It removed a temporary file that was whole and synced; it now
   keeps it, as a marker of this boot.
 
-Its nits, also fixed: the write does not follow a symbolic link; a tmpfs directory inside
-the state directory, or the other way round, is refused; the boot ID is read once, at
-start; the exit test checks that both copies were left; and the state-directory test
-checks where the refusal came from. One nit is answered, not changed: the tmpfs test
-uses the source directory as a directory that is not a tmpfs, which holds in CI and in
-WSL.
+Its nits, also fixed: the write does not follow a symbolic link; a tmpfs directory
+inside the state directory, or the other way round, is refused; the boot ID is
+read once, at start; the exit test checks that both copies were left; and the
+state-directory test checks where the refusal came from. One nit is answered, not
+changed: the tmpfs test uses the source directory as a directory that is not a tmpfs,
+which holds in CI and in WSL.
 
 Four tests were added: replicas sharing the tmpfs, writes that do not overlap, a write
 that does not follow a link, and this boot's temporary file (whole, cut short, or empty)
 refusing the start.
+
+32 planted faults, each caught on a clean copy of `fde47cd`
+(`evidence/2026-12-22/proofs-bootmark3`, and `proofs-bootmark3b` for one whose first
+planting did not build). They are the 26 earlier ones, with two dropped whose code is
+gone and one merged into a stricter one, plus the new ones: a shared tmpfs name, writes
+that overlap, a temporary file not named with its boot or of this boot passed over, an
+earlier one kept, a failed rename removing its file, links followed, nested directories
+accepted, and any replica ID accepted.
