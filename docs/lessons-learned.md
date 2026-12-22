@@ -10,6 +10,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - [Latency must be measured from when a request was due](#latency-must-be-measured-from-when-a-request-was-due)
 - [A wait loop that waited for itself](#a-wait-loop-that-waited-for-itself)
 - [A mutex profile blames whoever ends the wait](#a-mutex-profile-blames-whoever-ends-the-wait)
+- [A wait for a free slot that outlived the run](#a-wait-for-a-free-slot-that-outlived-the-run)
 
 ## Phase 0
 
