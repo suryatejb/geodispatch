@@ -27,7 +27,10 @@ const (
 
 // Reasons for not applying an update or answering a query.
 var (
+	// ErrStaleSeq matches both ErrDuplicateSeq and ErrOutOfOrderSeq.
 	ErrStaleSeq         = errors.New("sequence number is not newer than the stored one")
+	ErrDuplicateSeq     = staleError("sequence number equals the stored one")
+	ErrOutOfOrderSeq    = staleError("sequence number is lower than the stored one")
 	ErrInvalidVehicleID = fmt.Errorf("vehicle ID must be valid UTF-8 with 1 to %d characters", MaxVehicleIDLength)
 	ErrInvalidSeq       = errors.New("sequence number must be at least 1")
 	ErrInvalidPosition  = errors.New("latitude must be -90 to 90 and longitude -180 to 180")
@@ -127,8 +130,10 @@ func (ix *Index) Apply(u Update) error {
 	if e == nil {
 		e = &entry{vehicleID: u.VehicleID}
 		ix.vehicles[u.VehicleID] = e
-	} else if u.Seq <= e.seq {
-		return ErrStaleSeq
+	} else if u.Seq == e.seq {
+		return ErrDuplicateSeq
+	} else if u.Seq < e.seq {
+		return ErrOutOfOrderSeq
 	}
 	if e.available && (!u.Available || e.cell != cell) {
 		ix.removeFromCell(e)
@@ -158,6 +163,12 @@ func (ix *Index) removeFromCell(e *entry) {
 	e.available = false
 	ix.available--
 }
+
+// staleError is an update that is valid but not newer. Each kind also matches ErrStaleSeq.
+type staleError string
+
+func (e staleError) Error() string        { return string(e) }
+func (e staleError) Is(target error) bool { return target == ErrStaleSeq }
 
 // validPosition is also false for NaN, which fails every comparison.
 func validPosition(lat, lng float64) bool {

@@ -296,6 +296,91 @@ and at a small core count, before deciding whether the single lock needs to chan
 One thing that cost me saved output: WSL clears `/tmp` when it shuts down after being idle.
 The planted-bug runs were repeated, and evidence is now saved outside WSL straight away.
 
+## 2026-12-20: Phase 0, the server
+
+### What `indexd` does
+
+`cmd/indexd` serves the index over gRPC: batched `UpdateLocations` and `FindNearest`, with
+the standard gRPC health check and Prometheus metrics on a separate HTTP address. Both
+addresses default to 127.0.0.1. SIGINT or SIGTERM first marks the health check as not
+serving, then lets calls in progress finish (up to 10 seconds), then stops. The health
+check never touches the index, so a server busy with queries still answers it.
+
+### Validation
+
+Each update is checked on its own, so one bad update never rejects the rest of its batch.
+
+| Rule | Reason | Why the limit |
+|---|---|---|
+| vehicle_id has 1 to 100 characters | `invalid_vehicle_id` | GeoPulse's limit |
+| seq is present and at least 1 | `invalid_seq` | GeoPulse allows pings without one; they can't be ordered, so they're refused |
+| latitude and longitude in range, not NaN or infinite | `invalid_position` | |
+| speed 0 to 300 km/h | `invalid_speed` | GeoPulse's limit |
+| event_time present and valid | `invalid_event_time` | |
+| event_time at most 5 minutes ahead | `event_time_in_future` | device clocks drift by seconds; further ahead is a wrong clock, and would look fresh too long |
+
+Duplicates and late arrivals are valid. They are dropped and counted (`duplicate`,
+`out_of_order`), not reported as errors, because retries and replays produce them all the
+time.
+
+Whole requests are refused for: more than 1,000 updates in a batch (an ingester at 10,000
+updates per second sending ten batches a second needs 1,000; a full batch is about 100 KB,
+far below gRPC's 4 MB default), and k outside 1 to 100 (dispatch needs a few candidates;
+the cap stops one query sorting the whole fleet while holding the index's lock).
+
+The API changes are additive. `DropReason` and `dropped` are new, and the old
+`REJECT_REASON_STALE_SEQ` is marked deprecated and never sent. The breaking check against
+`phase0/02-index` passes (saved as `evidence/2026-12-20/b1-breaking-vs-02.txt`).
+
+### Metrics
+
+| Metric | What it counts |
+|---|---|
+| `geodispatch_updates_applied_total` | updates stored |
+| `geodispatch_updates_rejected_total{reason}` | invalid updates |
+| `geodispatch_updates_dropped_total{reason}` | duplicates and late arrivals |
+| `geodispatch_requests_rejected_total{method, reason}` | whole requests refused |
+| `geodispatch_rpc_duration_seconds{method, code}` | time per call (see the review changes below for its buckets) |
+| `geodispatch_vehicles_indexed` | vehicles the index knows |
+
+Every reason starts at zero, so a dashboard shows a flat line rather than a gap.
+
+### Tests
+
+The server runs in memory (gRPC over `bufconn`, no network port). For each bad input, the
+test checks the reason in the response, and that the counter for that reason went up by
+exactly one while no other counter changed. A smoke test builds the real binary, runs it on
+127.0.0.1 with system-chosen ports, sends updates and a query, reads `/metrics`, and stops
+it with SIGTERM.
+
+**Planted bug:** with the future-time check switched off in a throwaway copy, the test for
+that reason fails (`got applied:1, want one rejection for
+REJECT_REASON_EVENT_TIME_IN_FUTURE`). Saved as
+`evidence/2026-12-20/b3-planted-future-check.txt`.
+
+All checks passed locally: 110 tests with the race detector, none skipped, and 30 seconds
+of fuzzing.
+
+### The race-detector test is slow on CI-sized machines
+
+After it was restored to 200 vehicles × 60 updates, the concurrent update and query test
+made PR 2's test job take 10 min 18 s, close to its 15-minute limit. On my machine (16
+threads) the test takes about 10 s with the race detector. Limited to 2 cores, it didn't
+finish within a 3-minute cap; without the race detector it took 3.6 s on 2 cores. So the
+race detector's overhead, with four readers that never pause, makes the difference on small
+machines. A likely contributor, not yet measured: a search holds the read lock for its
+whole run. I haven't changed the test, its size or the time limit.
+
+## 2026-12-20: end of session
+
+- **CI:** green on all three pull requests. The race-detector test job took 10 min 18 s on
+  #2 and 8 min 23 s on #3, both of a 15-minute limit. Every other job took under 2 minutes.
+- **Local memory:** WSL had about 6.4 GB available before each heavy step. The largest
+  peak was the vulnerability scan, at about 0.96 GB. The race-detector tests peaked at
+  263 MB, and the restored concurrency test at 118 MB. Peaks were read from
+  `/usr/bin/time -v` and are saved with the evidence.
+- **Not yet done:** the load generator (PR 4) and the baseline measurements (PR 5).
+
 ## 2026-12-22: foundations, changes after an automated review
 
 An automated review of the foundations pull request found these, and they are fixed here:
@@ -377,4 +462,60 @@ Answered rather than changed:
   shown with the test renamed (`proofs-pr2b/long-job-renamed.txt`).
 - **The `faultinject` build tag in `.golangci.yml`** is used by the load generator's pull
   request. It stays so that the lint covers those files.
+
+## 2026-12-22: the server, changes after an automated review
+
+An automated review of the server pull request found these, and they are fixed here:
+
+- **Undecodable requests weren't counted.** gRPC decodes a request before any interceptor
+  runs, so a request it can't decode (invalid UTF-8 in a string, corrupt bytes, over 4 MB)
+  never reached the metrics. Calls are now timed by a stats handler, which sees every call
+  from its arrival to its response, with the status code gRPC gave it. A test sends raw
+  bytes with invalid UTF-8 and finds the call counted. The time now includes decoding and
+  encoding, which the interceptor left out. The method label only takes the API's own
+  names, so made-up names from a client can't add series.
+- **An unknown `status_hint`** (proto3 enums accept any number) was taken as "not
+  available", and the vehicle vanished from queries without anything being counted. It is
+  now refused as `invalid_status`.
+- **A missing position** is refused (`invalid_position`), now that the API can tell it from
+  0, 0. So is a query without one.
+- **Event times before the year 2000** are refused as `invalid_event_time`: a clock that was
+  never set, or a default such as 1970.
+- **If the index ever refused an update that the server's checks accepted,** the whole batch
+  failed with `Internal`, after part of it was applied. Such an update is now rejected on
+  its own with the index's reason. A fuzz test checks that it can't happen: anything the
+  checks accept, the index accepts (1.6 million inputs in 20 seconds, no failure).
+- **Buckets:** doubling buckets can't tell whether a p99 is under 20 ms, and the range in
+  these notes was wrong (it ended at 1.6 s). The buckets are now 19% apart, from 50 µs to
+  about 2.8 s, and 20 ms and 50 ms, the outline's targets, are bounds themselves.
+- **Shutdown:**
+  - `healthy.Shutdown()` was followed at once by the graceful stop, so no health check
+    could see NOT_SERVING. `-shutdown-drain` now keeps answering for a set time first.
+  - A stop that has to cut off calls exits with an error instead of "stopped".
+  - A second SIGINT ends the process at once.
+- **A bug the new shutdown test found:** an open health `Watch` stream counts as a call in
+  progress. Graceful stop waited the full 10 seconds for it, cut it off, and exited with an
+  error, so any client watching health turned every shutdown into a failure. Watch streams
+  now end when the drain is over.
+- **Labels:** the method label is the full method name in both metrics, so they can be
+  joined. An enum value without a name becomes `unknown` instead of crashing the server.
+- **Tests:**
+  - every refused request is also timed with code `InvalidArgument`;
+  - the default addresses are 127.0.0.1;
+  - health shows NOT_SERVING while calls are still answered.
+- **Smaller fixes:**
+  - The default metrics port is 9095, not Prometheus's own 9090.
+  - The gRPC listener is closed if the metrics one fails.
+  - The `DROP_REASON_DUPLICATE` comment no longer claims that equal seqs mean the same update.
+
+Answered rather than changed:
+
+- **A call in progress finishing during shutdown** needs a call held open on purpose. The
+  load generator's pull request adds fault injection that can do that, and tests it there.
+- **The tests that send SIGTERM** are built only for Linux and macOS: Windows can't send it.
+  CI and the local builds run on Linux, so they still run everywhere they did.
+- **The handlers ignore their context.** A call takes microseconds under one lock, so
+  checking for cancellation would cost more than it saves.
+- **Whole requests are refused for:** a batch over 1,000; k outside 1 to 100; and, for
+  queries, a missing or invalid position (`invalid_position`), which the list above left out.
 

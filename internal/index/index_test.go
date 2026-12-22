@@ -69,9 +69,14 @@ func TestApplyKeepsTheNewestSeq(t *testing.T) {
 		{VehicleID: "v", Seq: 4, Lat: 41, Lng: -73, EventTime: t5.Add(time.Hour)},         // late, though its clock is ahead
 		{VehicleID: "v", Seq: 1, Lat: 40.75, Lng: -73.96, Available: true, EventTime: t5}, // very late
 	}
-	for _, u := range stale {
-		if err := ix.Apply(u); !errors.Is(err, ErrStaleSeq) {
-			t.Errorf("Apply(%+v): got error %v, want ErrStaleSeq", u, err)
+	for i, u := range stale {
+		want := ErrOutOfOrderSeq
+		if i < 2 {
+			want = ErrDuplicateSeq
+		}
+		err := ix.Apply(u)
+		if !errors.Is(err, want) || !errors.Is(err, ErrStaleSeq) {
+			t.Errorf("Apply(%+v): got error %v, want %v", u, err, want)
 		}
 	}
 	want := model{"v": {VehicleID: "v", Seq: 5, Lat: 40.75, Lng: -73.96, Available: true, EventTime: t5}}
