@@ -119,3 +119,21 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   wrote the planted reader, ran it and explained the profile.
 - **Takeaway:** a profile answers a narrower question than it seems to. Planting a known
   cause shows which question it answers.
+
+### A wait for a free slot that outlived the run
+
+- **Status:** Encountered.
+- **Problem:** when the generator's in-flight limit was reached, it waited for a slot to
+  come free with no time limit. Against a server that stopped answering, that wait lasted
+  until a request's own 10 s deadline, past the end of the run.
+- **Why it happens:** a slot comes back only when a reply does, or when a request gives up.
+  The wait was written for a slow server, not for one that never answers.
+- **How it was found:** a new test runs the generator against a server that never answers,
+  and expects it to stop soon after the drain. It hung instead.
+- **Fix:** the wait for a slot ends at the stop time, and the requests not sent count as
+  unsent, with the time they had waited.
+- **Prevention:** every wait in the generator has a limit tied to the run's own timeline,
+  and the test with a server that never answers stays.
+- **Who did what:** an automated review asked for tests of the run with a stalled server.
+  An AI tool wrote the test, found the cause and fixed it.
+- **Takeaway:** test against a server that never answers, not only a slow one.

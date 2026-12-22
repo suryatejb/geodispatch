@@ -179,9 +179,8 @@ func check(c Config, k uint, duration, warmup time.Duration, metricsURL string, 
 		return errors.New("-mutex-profile needs -metrics")
 	case c.Arrivals != "even" && c.Arrivals != "poisson":
 		return fmt.Errorf("-arrivals must be even or poisson, not %q", c.Arrivals)
-	case c.RushHour && !(c.RushPeakFactor >= 1):
-		return fmt.Errorf("-rush-peak must be at least 1, got %v", c.RushPeakFactor)
 	}
+	// With -rush-hour, the profiles below refuse a peak factor below 1 (or not a number).
 	for name, rate := range map[string]float64{"-update-rate": c.UpdateRate, "-query-rate": c.QueryRate} {
 		p := loadgen.Profile{Base: rate, Peak: rate * c.RushPeakFactor, RushHour: c.RushHour, Length: duration}
 		if err := p.Validate(); err != nil {
