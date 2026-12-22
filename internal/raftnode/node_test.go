@@ -548,8 +548,8 @@ func TestStartRefusals(t *testing.T) {
 	} {
 		b := cfg
 		bad.edit(&b)
-		if _, err := Start(b); err == nil {
-			t.Fatalf("%s: started", bad.name)
+		if _, err := Start(b); !errors.Is(err, ErrBadConfig) {
+			t.Fatalf("%s: %v, want ErrBadConfig", bad.name, err)
 		}
 	}
 	n, err = Start(cfg)

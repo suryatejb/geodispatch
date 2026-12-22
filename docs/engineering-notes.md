@@ -2281,12 +2281,15 @@ it.
 
 ### How it works
 
-- `Start(cfg)` opens the log (so a replica whose log is lost gets `ErrNoLog`, and one
-  started as new again gets `ErrNotNew`), checks the timing rules, and starts the loop.
-  A new replica bootstraps the group from `Peers`.
+- `Start(cfg)` checks the configuration (the replica is one of `Peers`, no peer is 0
+  or given twice, the log and state directories are absolute and neither is inside the
+  other; `ErrBadConfig` otherwise), opens the log (so a replica whose log is lost gets
+  `ErrNoLog`, and one started as new again gets `ErrNotNew`), checks the timing rules,
+  and starts the loop. A new replica bootstraps the group from `Peers`.
 - One goroutine owns Raft and the state machine. Each Ready is handled in this order:
   it is made durable (`Persist`), then its messages are sent, then its committed
-  entries are applied, then Raft is told (`Advance`).
+  entries are applied, then the waiting proposals end if the leader or the term
+  changed, then Raft is told (`Advance`).
 - Every replica applies the command decoded from the committed entry, the proposer
   included, never the one it holds in memory. An entry that does not decode, or that
   the state machine refuses for its position, stops the replica (`ErrBadEntry`): it
@@ -2294,14 +2297,19 @@ it.
 - Any error from the log stops the replica, and `Err()` says why. For `wal.ErrUnsafe`
   the process must then exit through the boot-ID marker; that is `cmd/assignd`'s part.
 - `Propose(ctx, cmd)` dates the command with the replica's clock, proposes it, and waits
-  for the result of applying it here. A follower's proposal goes to the leader. A
-  proposal that times out may still be applied later: the caller retries with the same
-  idempotency key, and gets the first result. While there is no leader, Raft refuses
-  it (`ErrDropped`), and nothing was proposed.
+  for the result of applying it here. A follower's proposal goes to the leader. The
+  wait ends with the result, with ctx, after `ProposeTimeout` (10 s) if ctx has no
+  deadline, or with `ErrOutcomeUnknown` when the leader or the term changes. In those
+  last three cases the command may still be applied later, or never: the caller
+  retries with the same idempotency key, and gets the first result if there was one.
+  While there is no leader, Raft refuses it (`ErrDropped`), and nothing was proposed.
+- A Ready that carries a snapshot stops the replica with `ErrSnapshot`, before the
+  snapshot is made durable. Installing snapshots comes with snapshots themselves.
 - The leader proposes an Expire command every `ExpireEvery`, so leases end on time.
 - `MemNet` delivers messages between replicas in one process; `Faults` wraps any
   transport and loses messages at a rate, delays them by a random time (so they arrive
-  out of order), and cuts links between groups of replicas, both ways.
+  out of order), cuts links between groups of replicas, both ways, and cuts one link in
+  one direction (`Cut`).
 
 ### Decisions the AI tool made, for me to confirm
 
@@ -2323,6 +2331,19 @@ it.
 - **Raft's settings:** a tick of `Tick`, elections after 10 ticks, a heartbeat each
   tick, `CheckQuorum` and `PreVote` on (a leader cut off from the majority steps down,
   and a replica that rejoins does not disrupt the term).
+- **A proposal waits at most `ProposeTimeout`, 10 s by default,** when its caller gave
+  no deadline. A follower's forwarded proposal that is lost is never sent again, and
+  without a bound the caller would wait for ever.
+- **A change of leader or term ends every waiting proposal with `ErrOutcomeUnknown`**,
+  after the Ready's committed commands have answered theirs. Some of them may still
+  commit under the new leader; the caller's retry with the same key finds out.
+- **A snapshot is refused (`ErrSnapshot`) until this code can install one**, rather
+  than saved and ignored, which would let the replica apply later commands to a state
+  machine without the snapshot's state.
+- **The upgrade rule for the timing rules:** the file must hold exactly the JSON the
+  replica's rules encode to, byte for byte. A later version that adds a field to the
+  rules must handle an older file explicitly; until then any difference refuses the
+  start.
 
 ### How it is checked
 
@@ -2347,17 +2368,75 @@ Three replicas in one process, on real logs in temporary directories, with a tic
   not a command, stop every replica after the commands before them.
 - `TestFailedSyncStopsTheReplica`: a follower whose syncs fail stops, says why, and
   refuses proposals; the other two go on.
-- `TestStartRefusals`: other timing rules, a start as new again, and a lost log.
+- `TestStartRefusals`: other timing rules, a start as new again, a lost log, a rules
+  file missing from a replica that is not new, and eight bad configurations (not a
+  peer, a peer twice, peer 0, relative directories, one directory inside the other,
+  the same directory).
+- `TestAcknowledgedCommandsSurviveAPowerCut`: three callers propose updates; after 60
+  are acknowledged, the power goes off on all three replicas at once, just after a
+  write and before its sync. Each file then loses what was written after its last
+  sync, and a file whose directory entry was never synced disappears. All three restart
+  from their logs, and every acknowledged update is on every replica. The test fails if
+  the cut lost no bytes. (The file system model counts renames, removals and
+  truncations as durable at once, and keeps directories; it is in `power_test.go`.)
+- `TestCutOffLeaderStepsDown`: a leader cut off from the others steps down, and the
+  proposal waiting on it (with a 10 s deadline) gets `ErrOutcomeUnknown` within 3 s;
+  retried through the new leader, it is applied once.
+- `TestRejoiningReplicaKeepsTheTerm`: a follower cut off for 1 s (five to ten election
+  timeouts) comes back without changing the term or the leader.
+- `TestProposeTimeoutBoundsAWait`: a follower's proposal with no deadline, forwarded
+  over a link that loses it, ends with the deadline after `ProposeTimeout`.
+- `TestSnapshotIsRefused`: a snapshot sent to a follower stops it with `ErrSnapshot`,
+  and the snapshot is not in its log.
 - `TestExpireEndsLeases`: an assignment not renewed is expired on every replica.
-- `TestOldEntryAnswersNoNewProposal`, `TestTooBigIsRefused`,
-  `TestAbandonedProposalsAreForgotten`, `TestFaults`: the rules above, one by one.
+- `TestAbandonedProposalsAreForgotten`: a follower's proposals, lost on the way to the
+  leader and abandoned by their callers, are dropped by the next sweep while the leader
+  stays the same.
+- `TestOldEntryAnswersNoNewProposal`, `TestTooBigIsRefused`, `TestFaults`: the rules
+  above, one by one.
+- Every acknowledged update's result must be about the vehicle it updated.
 
-The package passes three runs in a row with the race detector (about 26 s, at most
-128 MB).
+The package passes three runs in a row with the race detector (about 35 s; the test
+command, building included, peaked at 300 MB).
+
+### After the first review
+
+An independent review of the first version found no blocker and five things to fix.
+All five are fixed:
+
+1. A snapshot in a Ready was made durable but not installed, so the replica would have
+   gone on without its state. It now stops with `ErrSnapshot` first.
+2. A proposal could wait for ever: a lost forwarded proposal is not sent again, and the
+   transport's comment wrongly said Raft resends everything. Proposals now have a
+   default deadline and end when the leader or the term changes, and the comment says
+   what Raft does and doesn't resend.
+3. The leader-loss test passed even with syncing turned off, since stopping a replica
+   loses nothing. The power-cut test now fails when the log does not sync.
+4. No test covered a missing rules file on a replica that is not new, and the state
+   directory's parent was not synced after it was made. Both are fixed; the directory
+   sync itself is not observable in a test on a real file system, and no test covers
+   it.
+5. No planted faults were listed, and turning `CheckQuorum` or `PreVote` off failed no
+   test. The step-down and rejoin tests now catch both; the planted faults are below.
+
+The smaller points, answered:
+
+- `Start` did not check `ID` against `Peers`, duplicates, or the directories; it now
+  does.
+- Messages Raft refuses in `Step` are dropped without being counted. A metric for them
+  comes with the service's metrics.
+- A Raft invariant that breaks (`Panicf`) crashes the process. That is what I want: the
+  process exits non-zero, and the replica restarts from its log.
+- When a result arrives as the caller's deadline ends or the replica stops, the result
+  now wins. No test forces that race.
+- `Delay` with an impossible range panicked inside the random draw; it now panics at
+  once with a message saying why.
+- Results were checked only by their code; they are now also checked by vehicle.
 
 ### Not yet
 
 - Configuration changes beyond the ones a new group starts with: replacing a replica
   (the explicit rule for `ErrNoLog`) needs them, and comes with the failure test.
-- Snapshots and compaction, the gRPC transport, `cmd/assignd`, and the boot-ID marker's
-  use in it.
+- Snapshots and compaction (and installing a snapshot a replica is sent), the gRPC
+  transport, `cmd/assignd`, and the boot-ID marker's use in it.
+- A count of the messages `Step` drops.

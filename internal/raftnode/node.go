@@ -71,6 +71,9 @@ var ErrBadEntry = errors.New("raftnode: a committed entry can't be applied")
 // ErrTooBig is returned for a command larger than an entry of the log may be.
 var ErrTooBig = errors.New("raftnode: the command is larger than an entry may be")
 
+// ErrBadConfig means Start was given a configuration it can't run with.
+var ErrBadConfig = errors.New("raftnode: bad configuration")
+
 // ErrOutcomeUnknown is returned for a proposal still waiting when the leader or the term
 // changes: it may be applied later, or never. The caller retries with the same
 // idempotency key, and gets the first result if there was one.
@@ -209,20 +212,20 @@ func Start(cfg Config) (*Node, error) {
 
 func (cfg Config) check() error {
 	if cfg.Tick <= 0 || cfg.ExpireEvery <= 0 || cfg.Transport == nil || cfg.FS == nil || cfg.ID == 0 {
-		return errors.New("raftnode: ID, Tick, ExpireEvery, Transport and FS are needed")
+		return fmt.Errorf("%w: ID, Tick, ExpireEvery, Transport and FS are needed", ErrBadConfig)
 	}
 	seen := map[uint64]bool{}
 	for _, id := range cfg.Peers {
 		if id == 0 || seen[id] {
-			return fmt.Errorf("raftnode: peers %v: an ID is 0 or given twice", cfg.Peers)
+			return fmt.Errorf("%w: peers %v: an ID is 0 or given twice", ErrBadConfig, cfg.Peers)
 		}
 		seen[id] = true
 	}
 	if !seen[cfg.ID] {
-		return fmt.Errorf("raftnode: replica %d is not one of the peers %v", cfg.ID, cfg.Peers)
+		return fmt.Errorf("%w: replica %d is not one of the peers %v", ErrBadConfig, cfg.ID, cfg.Peers)
 	}
 	if !filepath.IsAbs(cfg.LogDir) || !filepath.IsAbs(cfg.StateDir) || within(cfg.LogDir, cfg.StateDir) || within(cfg.StateDir, cfg.LogDir) {
-		return errors.New("raftnode: the log and state directories must be absolute paths, neither inside the other")
+		return fmt.Errorf("%w: the log and state directories must be absolute paths, neither inside the other", ErrBadConfig)
 	}
 	return nil
 }
