@@ -176,6 +176,43 @@ func TestKeyOfAnActiveAssignmentIsKept(t *testing.T) {
 	}
 }
 
+// A rider may hold several active assignments at once: this is deliberate, and not an
+// invariant. Assignments are sharded by vehicle, so a limit per rider would need the
+// shards of the rider's vehicles to agree on every assign. Each request has its own
+// key; the assignments stay active through renewals and through a snapshot.
+func TestRiderMayHoldSeveralAssignments(t *testing.T) {
+	a := newApplier(t)
+	vehicles := []string{"v1", "v2", "v3"}
+	for _, v := range vehicles {
+		a.do(update(v, 1, Available, t0))
+	}
+	var ids []string
+	for i, v := range vehicles {
+		r := a.do(assignCmd(v, "r1", fmt.Sprintf("k%d", i+1), 1, t0+int64(i)))
+		if r.Code != OK || r.Retried || r.Assignment.RiderID != "r1" {
+			t.Fatalf("assign %s to r1, who already holds %d: %+v", v, i, r)
+		}
+		ids = append(ids, r.Assignment.ID)
+	}
+	for _, id := range ids {
+		if r := a.do(Command{Kind: Renew, At: t0 + 10, AssignmentID: id, FencingToken: 1}); r.Code != OK {
+			t.Errorf("renew %s: %v", id, r.Code)
+		}
+	}
+	m, err := Restore(DefaultConfig, a.m.Snapshot())
+	if err != nil {
+		t.Fatalf("a snapshot with three active assignments of one rider: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		as, ok := m.Assignment(id)
+		if !ok || as.State != Active || as.RiderID != "r1" || seen[as.VehicleID] {
+			t.Errorf("after the snapshot, assignment %s: %+v, %v", id, as, ok)
+		}
+		seen[as.VehicleID] = true
+	}
+}
+
 // A key reused for another rider or assignment is a client's mistake, and is refused.
 func TestKeyReusedForAnotherRequest(t *testing.T) {
 	a := newApplier(t)
