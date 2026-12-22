@@ -17,6 +17,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 **Phase 1**
 - [A field a command does not use was never checked](#a-field-a-command-does-not-use-was-never-checked)
 - [The test disk forgot too much](#the-test-disk-forgot-too-much)
+- [The test disk also forgot too little](#the-test-disk-also-forgot-too-little)
 
 [Who did what](#who-did-what) · [What I'd do next](#what-id-do-next)
 
@@ -239,6 +240,34 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **Who did what:** an AI tool wrote the log, the test file system and the faults, and
   found and fixed this. None of these choices were mine: they wait for my review.
 - **Takeaway:** a crash test is only as good as its idea of what a crash leaves behind.
+
+### The test disk also forgot too little
+
+- **Status:** Caught before it happened.
+- **Problem:** after the fix above, an automated review of the write-ahead log found
+  three things a real machine does that the test file system did not. A killed process
+  leaves its unsynced writes in the page cache, where `Open` read them and returned them
+  as durable, although a power cut a moment later could still lose them. A torn write
+  need not be a prefix: a disk may write the later blocks of a write and not the earlier
+  ones, which the log then refused as damage, so a replica could fail to restart after
+  an ordinary crash. And a crash could lose the log's whole directory, after which `Open`
+  silently started an empty log.
+- **Why it happens:** the test file system modelled only power cuts, and a power cut
+  that kept a prefix of each write. Every planted fault was checked against that model,
+  so the faults could only show where the model was too kind, not what it left out.
+- **How it was found:** the independent review of the pull request, which reads the diff
+  and the outline and is told to look for defects.
+- **Fix:** the test file system now tells a killed process from a power cut, zeroes
+  random blocks of what was not synced, and loses a directory that was never synced.
+  The log writes each `Save` as one checksummed frame and treats a bad frame as torn
+  only if no valid frame follows it; `Open` syncs what it read before it returns; and a
+  missing log is an error unless the replica is new. Each has a planted fault.
+- **Prevention:** list what the machine can do (kill, power cut, torn blocks, lost
+  directory entries) before writing the fake, not only what the code under test does.
+- **Who did what:** an automated review found these; an AI tool wrote the fixes. None of
+  these choices were mine: they wait for my review.
+- **Takeaway:** a planted fault shows that a test sees a rule; it can't show that the
+  test knows every way the world breaks it.
 
 ## Who did what
 

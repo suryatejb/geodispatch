@@ -40,17 +40,16 @@ type OS struct{}
 // MkdirAll creates dir and its parents.
 func (OS) MkdirAll(dir string) error { return os.MkdirAll(dir, 0o750) }
 
-// ReadDir lists the regular files in dir, sorted by name.
+// ReadDir lists every name in dir, sorted, directories and links included, so that Open
+// refuses what it does not know instead of passing over it.
 func (OS) ReadDir(dir string) ([]string, error) {
 	des, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	names := make([]string, 0, len(des))
 	for _, de := range des {
-		if de.Type().IsRegular() {
-			names = append(names, de.Name())
-		}
+		names = append(names, de.Name())
 	}
 	slices.Sort(names)
 	return names, nil

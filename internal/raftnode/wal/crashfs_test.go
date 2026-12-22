@@ -9,24 +9,53 @@ import (
 	"strings"
 )
 
-// crashFS is an in-memory FS that can crash. On a crash, each file keeps what was synced
-// plus, if a random source is given, a random part of what was written after (a torn
-// write). A directory keeps the changes (files created, renamed, removed) made before it
-// was last synced, and, with a random source, the first few of the changes made since,
-// in order, as a journaling file system may write them out before it is asked to. That
-// is what a real disk may do after a power cut, and it is how the tests show that the
-// log syncs what it must, in the order it must.
+// crashFS is an in-memory FS that can lose power, or have its process killed.
+//
+// A power cut (crash) loses what was not durable, the way a real disk may:
+//   - A file keeps what was synced. Of what was written after, it keeps a random part:
+//     up to a random length, with random 512-byte blocks in it never written (zeros), so
+//     a write's later blocks may survive while its earlier ones don't.
+//   - A directory keeps the changes (files created, renamed or removed, directories
+//     made) made before it was last synced, and the first few of those made since, in
+//     order, as a journaling file system may write them out before it is asked to.
+//
+// A killed process (kill) loses nothing: the kernel keeps what was written, synced or
+// not, and a power cut later may still lose it.
+//
+// A call can be set to fail, as if the power went during it (calls); such a call may or
+// may not have reached the disk.
 type crashFS struct {
-	live    map[string]*inode // the names as the running program sees them
-	synced  map[string]*inode // the names as they are on disk
-	pending []dirOp           // changes to names not yet synced, in order
-	dirs    map[string]bool
+	live       map[string]*inode // the names as the running program sees them
+	synced     map[string]*inode // the names as they are on disk
+	dirs       map[string]bool   // the directories as the program sees them
+	syncedDirs map[string]bool   // the directories on disk
+	pending    []dirOp           // changes to names not yet synced, in order
+	rnd        *rand.Rand        // if set, decides what a power cut keeps
 	// calls, if above 0, counts down the calls that change something; at 0 the disk is
 	// gone, as if the power failed there: every later call fails until crash.
 	calls int
 }
 
 var errPowerCut = errors.New("crashFS: the power is cut")
+
+type inode struct {
+	data   []byte
+	synced int // how many bytes of data are durable
+}
+
+func newCrashFS() *crashFS {
+	return &crashFS{live: map[string]*inode{}, synced: map[string]*inode{}, dirs: map[string]bool{"/": true},
+		syncedDirs: map[string]bool{"/": true}}
+}
+
+// withFile returns a crashFS holding one durable file.
+func withFile(name string, data []byte) *crashFS {
+	c := newCrashFS()
+	c.dirs[path.Dir(name)], c.syncedDirs[path.Dir(name)] = true, true
+	n := &inode{data: slices.Clone(data), synced: len(data)}
+	c.live[name], c.synced[name] = n, n
+	return c
+}
 
 // cut reports whether a changing call must fail.
 func (c *crashFS) cut() bool {
@@ -40,30 +69,38 @@ func (c *crashFS) cut() bool {
 	return false
 }
 
-type inode struct {
-	data   []byte
-	synced int // how many bytes of data are durable
-}
+// mayLand reports whether a call cut short reached the disk anyway.
+func (c *crashFS) mayLand() bool { return c.rnd != nil && c.rnd.IntN(2) == 0 }
 
-func newCrashFS() *crashFS {
-	return &crashFS{live: map[string]*inode{}, synced: map[string]*inode{}, dirs: map[string]bool{}}
-}
+// kill ends the process: nothing is lost, and calls work again.
+func (c *crashFS) kill() { c.calls = 0 }
 
-// crash loses what was not synced. With r, a file may keep a random prefix of its unsynced
-// bytes, as a write cut short would leave.
-func (c *crashFS) crash(r *rand.Rand) {
+// crash cuts the power.
+func (c *crashFS) crash() {
 	c.calls = 0
-	if r != nil {
-		for _, op := range c.pending[:r.IntN(len(c.pending)+1)] {
-			op.apply(c.synced)
+	if c.rnd != nil {
+		for _, op := range c.pending[:c.rnd.IntN(len(c.pending)+1)] {
+			op.apply(c.synced, c.syncedDirs)
 		}
 	}
 	c.pending = nil
+	c.dirs = maps(c.syncedDirs)
 	c.live = map[string]*inode{}
 	for name, n := range c.synced {
+		if !c.syncedDirs[path.Dir(name)] {
+			delete(c.synced, name)
+			continue
+		}
 		keep := n.synced
-		if r != nil && len(n.data) > keep {
-			keep += r.IntN(len(n.data) - keep + 1)
+		if c.rnd != nil && len(n.data) > keep {
+			keep += c.rnd.IntN(len(n.data) - keep + 1)
+			for block := n.synced / 512 * 512; block < keep; block += 512 {
+				if c.rnd.IntN(3) == 0 {
+					for i := max(block, n.synced); i < min(block+512, keep); i++ {
+						n.data[i] = 0
+					}
+				}
+			}
 		}
 		n.data = n.data[:keep:keep]
 		n.synced = keep
@@ -71,7 +108,29 @@ func (c *crashFS) crash(r *rand.Rand) {
 	}
 }
 
-func (c *crashFS) MkdirAll(dir string) error { c.dirs[path.Clean(dir)] = true; return nil }
+func maps(m map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func (c *crashFS) MkdirAll(dir string) error {
+	dir = path.Clean(dir)
+	if c.dirs[dir] {
+		return nil
+	}
+	if err := c.MkdirAll(path.Dir(dir)); err != nil {
+		return err
+	}
+	if c.cut() {
+		return errPowerCut
+	}
+	c.dirs[dir] = true
+	c.pending = append(c.pending, dirOp{mkdir: dir})
+	return nil
+}
 
 func (c *crashFS) ReadDir(dir string) ([]string, error) {
 	dir = path.Clean(dir)
@@ -97,9 +156,6 @@ func (c *crashFS) ReadFile(name string) ([]byte, error) {
 }
 
 func (c *crashFS) Create(name string) (File, error) {
-	if c.cut() {
-		return nil, errPowerCut
-	}
 	name = path.Clean(name)
 	if _, ok := c.live[name]; ok {
 		return nil, fs.ErrExist
@@ -107,9 +163,16 @@ func (c *crashFS) Create(name string) (File, error) {
 	if !c.dirs[path.Dir(name)] {
 		return nil, fs.ErrNotExist
 	}
+	cut := c.cut()
+	if cut && !c.mayLand() {
+		return nil, errPowerCut
+	}
 	n := &inode{}
 	c.live[name] = n
 	c.pending = append(c.pending, dirOp{name: name, n: n})
+	if cut {
+		return nil, errPowerCut
+	}
 	return &crashFile{n: n, fs: c}, nil
 }
 
@@ -139,33 +202,42 @@ func (c *crashFS) Truncate(name string, size int64) error {
 }
 
 func (c *crashFS) Rename(oldName, newName string) error {
-	if c.cut() {
-		return errPowerCut
-	}
 	oldName, newName = path.Clean(oldName), path.Clean(newName)
 	n, ok := c.live[oldName]
 	if !ok {
 		return fs.ErrNotExist
 	}
+	cut := c.cut()
+	if cut && !c.mayLand() {
+		return errPowerCut
+	}
 	delete(c.live, oldName)
 	c.live[newName] = n
 	c.pending = append(c.pending, dirOp{from: oldName, name: newName, n: n})
+	if cut {
+		return errPowerCut
+	}
 	return nil
 }
 
 func (c *crashFS) Remove(name string) error {
-	if c.cut() {
+	name = path.Clean(name)
+	if _, ok := c.live[name]; !ok {
+		return nil
+	}
+	cut := c.cut()
+	if cut && !c.mayLand() {
 		return errPowerCut
 	}
-	name = path.Clean(name)
-	if _, ok := c.live[name]; ok {
-		delete(c.live, name)
-		c.pending = append(c.pending, dirOp{from: name})
+	delete(c.live, name)
+	c.pending = append(c.pending, dirOp{from: name})
+	if cut {
+		return errPowerCut
 	}
 	return nil
 }
 
-// SyncDir makes dir's live entries the durable ones.
+// SyncDir makes dir's changes durable.
 func (c *crashFS) SyncDir(dir string) error {
 	if c.cut() {
 		return errPowerCut
@@ -174,7 +246,7 @@ func (c *crashFS) SyncDir(dir string) error {
 	var rest []dirOp
 	for _, op := range c.pending {
 		if op.dir() == dir {
-			op.apply(c.synced)
+			op.apply(c.synced, c.syncedDirs)
 		} else {
 			rest = append(rest, op)
 		}
@@ -183,30 +255,16 @@ func (c *crashFS) SyncDir(dir string) error {
 	return nil
 }
 
-// dirOp is a change to a directory's names: a file created (name), renamed (from, name)
-// or removed (from).
-type dirOp struct {
-	from, name string
-	n          *inode
+// dump copies every live file, to compare before and after.
+func (c *crashFS) dump() map[string]string {
+	out := map[string]string{}
+	for name, n := range c.live {
+		out[name] = string(n.data)
+	}
+	return out
 }
 
-func (op dirOp) dir() string {
-	if op.name != "" {
-		return path.Dir(op.name)
-	}
-	return path.Dir(op.from)
-}
-
-func (op dirOp) apply(names map[string]*inode) {
-	if op.from != "" {
-		delete(names, op.from)
-	}
-	if op.name != "" {
-		names[op.name] = op.n
-	}
-}
-
-// files lists the live files, for test messages.
+// files lists the live files and their sizes, for test messages.
 func (c *crashFS) files() string {
 	var names []string
 	for name, n := range c.live {
@@ -214,6 +272,36 @@ func (c *crashFS) files() string {
 	}
 	slices.Sort(names)
 	return strings.Join(names, " ")
+}
+
+// dirOp is a change to a directory: a file created (name), renamed (from, name) or
+// removed (from), or a directory made in it (mkdir).
+type dirOp struct {
+	from, name, mkdir string
+	n                 *inode
+}
+
+func (op dirOp) dir() string {
+	switch {
+	case op.mkdir != "":
+		return path.Dir(op.mkdir)
+	case op.name != "":
+		return path.Dir(op.name)
+	}
+	return path.Dir(op.from)
+}
+
+func (op dirOp) apply(names map[string]*inode, dirs map[string]bool) {
+	if op.mkdir != "" {
+		dirs[op.mkdir] = true
+		return
+	}
+	if op.from != "" {
+		delete(names, op.from)
+	}
+	if op.name != "" {
+		names[op.name] = op.n
+	}
 }
 
 type crashFile struct {

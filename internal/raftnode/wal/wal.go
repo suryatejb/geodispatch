@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io/fs"
 	"path"
 	"strconv"
 	"strings"
@@ -58,14 +59,21 @@ type State struct {
 	Entries   []Entry // the entries after Snap.Index, in order
 }
 
-// ErrCorrupt is returned, wrapped, by Open when the log is damaged anywhere but a record
-// cut short at its end.
+// ErrCorrupt is returned, wrapped, by Open when the log is damaged in a way a crash can't
+// explain.
 var ErrCorrupt = errors.New("wal: log is damaged")
+
+// ErrNoLog is returned, wrapped, by Open when there is no log and Options.Create is not
+// set.
+var ErrNoLog = errors.New("wal: there is no log")
 
 // Options are the log's settings.
 type Options struct {
 	// SegmentSize is the size after which Save starts a new segment. Default 64 MiB.
 	SegmentSize int64
+	// Create makes Open start a new log if there is none. Set it only when the replica
+	// is new; a replica that has run before must find its log.
+	Create bool
 }
 
 const (
@@ -74,9 +82,7 @@ const (
 	recEntry  byte = 3
 	recSnap   byte = 4
 
-	headerSize = 8               // length and checksum of a record
-	maxRecord  = 64<<20 + 1 + 20 // the largest record body: an entry of 64 MiB
-	maxData    = 64 << 20        // the largest entry or snapshot accepted
+	maxData    = 64 << 20 // the largest entry accepted; a snapshot, in its own file, has no limit
 	segSuffix  = ".wal"
 	snapSuffix = ".snap"
 	tmpSuffix  = ".tmp"
@@ -100,167 +106,220 @@ type Log struct {
 	err  error   // set once a write fails: the log then refuses everything
 }
 
-// Open opens the log in dir, creating it if there is none, and returns what it holds.
+// Open opens the log in dir and returns what it holds. If there is no log, Open creates
+// one when opt.Create is set, and returns ErrNoLog otherwise: a replica that has run
+// before must not start again from an empty log, which could make it vote twice in one
+// term.
+//
+// Open reads and checks the whole log before it changes anything. Then it repairs what a
+// crash may leave (a torn write at the end, a segment that was being created, files left
+// by an interrupted snapshot or compaction) and syncs the last segment, so that what it
+// returns is durable even if a killed process had left it only in the page cache.
 func Open(fsys FS, dir string, opt Options) (*Log, State, error) {
 	if opt.SegmentSize <= 0 {
 		opt.SegmentSize = 64 << 20
 	}
 	l := &Log{fs: fsys, dir: path.Clean(dir), segSize: opt.SegmentSize}
-	if err := fsys.MkdirAll(l.dir); err != nil {
+	names, err := fsys.ReadDir(l.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		names, err = nil, nil
+	}
+	if err != nil {
 		return nil, State{}, err
 	}
-	segs, snaps, err := l.list()
+	segs, snaps, tmps, err := classify(names)
 	if err != nil {
 		return nil, State{}, err
 	}
 	if len(segs) == 0 {
-		if err := l.startSegment(1, false); err != nil {
-			return nil, State{}, err
+		switch {
+		case len(snaps) > 0:
+			return nil, State{}, fmt.Errorf("%w: there are snapshots but no segment", ErrCorrupt)
+		case !opt.Create:
+			return nil, State{}, fmt.Errorf("%w in %s", ErrNoLog, l.dir)
+		}
+		if err := l.create(tmps); err != nil {
+			return nil, State{}, errors.Join(err, l.Close())
 		}
 		return l, State{}, nil
 	}
-	if err := l.replay(segs); err != nil {
+	fix, err := l.replay(segs)
+	if err != nil {
 		return nil, State{}, err
 	}
 	st := State{HardState: l.hs, Snap: l.snap, Entries: cloneEntries(l.ents)}
 	if l.snap.Index > 0 {
-		data, err := l.readSnapshot(l.snap)
-		if err != nil {
+		if st.SnapData, err = l.readSnapshot(l.snap); err != nil {
 			return nil, State{}, err
 		}
-		st.SnapData = data
 	}
-	// Snapshots older than the one the log names are no longer needed. They are removed
-	// only now, after the log naming the newer one has been read back.
-	for _, s := range snaps {
-		if s != l.snap {
-			if err := fsys.Remove(l.snapName(s)); err != nil {
-				return nil, State{}, err
-			}
-		}
+	if err := l.repair(fix, tmps, snaps); err != nil {
+		return nil, State{}, errors.Join(err, l.Close())
 	}
-	return l, st, fsys.SyncDir(l.dir)
+	return l, st, nil
 }
 
-// list returns the segment numbers and snapshot positions in the directory, and removes
-// temporary files a crash left behind.
-func (l *Log) list() ([]uint64, []Snap, error) {
-	names, err := l.fs.ReadDir(l.dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	var segs []uint64
-	var snaps []Snap
-	removed := false
+// classify sorts a directory's names into segment numbers, snapshot positions and
+// temporary files; any other name is damage.
+func classify(names []string) (segs []uint64, snaps []Snap, tmps []string, err error) {
 	for _, name := range names {
 		switch {
 		case strings.HasSuffix(name, tmpSuffix):
-			if err := l.fs.Remove(path.Join(l.dir, name)); err != nil {
-				return nil, nil, err
-			}
-			removed = true
+			tmps = append(tmps, name)
 		case strings.HasSuffix(name, segSuffix):
 			seq, err := strconv.ParseUint(strings.TrimSuffix(name, segSuffix), 16, 64)
 			if err != nil || name != segName(seq) {
-				return nil, nil, fmt.Errorf("%w: unexpected file %s", ErrCorrupt, name)
+				return nil, nil, nil, fmt.Errorf("%w: unexpected file %s", ErrCorrupt, name)
 			}
 			segs = append(segs, seq)
 		case strings.HasSuffix(name, snapSuffix):
 			var s Snap
 			if _, err := fmt.Sscanf(name, "%016x-%016x"+snapSuffix, &s.Term, &s.Index); err != nil || name != snapFile(s) {
-				return nil, nil, fmt.Errorf("%w: unexpected file %s", ErrCorrupt, name)
+				return nil, nil, nil, fmt.Errorf("%w: unexpected file %s", ErrCorrupt, name)
 			}
 			snaps = append(snaps, s)
 		default:
-			return nil, nil, fmt.Errorf("%w: unexpected file %s", ErrCorrupt, name)
+			return nil, nil, nil, fmt.Errorf("%w: unexpected file %s", ErrCorrupt, name)
 		}
 	}
-	if removed {
-		if err := l.fs.SyncDir(l.dir); err != nil {
-			return nil, nil, err
-		}
-	}
-	return segs, snaps, nil
+	return segs, snaps, tmps, nil
 }
 
-// replay reads the segments from the newest base segment on, and removes the older ones
-// a crash during Compact left behind.
-func (l *Log) replay(segs []uint64) error {
+// create starts a new log: the directory, synced in its parent, and the first segment.
+func (l *Log) create(tmps []string) error {
+	if err := l.fs.MkdirAll(l.dir); err != nil {
+		return err
+	}
+	for _, name := range tmps {
+		if err := l.fs.Remove(path.Join(l.dir, name)); err != nil {
+			return err
+		}
+	}
+	if err := l.fs.SyncDir(path.Dir(l.dir)); err != nil {
+		return err
+	}
+	return l.startSegment(1, false)
+}
+
+// fix is what Open must repair once the log has been read and checked.
+type fix struct {
+	remove []uint64 // segments: older than the newest base, or the last, if it never got a header
+	last   uint64   // the last segment with records; 0 if there is none
+	good   int64    // where its valid frames end
+	torn   bool     // it has bytes after them: a torn write
+}
+
+// replay reads and checks the segments, from the newest base segment on, into the log's
+// state, and says what must be repaired. It changes nothing on disk.
+func (l *Log) replay(segs []uint64) (fix, error) {
 	type parsed struct {
 		seq  uint64
 		recs []record
-		good int64 // bytes of whole, valid records
-		torn bool  // the file has more bytes after them
+		good int64
+		torn bool
 	}
 	var ps []parsed
+	var f fix
 	start := 0
 	for i, seq := range segs {
 		b, err := l.fs.ReadFile(path.Join(l.dir, segName(seq)))
 		if err != nil {
-			return err
+			return fix{}, err
 		}
-		recs, good, err := parse(b, i == len(segs)-1)
+		last := i == len(segs)-1
+		recs, good, err := parse(b, last)
 		if err != nil {
-			return fmt.Errorf("%w: segment %s: %w", ErrCorrupt, segName(seq), err)
+			return fix{}, fmt.Errorf("%w: segment %s: %w", ErrCorrupt, segName(seq), err)
 		}
-		p := parsed{seq: seq, recs: recs, good: good, torn: good < int64(len(b))}
 		if len(recs) == 0 {
-			// Only the last segment can have no whole header: it was being created when
-			// the replica crashed, and holds nothing that was acknowledged.
-			if err := l.fs.Remove(path.Join(l.dir, segName(seq))); err != nil {
-				return err
+			if !last {
+				return fix{}, fmt.Errorf("%w: segment %s is empty, and it is not the last", ErrCorrupt, segName(seq))
 			}
-			if err := l.fs.SyncDir(l.dir); err != nil {
-				return err
-			}
+			// The last segment was being created when the replica crashed. It holds
+			// nothing that was acknowledged.
+			f.remove = append(f.remove, seq)
 			continue
 		}
 		h, err := decodeHeader(recs[0])
 		if err != nil || h.seq != seq {
-			return fmt.Errorf("%w: segment %s has a bad header", ErrCorrupt, segName(seq))
+			return fix{}, fmt.Errorf("%w: segment %s has a bad header", ErrCorrupt, segName(seq))
 		}
 		if h.base {
 			start = len(ps)
 		}
-		ps = append(ps, p)
+		ps = append(ps, parsed{seq: seq, recs: recs, good: good, torn: good < int64(len(b))})
 	}
 	if len(ps) == 0 {
-		return l.startSegment(1, false)
+		return f, nil // only a segment that never got its header: an empty log
 	}
 	if first, _ := decodeHeader(ps[start].recs[0]); !first.base {
-		return fmt.Errorf("%w: segment %s is the oldest but not a base segment", ErrCorrupt, segName(ps[start].seq))
+		return fix{}, fmt.Errorf("%w: segment %s is the oldest but not a base segment", ErrCorrupt, segName(ps[start].seq))
 	}
 	for i, p := range ps[start:] {
 		if p.seq != ps[start].seq+uint64(i) {
-			return fmt.Errorf("%w: segment %s is missing", ErrCorrupt, segName(ps[start].seq+uint64(i)))
+			return fix{}, fmt.Errorf("%w: segment %s is missing", ErrCorrupt, segName(ps[start].seq+uint64(i)))
 		}
 		for _, r := range p.recs[1:] {
 			if err := l.apply(r); err != nil {
-				return fmt.Errorf("%w: segment %s: %w", ErrCorrupt, segName(p.seq), err)
+				return fix{}, fmt.Errorf("%w: segment %s: %w", ErrCorrupt, segName(p.seq), err)
 			}
 		}
 	}
 	for _, p := range ps[:start] {
-		if err := l.fs.Remove(path.Join(l.dir, segName(p.seq))); err != nil {
+		f.remove = append(f.remove, p.seq) // left by a compaction a crash interrupted
+	}
+	last := ps[len(ps)-1]
+	f.last, f.good, f.torn = last.seq, last.good, last.torn
+	return f, nil
+}
+
+// repair makes the changes replay found were needed, opens the last segment for
+// appending and syncs it, then removes the files the log no longer needs.
+func (l *Log) repair(f fix, tmps []string, snaps []Snap) error {
+	for _, name := range tmps {
+		if err := l.fs.Remove(path.Join(l.dir, name)); err != nil {
 			return err
 		}
 	}
-	last := ps[len(ps)-1]
-	name := path.Join(l.dir, segName(last.seq))
-	if last.torn {
-		if err := l.fs.Truncate(name, last.good); err != nil {
+	for _, seq := range f.remove {
+		if err := l.fs.Remove(path.Join(l.dir, segName(seq))); err != nil {
+			return err
+		}
+	}
+	if f.torn {
+		if err := l.fs.Truncate(path.Join(l.dir, segName(f.last)), f.good); err != nil {
 			return err
 		}
 	}
 	if err := l.fs.SyncDir(l.dir); err != nil {
 		return err
 	}
-	f, err := l.fs.OpenAppend(name)
-	if err != nil {
-		return err
+	if f.last == 0 {
+		if err := l.startSegment(1, false); err != nil {
+			return err
+		}
+	} else {
+		file, err := l.fs.OpenAppend(path.Join(l.dir, segName(f.last)))
+		if err != nil {
+			return err
+		}
+		l.f, l.seq, l.size = file, f.last, f.good
+		// What Open read may have been only in the page cache, written by a process that
+		// was killed before it synced. Raft will treat it as durable, so it must be.
+		if err := l.f.Sync(); err != nil {
+			return err
+		}
 	}
-	l.f, l.seq, l.size = f, last.seq, last.good
-	return nil
+	// Snapshots older than the one the log names are no longer needed, and a newer one
+	// it does not name was never recorded. They go only now that the log is synced.
+	for _, s := range snaps {
+		if s != l.snap {
+			if err := l.fs.Remove(l.snapName(s)); err != nil {
+				return err
+			}
+		}
+	}
+	return l.fs.SyncDir(l.dir)
 }
 
 // apply replays one record onto the log's state, with the checks Save makes.
@@ -271,13 +330,22 @@ func (l *Log) apply(r record) error {
 		if err != nil {
 			return err
 		}
-		return l.setState(hs)
+		if err := l.checkState(hs, l.lastIndex()); err != nil {
+			return err
+		}
+		l.hs = hs
+		return nil
 	case recEntry:
 		e, err := decodeEntry(r.body)
 		if err != nil {
 			return err
 		}
-		return l.append([]Entry{e})
+		p, err := l.plan([]Entry{e})
+		if err != nil {
+			return err
+		}
+		l.ents = append(l.ents[:p.keep], p.add...)
+		return nil
 	case recSnap:
 		s, err := decodeSnap(r.body)
 		if err != nil {
@@ -302,27 +370,35 @@ func (l *Log) Save(hs HardState, ents []Entry) error {
 	if hs == (HardState{}) && len(ents) == 0 {
 		return nil
 	}
-	// Check everything first, on copies, so a refused Save changes nothing.
-	check := &Log{hs: l.hs, snap: l.snap, ents: l.ents[:len(l.ents):len(l.ents)]}
-	if err := check.append(ents); err != nil {
+	// Check everything first, without changing anything, so a refused Save changes
+	// nothing; the checks cost time in the entries saved, not in the log's length.
+	p, err := l.plan(ents)
+	if err != nil {
 		return err
 	}
 	if hs != (HardState{}) {
-		if err := check.setState(hs); err != nil {
+		if err := l.checkState(hs, p.last(l.snap.Index)); err != nil {
 			return err
 		}
 	}
-	var buf bytes.Buffer
+	// One write, one frame: a crash leaves all of it or a torn frame Open drops.
+	var fb frameBuf
 	for _, e := range ents {
-		writeRecord(&buf, recEntry, encodeEntry(e))
+		fb.add(recEntry, encodeEntry(e))
 	}
 	if hs != (HardState{}) {
-		writeRecord(&buf, recState, encodeState(hs))
+		fb.add(recState, encodeState(hs))
 	}
-	if err := l.write(buf.Bytes()); err != nil {
+	if fb.Len() > maxFrame {
+		return fmt.Errorf("wal: a Save of %d bytes; the limit is %d, so save fewer entries at once", fb.Len(), maxFrame)
+	}
+	if err := l.write(fb.frame()); err != nil {
 		return err
 	}
-	l.hs, l.ents = check.hs, check.ents
+	l.ents = append(l.ents[:p.keep], p.add...)
+	if hs != (HardState{}) {
+		l.hs = hs
+	}
 	if l.size >= l.segSize {
 		return l.fail(l.startSegment(l.seq+1, false))
 	}
@@ -340,19 +416,16 @@ func (l *Log) SaveSnapshot(s Snap, data []byte) error {
 	if err := check.setSnap(s); err != nil {
 		return err
 	}
-	if len(data) > maxData {
-		return fmt.Errorf("wal: snapshot of %d bytes; the limit is %d", len(data), maxData)
-	}
 	if err := l.writeFileAtomic(l.snapName(s), snapshotBytes(data)); err != nil {
 		return l.fail(err)
 	}
-	var buf bytes.Buffer
-	writeRecord(&buf, recSnap, encodeSnap(s))
-	if err := l.write(buf.Bytes()); err != nil {
+	var fb frameBuf
+	fb.add(recSnap, encodeSnap(s))
+	if err := l.write(fb.frame()); err != nil {
 		return err
 	}
 	old := l.snap
-	l.snap, l.ents = check.snap, check.ents
+	l.hs, l.snap, l.ents = check.hs, check.snap, check.ents
 	// The older snapshot is not needed once the record of the newer one is durable.
 	if old.Index > 0 && old != s {
 		if err := l.fs.Remove(l.snapName(old)); err != nil {
@@ -403,24 +476,34 @@ func (l *Log) Close() error {
 // (and, for a base segment, the entries after it), synced. A base segment is written under
 // a temporary name and renamed once synced, so that it is never seen half-written.
 func (l *Log) startSegment(seq uint64, base bool) error {
-	var buf bytes.Buffer
 	// The order is the one replay needs: the snapshot, then the entries after it, then
-	// the hard state, whose commit index may point into those entries.
-	writeRecord(&buf, recHeader, encodeHeader(header{seq: seq, base: base || seq == 1}))
+	// the hard state, whose commit index may point into those entries. A base segment
+	// may need several frames; it is renamed into place only once all are synced.
+	var buf []byte
+	var fb frameBuf
+	add := func(typ byte, payload []byte) {
+		if fb.Len()+recHead+len(payload) > maxFrame {
+			buf = append(buf, fb.frame()...)
+			fb.Reset()
+		}
+		fb.add(typ, payload)
+	}
+	add(recHeader, encodeHeader(header{seq: seq, base: base || seq == 1}))
 	if l.snap != (Snap{}) {
-		writeRecord(&buf, recSnap, encodeSnap(l.snap))
+		add(recSnap, encodeSnap(l.snap))
 	}
 	if base {
 		for _, e := range l.ents {
-			writeRecord(&buf, recEntry, encodeEntry(e))
+			add(recEntry, encodeEntry(e))
 		}
 	}
 	if l.hs != (HardState{}) {
-		writeRecord(&buf, recState, encodeState(l.hs))
+		add(recState, encodeState(l.hs))
 	}
+	buf = append(buf, fb.frame()...)
 	name := path.Join(l.dir, segName(seq))
 	if base {
-		if err := l.writeFileAtomic(name, buf.Bytes()); err != nil {
+		if err := l.writeFileAtomic(name, buf); err != nil {
 			return err
 		}
 	} else {
@@ -428,7 +511,7 @@ func (l *Log) startSegment(seq uint64, base bool) error {
 		if err != nil {
 			return err
 		}
-		if _, err := f.Write(buf.Bytes()); err != nil {
+		if _, err := f.Write(buf); err != nil {
 			return errors.Join(err, f.Close())
 		}
 		if err := f.Sync(); err != nil {
@@ -450,7 +533,7 @@ func (l *Log) startSegment(seq uint64, base bool) error {
 			return errors.Join(err, f.Close())
 		}
 	}
-	l.f, l.seq, l.size = f, seq, int64(buf.Len())
+	l.f, l.seq, l.size = f, seq, int64(len(buf))
 	return nil
 }
 
@@ -497,10 +580,10 @@ func (l *Log) writeFileAtomic(name string, b []byte) error {
 	return l.fs.SyncDir(l.dir)
 }
 
-// setState checks a new hard state against the current one, and the log: the term never
-// goes back, a vote once cast in a term never changes, and the commit index never goes
-// back or past the log's end.
-func (l *Log) setState(hs HardState) error {
+// checkState checks a new hard state against the current one, and the log's last index
+// once the entries saved with it are in: the term never goes back, a vote once cast in a
+// term never changes, and the commit index never goes back or past the log's end.
+func (l *Log) checkState(hs HardState, last uint64) error {
 	switch {
 	case hs.Term < l.hs.Term:
 		return fmt.Errorf("term %d after %d", hs.Term, l.hs.Term)
@@ -508,58 +591,73 @@ func (l *Log) setState(hs HardState) error {
 		return fmt.Errorf("vote for %d in term %d, after a vote for %d", hs.Vote, hs.Term, l.hs.Vote)
 	case hs.Commit < l.hs.Commit:
 		return fmt.Errorf("commit %d after %d", hs.Commit, l.hs.Commit)
-	case hs.Commit > l.lastIndex():
-		return fmt.Errorf("commit %d past the last entry %d", hs.Commit, l.lastIndex())
+	case hs.Commit > last:
+		return fmt.Errorf("commit %d past the last entry %d", hs.Commit, last)
 	}
-	l.hs = hs
 	return nil
 }
 
-// append adds entries, replacing any later ones from their first index on. Entries must
-// follow on from the log, or from an earlier entry after the snapshot, with indexes in
-// order and terms that never go back; an entry at or below the commit index may only be
-// written again unchanged.
-func (l *Log) append(ents []Entry) error {
+// plan is what Save will do to the entries in memory: keep the first keep of them, then
+// add the rest.
+type plan struct {
+	keep uint64
+	add  []Entry
+}
+
+func (p plan) last(snap uint64) uint64 { return snap + p.keep + uint64(len(p.add)) }
+
+// plan checks entries against the log, without changing it. Entries must follow on from
+// the log, or from an earlier entry after the snapshot, with indexes in order and terms
+// that never go back. One that matches the log's entry at its index (the same term, type
+// and data) is kept; from the first that differs on, the entries replace the log's tail,
+// which must not be committed.
+func (l *Log) plan(ents []Entry) (plan, error) {
+	p := plan{keep: uint64(len(l.ents))}
 	var before uint64 // the index of the entry before e in ents, or 0 for the first
 	for _, e := range ents {
+		last := p.last(l.snap.Index)
 		switch {
 		case len(e.Data) > maxData:
-			return fmt.Errorf("entry %d has %d bytes; the limit is %d", e.Index, len(e.Data), maxData)
+			return plan{}, fmt.Errorf("entry %d has %d bytes; the limit is %d", e.Index, len(e.Data), maxData)
 		case e.Term == 0:
-			return fmt.Errorf("entry %d has term 0", e.Index)
+			return plan{}, fmt.Errorf("entry %d has term 0", e.Index)
 		case before != 0 && e.Index != before+1:
-			return fmt.Errorf("entry %d after %d", e.Index, before)
+			return plan{}, fmt.Errorf("entry %d after %d", e.Index, before)
 		case e.Index <= l.snap.Index:
-			return fmt.Errorf("entry %d is in the snapshot, which ends at %d", e.Index, l.snap.Index)
-		case e.Index > l.lastIndex()+1:
-			return fmt.Errorf("entry %d leaves a gap after %d", e.Index, l.lastIndex())
+			return plan{}, fmt.Errorf("entry %d is in the snapshot, which ends at %d", e.Index, l.snap.Index)
+		case e.Index > last+1:
+			return plan{}, fmt.Errorf("entry %d leaves a gap after %d", e.Index, last)
 		}
+		// The term of the entry before e, as the log will be once the entries before e
+		// are in.
 		prev := l.snap.Term
-		if e.Index-1 > l.snap.Index {
-			prev = l.ents[e.Index-1-l.snap.Index-1].Term
+		switch k := e.Index - 1 - l.snap.Index; {
+		case len(p.add) > 0:
+			prev = p.add[len(p.add)-1].Term
+		case k > 0:
+			prev = l.ents[k-1].Term
 		}
 		if e.Term < prev {
-			return fmt.Errorf("entry %d has term %d, after term %d", e.Index, e.Term, prev)
+			return plan{}, fmt.Errorf("entry %d has term %d, after term %d", e.Index, e.Term, prev)
 		}
-		if e.Index <= l.lastIndex() {
+		before = e.Index
+		if len(p.add) == 0 && e.Index <= last {
 			old := l.ents[e.Index-l.snap.Index-1]
 			if old.Term == e.Term && old.Type == e.Type && bytes.Equal(old.Data, e.Data) {
 				continue // written again unchanged, as Compact or a retried Save does
 			}
 			if e.Index <= l.hs.Commit {
-				return fmt.Errorf("entry %d would change, but it is committed (commit %d)", e.Index, l.hs.Commit)
+				return plan{}, fmt.Errorf("entry %d would change, but it is committed (commit %d)", e.Index, l.hs.Commit)
 			}
-			k := e.Index - l.snap.Index - 1
-			l.ents = l.ents[:k:k] // so the append below can't write into a slice shared with a copy
+			p.keep = e.Index - l.snap.Index - 1
 		}
 		c := Entry{Index: e.Index, Term: e.Term, Type: e.Type}
 		if len(e.Data) > 0 {
 			c.Data = bytes.Clone(e.Data) // empty data is nil, as it is after Open
 		}
-		l.ents = append(l.ents, c)
-		before = e.Index
+		p.add = append(p.add, c)
 	}
-	return nil
+	return p, nil
 }
 
 // setSnap moves the snapshot forward and drops the entries it holds. A snapshot that
@@ -582,6 +680,10 @@ func (l *Log) setSnap(s Snap) error {
 	}
 	l.ents = l.ents[:len(l.ents):len(l.ents)]
 	l.snap = s
+	// A snapshot holds only committed entries: a local one is at or below the commit
+	// index already, and a leader's is committed by the leader. Raft can't restart from
+	// a commit index below its snapshot, so the snapshot raises it.
+	l.hs.Commit = max(l.hs.Commit, s.Index)
 	return nil
 }
 

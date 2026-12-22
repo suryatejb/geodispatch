@@ -8,68 +8,113 @@ import (
 	"hash/crc32"
 )
 
-// A record on disk: the body's length (4 bytes) and CRC-32C (4 bytes), little-endian,
-// then the body: one byte of type and the payload.
+// On disk, a segment is a sequence of frames, one for each write the log makes. A frame
+// is the body's length (4 bytes) and CRC-32C (4 bytes), little-endian, then the body: its
+// records, each one byte of type, the payload's length (4 bytes) and the payload.
+//
+// A write is a frame so that a crash during it can be told from damage. A crash during a
+// write may leave any part of that one frame: cut short, with blocks never written, or
+// with its later blocks written and its earlier ones not. It can't leave a valid frame
+// after it, because the log writes the next frame only once this one is synced. So in
+// the last segment, a frame that fails is a torn write if no valid frame follows it, and
+// damage otherwise.
 type record struct {
 	typ  byte
 	body []byte
 }
 
-func writeRecord(buf *bytes.Buffer, typ byte, payload []byte) {
-	body := append([]byte{typ}, payload...)
-	var h [headerSize]byte
-	binary.LittleEndian.PutUint32(h[:4], uint32(len(body))) //nolint:gosec // G115: a body is at most maxRecord bytes; larger entries are refused before any record is written
-	binary.LittleEndian.PutUint32(h[4:], crc32.Checksum(body, castagnoli))
-	buf.Write(h[:])
-	buf.Write(body)
+const (
+	frameHeader = 8 // length and checksum of a frame
+	recHead     = 5 // type and length of a record
+)
+
+// maxFrame is the largest frame body: a Save of more than this is refused. A variable,
+// so that a test can lower it.
+var maxFrame = 256 << 20
+
+// frameBuf collects the records of one frame.
+type frameBuf struct{ bytes.Buffer }
+
+func (f *frameBuf) add(typ byte, payload []byte) {
+	f.WriteByte(typ)
+	var n [4]byte
+	binary.LittleEndian.PutUint32(n[:], uint32(len(payload))) //nolint:gosec // G115: a payload is at most maxData plus 20 bytes; larger entries are refused before any record is made
+	f.Write(n[:])
+	f.Write(payload)
 }
 
-// parse reads a segment's records. In the last segment, a record cut short at the end, or
-// a last record that fails its checksum, or zeros to the end, are what a crash during a
-// write leaves: parsing stops there, and good is where the valid records end. Anywhere
-// else they are damage, and an error.
+// frame returns the records collected as one frame on disk.
+func (f *frameBuf) frame() []byte {
+	body := f.Bytes()
+	out := make([]byte, frameHeader, frameHeader+len(body))
+	binary.LittleEndian.PutUint32(out, uint32(len(body))) //nolint:gosec // G115: callers keep a frame under maxFrame
+	binary.LittleEndian.PutUint32(out[4:], crc32.Checksum(body, castagnoli))
+	return append(out, body...)
+}
+
+// frameAt returns the body of a valid frame at off, if there is one.
+func frameAt(b []byte, off int) ([]byte, bool) {
+	if len(b)-off < frameHeader {
+		return nil, false
+	}
+	n := binary.LittleEndian.Uint32(b[off:])
+	if n == 0 || int64(n) > int64(maxFrame) || int64(n) > int64(len(b)-off-frameHeader) {
+		return nil, false
+	}
+	body := b[off+frameHeader : off+frameHeader+int(n)]
+	if crc32.Checksum(body, castagnoli) != binary.LittleEndian.Uint32(b[off+4:]) {
+		return nil, false
+	}
+	return body, true
+}
+
+// parse reads a segment's frames into records. good is where the valid frames end. In
+// the last segment, a frame that fails with no valid frame after it is a torn write:
+// parsing stops there. Anywhere else a frame that fails is damage, and an error; so is a
+// valid frame whose records don't parse.
 func parse(b []byte, last bool) (recs []record, good int64, err error) {
 	off := 0
 	for off < len(b) {
-		torn := func(why string) error {
-			if last {
-				return nil
+		body, ok := frameAt(b, off)
+		if !ok {
+			if !last {
+				return nil, 0, fmt.Errorf("at byte %d: a frame is damaged, and this is not the last segment", off)
 			}
-			return fmt.Errorf("at byte %d: %s, and this is not the last segment", off, why)
-		}
-		if len(b)-off < headerSize {
-			return recs, int64(off), torn("a record header is cut short")
-		}
-		n := int(binary.LittleEndian.Uint32(b[off:]))
-		sum := binary.LittleEndian.Uint32(b[off+4:])
-		switch {
-		case n == 0 && allZero(b[off:]):
-			return recs, int64(off), torn("zeros to the end")
-		case n == 0 || n > maxRecord:
-			return nil, 0, fmt.Errorf("at byte %d: a record of %d bytes", off, n)
-		case off+headerSize+n > len(b):
-			return recs, int64(off), torn("a record is cut short")
-		}
-		body := b[off+headerSize : off+headerSize+n]
-		if crc32.Checksum(body, castagnoli) != sum {
-			if off+headerSize+n == len(b) {
-				return recs, int64(off), torn("the last record fails its checksum")
+			for later := off + 1; later < len(b); later++ {
+				if _, ok := frameAt(b, later); ok {
+					return nil, 0, fmt.Errorf("at byte %d: a frame is damaged, and a valid one follows at byte %d", off, later)
+				}
 			}
-			return nil, 0, fmt.Errorf("at byte %d: a record fails its checksum", off)
+			return recs, int64(off), nil
 		}
-		recs = append(recs, record{typ: body[0], body: body[1:]})
-		off += headerSize + n
+		rs, err := records(body)
+		if err != nil {
+			return nil, 0, fmt.Errorf("at byte %d: %w", off, err)
+		}
+		recs = append(recs, rs...)
+		off += frameHeader + len(body)
 	}
 	return recs, int64(off), nil
 }
 
-func allZero(b []byte) bool {
-	for _, c := range b {
-		if c != 0 {
-			return false
+// records splits a frame's body into its records.
+func records(body []byte) ([]record, error) {
+	var recs []record
+	for len(body) > 0 {
+		if len(body) < recHead {
+			return nil, errors.New("a record header is cut short inside a valid frame")
 		}
+		n := binary.LittleEndian.Uint32(body[1:])
+		if int64(n) > int64(len(body)-recHead) {
+			return nil, errors.New("a record runs past the end of its frame")
+		}
+		recs = append(recs, record{typ: body[0], body: body[recHead : recHead+int(n)]})
+		body = body[recHead+int(n):]
 	}
-	return true
+	if len(recs) == 0 {
+		return nil, errors.New("a frame holds no records")
+	}
+	return recs, nil
 }
 
 type header struct {
