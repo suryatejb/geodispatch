@@ -154,7 +154,7 @@ func group(t *testing.T, n int) []*replica {
 	rs := make([]*replica, n)
 	var peers []string
 	for i := range rs {
-		rs[i] = &replica{id: uint64(i + 1), raftAddr: freeAddr(t), apiAddr: freeAddr(t), data: t.TempDir(), tmpfs: tmpfs}
+		rs[i] = &replica{id: uint64(i + 1), raftAddr: freeAddr(t), apiAddr: freeAddr(t), data: diskTempDir(t), tmpfs: tmpfs}
 		peers = append(peers, fmt.Sprintf("%d=%s", i+1, rs[i].raftAddr))
 	}
 	for _, r := range rs {
@@ -264,7 +264,10 @@ func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
 			t.Errorf("%s, the root of a file system: %v", root, err)
 		}
 	}
-	dir := t.TempDir()
+	if err := checkLogDir("/"); err == nil {
+		t.Error("/ was accepted")
+	}
+	dir := diskTempDir(t)
 	link := dir + "/shm"
 	if err := os.Symlink("/dev/shm", link); err != nil {
 		t.Fatal(err)
@@ -294,7 +297,7 @@ func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
 // The log's directory must be on a local disk: a network or user-space file system is
 // refused, by the file system's magic number.
 func TestLogDirNotOnALocalDiskIsRefused(t *testing.T) {
-	dir := t.TempDir()
+	dir, nfs, links := diskTempDir(t), diskTempDir(t), diskTempDir(t) // made before fsType is faked
 	if err := checkLogDir(dir); err != nil {
 		t.Fatalf("%s, on a local disk: %v", dir, err)
 	}
@@ -305,15 +308,28 @@ func TestLogDirNotOnALocalDiskIsRefused(t *testing.T) {
 	}{{0x6969, false}, {0xff534d42, false}, {0xfe534d42, false}, {0x517b, false}, {0x01021997, false}, {0x65735546, false},
 		{0x01021994, false} /* tmpfs */, {0x858458f6, false} /* ramfs */, {0x7461636f, false}, /* OCFS2 */
 		{0xef53, true} /* ext4 */, {0x58465342, true} /* xfs */, {0x9123683e, true} /* btrfs */, {0x794c7630, true} /* overlay */} {
-		var asked []string
-		fsType = func(d string) (uint32, error) { asked = append(asked, d); return c.magic, nil }
+		fsType = func(string) (uint32, error) { return c.magic, nil }
 		err := checkDataDirs(dir+"/wal", dir+"/state")
 		if (err == nil) != c.ok || !c.ok && !strings.Contains(err.Error(), "not a local disk") {
 			t.Errorf("a file system with magic %#x: %v, want accepted %v", c.magic, err, c.ok)
 		}
-		if c.ok && len(asked) != 2 {
-			t.Errorf("the file system was asked of %v, want the log's and the state's directories", asked)
+	}
+	// The state directory is checked on its own: here it is a link to a directory on
+	// NFS, beside a log on ext4.
+	if err := os.Symlink(nfs, dir+"/state"); err != nil {
+		t.Fatal(err)
+	}
+	fsType = func(d string) (uint32, error) {
+		if d == nfs {
+			return 0x6969, nil
 		}
+		return 0xef53, nil
+	}
+	if err := checkDataDirs(dir+"/wal", dir+"/state"); err == nil || !strings.Contains(err.Error(), "the state directory") {
+		t.Errorf("a state directory on NFS: %v", err)
+	}
+	if err := os.Remove(dir + "/state"); err != nil {
+		t.Fatal(err)
 	}
 	// The directory asked is the one the log will be in, links followed.
 	fsType = func(d string) (uint32, error) {
@@ -322,7 +338,7 @@ func TestLogDirNotOnALocalDiskIsRefused(t *testing.T) {
 		}
 		return 0xef53, nil
 	}
-	link := t.TempDir() + "/link"
+	link := links + "/link"
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +347,31 @@ func TestLogDirNotOnALocalDiskIsRefused(t *testing.T) {
 	}
 }
 
-// A bad flag is refused with status 1: status 2 means the marker was written.
+// diskTempDir is a temporary directory on a local disk, as a replica needs: the test's
+// own, or, where that is on a memory file system (/tmp is tmpfs on some systems), one
+// under the home directory. With neither, the test fails rather than run on a
+// directory the replica would refuse.
+func diskTempDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	if onALocalDisk("", d) == nil {
+		return d
+	}
+	home, err := os.UserHomeDir()
+	if err == nil {
+		var h string
+		if h, err = os.MkdirTemp(home, "assignd-test-"); err == nil {
+			t.Cleanup(func() { _ = os.RemoveAll(h) })
+			if err = onALocalDisk("", h); err == nil {
+				return h
+			}
+		}
+	}
+	t.Fatalf("no temporary directory on a local disk: %s is not one, nor the home directory (%v)", d, err)
+	return ""
+}
+
+// A bad flag is refused with status 1, not the flag package's 2.
 func TestBadFlagExitsWith1(t *testing.T) {
 	r := group(t, 1)[0]
 	r.start(t, "-no-such-flag")
@@ -340,13 +380,29 @@ func TestBadFlagExitsWith1(t *testing.T) {
 	}
 }
 
+// -listen must name a host: ":port" would serve the API on every interface without
+// saying so.
+func TestBadListenAddressIsRefused(t *testing.T) {
+	r := group(t, 1)[0]
+	r.start(t, "-new", "-listen", ":50061")
+	if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), "-listen") {
+		t.Fatalf("exit %d, want 1 for -listen; output:\n%s", code, r.out)
+	}
+}
+
 type fakeReplica struct {
 	stopErr, err error
+	errAfterStop error // Err once stopped, if set: the replica failed as it stopped
 	stopped      *bool
 }
 
 func (f fakeReplica) Stop() error { *f.stopped = true; return f.stopErr }
-func (f fakeReplica) Err() error  { return f.err }
+func (f fakeReplica) Err() error {
+	if *f.stopped && f.errAfterStop != nil {
+		return f.errAfterStop
+	}
+	return f.err
+}
 
 // Every exit after Start goes through stopReplica, which sends a log that failed
 // unsafely to the marker whatever the reason to stop: a signal at the same moment as
@@ -363,6 +419,8 @@ func TestStopRoutesUnsafeThroughTheMarker(t *testing.T) {
 		{"a signal as the log failed", fakeReplica{err: fmt.Errorf("%w: %w", raftnode.ErrStopped, unsafe)}, 0, 3, true},
 		{"the log failed as it closed", fakeReplica{stopErr: unsafe}, 0, 3, true},
 		{"the replica stopped for another reason", fakeReplica{err: raftnode.ErrBadEntry}, 1, 1, false},
+		{"a signal as the replica failed for another reason", fakeReplica{err: raftnode.ErrBadEntry}, 0, 1, false},
+		{"the replica failed unsafely as it stopped", fakeReplica{errAfterStop: unsafe}, 0, 3, true},
 		{"closing the log failed otherwise", fakeReplica{stopErr: errors.New("close")}, 0, 1, false},
 	} {
 		called, stopped := false, false

@@ -35,7 +35,8 @@ const (
 // takes a call; a follower hands it to the leader.
 //
 // A call that ends with UNAVAILABLE, DEADLINE_EXCEEDED or CANCELED may still be
-// applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend.
+// applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend,
+// and INVALID_ARGUMENT a command too large for the log: do not retry either.
 // An Assign needs an idempotency key (one without is INVALID), and a Complete may have
 // one; retried with the same key, either returns the first result, with retried set.
 // (A Complete without a key, retried after it was applied, gets NOT_ACTIVE.) A Renew retried
@@ -115,7 +116,8 @@ func (c *assignmentServiceClient) Complete(ctx context.Context, in *CompleteRequ
 // takes a call; a follower hands it to the leader.
 //
 // A call that ends with UNAVAILABLE, DEADLINE_EXCEEDED or CANCELED may still be
-// applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend.
+// applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend,
+// and INVALID_ARGUMENT a command too large for the log: do not retry either.
 // An Assign needs an idempotency key (one without is INVALID), and a Complete may have
 // one; retried with the same key, either returns the first result, with retried set.
 // (A Complete without a key, retried after it was applied, gets NOT_ACTIVE.) A Renew retried

@@ -18,7 +18,7 @@ func checkDataDirs(logDir, stateDir string) error {
 	if err != nil {
 		return err
 	}
-	return onALocalDisk(existing)
+	return onALocalDisk("the state directory "+stateDir, existing)
 }
 
 // checkLogDir refuses a log directory that is not on a local disk, or that is the root
@@ -35,7 +35,7 @@ func checkLogDir(dir string) error {
 			return err
 		}
 	}
-	return onALocalDisk(existing)
+	return onALocalDisk("the log directory "+dir, existing)
 }
 
 // resolve follows the links in dir. It returns dir as resolved, and the deepest
@@ -79,14 +79,16 @@ func notAVolumeRoot(dir string) error {
 
 // notLocal names the file systems the log refuses, by statfs(2) magic number: memory
 // file systems, whose files no power cut leaves; network file systems, shared-disk
-// cluster file systems, and user-space (FUSE) or hypervisor-shared ones, whose rules
+// cluster or parallel file systems, and user-space (FUSE) or hypervisor-shared ones
+// (vboxsf, virtiofs), whose rules
 // for syncing files and directories, and for flock(2), are not a local disk's.
 var notLocal = map[uint32]string{
 	0x01021994: "tmpfs", 0x858458f6: "ramfs",
 	0x6969: "NFS", 0x517b: "SMB", 0xff534d42: "CIFS", 0xfe534d42: "SMB2", 0x01021997: "9P",
 	0x00c36400: "Ceph", 0x5346414f: "AFS", 0x6b414653: "kAFS", 0x0bd00bd0: "Lustre", 0x73757245: "Coda",
 	0x47504653: "GPFS", 0x7461636f: "OCFS2", 0x01161970: "GFS2",
-	0x65735546: "FUSE", 0x786f4256: "vboxsf",
+	0x20030528: "OrangeFS", 0x19830326: "BeeGFS",
+	0x65735546: "FUSE", 0x786f4256: "vboxsf", 0x6a656a63: "virtiofs",
 }
 
 // fsType returns the statfs(2) magic number of the file system dir is on.
@@ -98,14 +100,15 @@ var fsType = func(dir string) (uint32, error) {
 	return uint32(s.Type), nil
 }
 
-// onALocalDisk refuses a directory on a file system in notLocal.
-func onALocalDisk(dir string) error {
+// onALocalDisk refuses dir, the directory what names is in or under, on a file system
+// in notLocal.
+func onALocalDisk(what, dir string) error {
 	t, err := fsType(dir)
 	if err != nil {
 		return err
 	}
 	if name, ok := notLocal[t]; ok {
-		return fmt.Errorf("the log directory %s is on %s, not a local disk: the log's syncs and lock need a local file system", dir, name)
+		return fmt.Errorf("%s is on %s (%s), not a local disk: the log's syncs and lock need a local file system", what, name, dir)
 	}
 	return nil
 }

@@ -8,8 +8,9 @@
 // refuses the start (a lost replica is replaced, not restarted empty).
 //
 // If the log fails in a way that leaves the disk's state unknown (wal.ErrUnsafe), the
-// replica writes a marker and exits with status 2; it then refuses to start again
-// until the machine restarts (package bootmark).
+// replica writes a marker and exits with status 3 (bootmark.ExitStatus), a status
+// nothing else in it uses; it then refuses to start again until the machine restarts
+// (package bootmark).
 package main
 
 import (
@@ -91,8 +92,9 @@ func parsePeers(s string) (map[uint64]string, error) {
 	return peers, nil
 }
 
-// hostPort reports whether addr is host:port with a host (an empty one would listen on
-// every interface) and a port number.
+// hostPort reports whether addr is host:port with a host and a port number. An empty
+// host would listen on every interface without saying so; one that means to (the unspecified address)
+// must say it.
 func hostPort(addr string) bool {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || host == "" || strings.ContainsAny(host, " \t") {
@@ -110,6 +112,10 @@ func run(ctx context.Context, o options) int {
 	peers, err := parsePeers(o.peers)
 	if err != nil {
 		logf("%v", err)
+		return 1
+	}
+	if !hostPort(o.listen) {
+		logf("-listen %q is not host:port", o.listen)
 		return 1
 	}
 	if _, ok := peers[o.id]; !ok {
@@ -204,6 +210,7 @@ func run(ctx context.Context, o options) int {
 	if cause := n.Err(); errors.Is(cause, wal.ErrUnsafe) {
 		return unsafe(cause)
 	}
+	fmt.Println("assignd: stopping")
 	apiSrv.Stop()
 	raftSrv.Stop()
 	status = stop(status)
@@ -221,7 +228,7 @@ type stopper interface {
 // failed (1). Whatever the reason to stop, a replica whose log failed unsafely, as it
 // ran or as it closed, exits through unsafe (the marker), before Stop when the failure
 // is already known: a signal that came at the same moment as the failure must not hide
-// it.
+// it. A replica that failed for another reason exits with 1.
 func stopReplica(r stopper, status int, unsafe func(error) int, logf func(string, ...any)) int {
 	if early := r.Err(); errors.Is(early, wal.ErrUnsafe) {
 		return unsafe(early) // before Stop, which could hang on the failed disk
@@ -237,6 +244,9 @@ func stopReplica(r stopper, status int, unsafe func(error) int, logf func(string
 	if stopErr != nil {
 		logf("closing the log: %v", stopErr)
 		return 1
+	}
+	if cause != nil {
+		return 1 // the replica failed by itself, even if a signal came at the same moment
 	}
 	return status
 }

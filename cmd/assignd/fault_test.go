@@ -15,7 +15,7 @@ import (
 
 // A replica whose log fails so that its state on disk is unknown (wal.ErrUnsafe: a
 // sync fails, and so does cutting the failed write off) writes the boot-ID marker and
-// exits with status 2; started again in the same boot, it refuses, before it opens the
+// exits with status 3 (bootmark.ExitStatus); started again in the same boot, it refuses, before it opens the
 // log.
 func TestFaultInjectionUnsafeLogExitsThroughTheMarker(t *testing.T) {
 	r := group(t, 1)[0]
@@ -41,7 +41,7 @@ func TestFaultInjectionUnsafeLogExitsThroughTheMarker(t *testing.T) {
 	}
 	// The running replica failed, not its start; and the marker was written before the
 	// servers and the log were stopped.
-	if out := r.out.String(); !strings.Contains(out, "the replica stopped:") || strings.Contains(out, "assignd: stopped") {
+	if out := r.out.String(); !strings.Contains(out, "the replica stopped:") || strings.Contains(out, "assignd: stopping") {
 		t.Fatalf("want the running replica's failure, with the marker written before stopping; output:\n%s", out)
 	}
 	r.start(t)

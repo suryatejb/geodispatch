@@ -2718,15 +2718,16 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
      `127.0.0.1:50061`), `-data`, `-tmpfs-dir` (default `/dev/shm/geodispatch`),
      `-new`, `-tick` and `-expire-every`. It checks that `-id` is one of `-peers`,
      that each peer is `id=host:port` with a host (an empty one would listen on every
-     interface) and a port number, and that `-data` is absolute. Nothing checks
+     interface without saying so; the unspecified address says it) and a port number, that
+     `-listen` is the same, and that `-data` is absolute. Nothing checks
      that the addresses are on 127.0.0.1: the tests pass only 127.0.0.1 addresses.
   2. It follows any symbolic links in the log directory's path, then refuses it if it
      is not on a local disk, or if it is the root of a file system (a different device
      from its parent, or the same directory). Not a local disk means, by statfs's magic
      number: a memory file system (tmpfs, ramfs), whose files no power cut leaves; a
-     network one (NFS, SMB, CIFS, SMB2, 9P, Ceph, AFS, kAFS, Lustre, Coda, GPFS); a
-     shared-disk cluster one (OCFS2, GFS2); or a user-space or hypervisor-shared one
-     (FUSE, vboxsf). The state directory, which holds the rules file and the marker's
+     network one (NFS, SMB, CIFS, SMB2, 9P, Ceph, AFS, kAFS, Lustre, Coda); a
+     shared-disk cluster or parallel one (OCFS2, GFS2, GPFS, OrangeFS, BeeGFS); or a
+     user-space or hypervisor-shared one (FUSE, vboxsf, virtiofs). The state directory, which holds the rules file and the marker's
      copy on disk, must be on a local disk too. A file system not in that list (ext4,
      XFS, btrfs, overlay, among others) is accepted. The
      second also refuses, conservatively, a directory bind-mounted from another file
@@ -2744,9 +2745,10 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   - Once the replica's main loop ends, whatever ended it, a failure already known is
     sent to the marker first, before the servers are stopped or the log closed,
     which could hang on a failed disk.
-  - Every exit after `Start` goes through `stopReplica`, which checks the replica's
-    error before stopping it and again after, so a signal that arrives at the same
-    moment as the failure cannot hide it.
+  - Every other exit after `Start` goes through `stopReplica`, which checks the
+    replica's error before stopping it and again after, so a signal that arrives at
+    the same moment as the failure cannot hide it. A replica that failed for another
+    reason exits with 1, even if a signal came at the same moment.
 
 ### Decisions the AI tool made, for me to confirm
 
@@ -2774,18 +2776,26 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
      first assignment back, marked as retried. It repeats the second update: it is
      refused as `STALE_SEQ`, so that update survived the crashes.
   5. SIGTERM then stops all three, each with status 0.
+
+  The replica killed first is whichever is replica 1, leader or not; killing the
+  leader under load is the failure test's (Phase 1, a later part).
   SIGKILL ends the process, but keeps what the kernel has not yet written to disk:
   this test does not show that the log syncs. The power-cut test of the replica's
   loop does (`TestAcknowledgedCommandsSurviveAPowerCut`).
 - `TestLostLogRefusesTheStart`: a replica started without `-new` and without a log
   exits with 1. `TestBadFlagExitsWith1`: so does one given a flag it does not know.
+  `TestBadListenAddressIsRefused`: and one given `-listen :50061`.
 - `TestLogDirOnAVolumeRootIsRefused`: `/`, `/dev/shm` and a symlink to `/dev/shm`
   are refused; a directory inside a volume, one not made yet, and a symlink placed in
   `/dev/shm` that points inside a volume are accepted.
 - `TestLogDirNotOnALocalDiskIsRefused`: a file system with the magic number of NFS,
   CIFS, SMB2, SMB, 9P, FUSE, tmpfs, ramfs or OCFS2 is refused, for the log's
   directory and the state's; ext4, XFS, btrfs and overlay are accepted; the test's own
-  temporary directory is accepted; the directory checked is the one a link points to.
+  temporary directory is accepted; the directory checked is the one a link points to;
+  a state directory on NFS beside a log on ext4 is refused, as the state directory.
+  The process tests put the replicas' data in a temporary directory on a local disk:
+  the test's own, or one under the home directory where `/tmp` is a memory file
+  system (as on some Linux distributions); with neither, they fail.
 - `TestStopRoutesUnsafeThroughTheMarker`: `stopReplica` sends a failed log to the
   marker for a signal at the moment of the failure (before stopping the replica) and
   for a failure as the log closes, and not otherwise.
@@ -2793,7 +2803,8 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   - `TestFaultInjectionUnsafeLogExitsThroughTheMarker`: the running replica's log
     syncs fail after 8, and so does cutting the failed bytes off. The replica exits
     with 3 and says the marker keeps the log closed; its output shows that the running
-    replica failed, and that it did not stop its servers first. Started again in the
+    replica failed, and that it wrote the marker before it began to stop its servers
+    (`assignd: stopping`, printed just before, is absent). Started again in the
     same boot, it refuses before it opens the log.
   - `TestFaultInjectionUnsafeOpenExitsThroughTheMarker`: a replica whose log fails
     unsafely while `Start` opens it exits with 3 the same way, before it serves, and
@@ -2920,6 +2931,34 @@ A third independent review found one conditional blocker, 3 points to fix and 8 
     replica, never pass on a wrong one; it has not happened in the runs so far.
 12. **An `Assign` without a key** (nit). Answered: the state machine already refuses
     it as `INVALID`; the API's comment was wrong and is fixed.
+
+### After the fourth review
+
+A fourth independent review found one conditional blocker, 5 points to fix and 7 nits.
+
+1. **No planted-fault results for the latest checks, and some checks with no planted
+   fault** (the conditional blocker). Fixed: faults for the port and space checks,
+   ramfs, OCFS2, the directory a link points to, the order of the marker and the
+   servers, a failure beside a signal, and `-listen`; the results are under "Planted
+   faults" below. One fault the previous run missed (`stop-ignores-replica-error`)
+   is now covered by a replica that fails as it stops.
+2. **The state directory's check could be skipped unseen.** Fixed: the test puts it
+   on a faked NFS beside a log on a faked ext4.
+3. **"Did not stop its servers first" was inferred from a line printed only at the
+   end.** Fixed: `assignd: stopping` is printed just before the servers stop.
+4. **The tests needed `/tmp` on a disk.** Fixed: `diskTempDir`.
+5. **virtiofs, OrangeFS and BeeGFS were missing.** Fixed.
+6. **Comments still said status 2.** Fixed.
+7. **The refusal named the log directory for the state directory** (nit): fixed.
+8. **"Every exit goes through `stopReplica`"** (nit): corrected above.
+9. **`-listen` was not checked** (nit): fixed. The unspecified address stays allowed, as an
+   explicit choice.
+10. **`INVALID_ARGUMENT` was not in the API's retry guidance** (nit): fixed.
+11. **A signal beside another failure exited with 0** (nit): fixed, 1.
+12. **The leader is not killed deterministically** (nit): said above; the failure
+    test's.
+13. **`/` was no longer refused through the real entry point** (nit): the test checks
+    both again.
 
 ### Not yet
 
