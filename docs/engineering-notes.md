@@ -2065,3 +2065,9 @@ a process stuck in a disk sync can't be stopped from inside it, and the tmpfs co
 written before the disk one (the doc now says so); and in the failed-disk-write test the
 refusal may come from the disk's leftovers as well as the tmpfs copy, which the test's
 comment now says.
+
+36 planted faults, each caught on a clean copy of `f4242a9`
+(`evidence/2026-12-22/proofs-bootmark4`): the 32 of `proofs-bootmark3`, less the one
+that expected a failed write to remove its file, plus a failed write removing it, an
+invalid ID not reported as nothing written, relative directories accepted, the lock
+taken through a link, and an earlier boot's tmpfs marker kept.
