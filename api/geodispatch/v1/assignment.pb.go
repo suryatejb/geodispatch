@@ -21,7 +21,8 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// SelfStatus is what a vehicle may say about itself here.
+// SelfStatus is what a vehicle may say about itself here. UNSPECIFIED is refused, with
+// the result code INVALID.
 type SelfStatus int32
 
 const (

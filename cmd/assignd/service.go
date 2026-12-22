@@ -16,7 +16,12 @@ import (
 // group, answered with the result of applying it here.
 type service struct {
 	geov1.UnimplementedAssignmentServiceServer
-	node *raftnode.Node
+	node proposer
+}
+
+// proposer is the part of raftnode.Node the service uses.
+type proposer interface {
+	Propose(ctx context.Context, c assign.Command) (assign.Result, error)
 }
 
 func (s *service) UpdateVehicle(ctx context.Context, r *geov1.UpdateVehicleRequest) (*geov1.UpdateVehicleResponse, error) {
@@ -60,9 +65,9 @@ func (s *service) Complete(ctx context.Context, r *geov1.CompleteRequest) (*geov
 	return &geov1.CompleteResponse{Result: res}, nil
 }
 
-// propose maps the replica's errors to gRPC codes. UNAVAILABLE and DEADLINE_EXCEEDED
-// say the outcome is unknown, or that nothing was proposed: the caller retries the
-// same request.
+// propose maps the replica's errors to gRPC codes. UNAVAILABLE, DEADLINE_EXCEEDED and
+// CANCELED say the outcome is unknown, or that nothing was proposed: the caller retries
+// the same request. An error no retry would mend is INTERNAL.
 func (s *service) propose(ctx context.Context, c assign.Command) (*geov1.AssignmentResult, error) {
 	res, err := s.node.Propose(ctx, c)
 	switch {
@@ -74,8 +79,10 @@ func (s *service) propose(ctx context.Context, c assign.Command) (*geov1.Assignm
 		return nil, status.Error(codes.Canceled, err.Error())
 	case errors.Is(err, raftnode.ErrTooBig):
 		return nil, status.Error(codes.InvalidArgument, err.Error())
-	default: // ErrDropped, ErrOutcomeUnknown, ErrStopped
+	case errors.Is(err, raftnode.ErrDropped), errors.Is(err, raftnode.ErrOutcomeUnknown), errors.Is(err, raftnode.ErrStopped):
 		return nil, status.Error(codes.Unavailable, err.Error())
+	default: // not something a retry would mend
+		return nil, status.Error(codes.Internal, err.Error())
 	}
 }
 

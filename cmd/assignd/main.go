@@ -149,21 +149,36 @@ func run(ctx context.Context, o options) int {
 		return 1
 	}
 
+	// stop stops the replica and returns the exit status. Whatever the reason to stop,
+	// a replica whose log failed unsafely exits through the marker: a signal that came
+	// at the same moment as the failure must not hide it.
+	stop := func(status int) int {
+		stopErr := n.Stop()
+		cause := n.Err()
+		if !errors.Is(cause, wal.ErrUnsafe) && errors.Is(stopErr, wal.ErrUnsafe) {
+			cause = stopErr
+		}
+		if errors.Is(cause, wal.ErrUnsafe) {
+			return marker.Exit(bootID, cause, os.Stderr)
+		}
+		if stopErr != nil {
+			logf("closing the log: %v", stopErr)
+			return 1
+		}
+		return status
+	}
 	raftLis, err := net.Listen("tcp", peers[o.id])
 	if err != nil {
 		logf("%v", err)
-		_ = n.Stop()
-		return 1
+		return stop(1)
 	}
 	apiLis, err := net.Listen("tcp", o.listen)
 	if err != nil {
 		logf("%v", err)
 		_ = raftLis.Close()
-		_ = n.Stop()
-		return 1
+		return stop(1)
 	}
-	raftSrv, apiSrv := grpc.NewServer(), grpc.NewServer()
-	raftnode.RegisterRaft(raftSrv, o.id, n.Step)
+	raftSrv, apiSrv := raftnode.NewRaftServer(o.id, n.Step), grpc.NewServer()
 	geov1.RegisterAssignmentServiceServer(apiSrv, &service{node: n})
 	errs := make(chan error, 2)
 	go func() { errs <- raftSrv.Serve(raftLis) }()
@@ -177,20 +192,12 @@ func run(ctx context.Context, o options) int {
 		logf("serving: %v", err)
 		status = 1
 	case <-n.Done():
-		err := n.Err()
-		logf("the replica stopped: %v", err)
+		logf("the replica stopped: %v", n.Err())
 		status = 1
-		if errors.Is(err, wal.ErrUnsafe) {
-			// Exit before anything else touches the log; the marker keeps it closed.
-			status = marker.Exit(bootID, err, os.Stderr)
-		}
 	}
 	apiSrv.Stop()
 	raftSrv.Stop()
-	if err := n.Stop(); err != nil && status == 0 {
-		logf("closing the log: %v", err)
-		status = 1
-	}
+	status = stop(status)
 	fmt.Println("assignd: stopped")
 	return status
 }

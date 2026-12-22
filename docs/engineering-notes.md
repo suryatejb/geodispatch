@@ -2685,10 +2685,13 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   - Each call is one command proposed to the group, answered with the result of
     applying it on the replica that took the call.
   - Business refusals come back as a result code: `CONFLICT`, `STALE_SEQ` and the
-    others.
-  - The replica's own errors come back as gRPC codes. `UNAVAILABLE` covers no leader,
-    an unknown outcome and a stopped replica; `DEADLINE_EXCEEDED` covers a call that
-    ran out of time. Both mean "retry the same request".
+    others. A request whose vehicle status is `UNSPECIFIED` is refused as `INVALID`.
+  - The replica's own errors come back as gRPC codes.
+    - `UNAVAILABLE` covers no leader, an unknown outcome and a stopped replica.
+    - `DEADLINE_EXCEEDED` and `CANCELED` cover a call that ran out of time or was
+      cancelled.
+    - All three mean "retry the same request". `INVALID_ARGUMENT` (a command too big
+      for the log) and `INTERNAL` (anything else) do not.
   - An `Assign` or `Complete` retried with the same idempotency key returns the first
     result.
 - **The transport between replicas** is a gRPC service internal to a group,
@@ -2696,21 +2699,34 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   - It is declared by hand in `grpctransport.go`, with etcd Raft's own message type,
     and not in `api/`: it is no client's API, and `buf`'s breaking-change rules
     should not hold it to one.
-  - Each peer has a queue of 1,024 messages and one client stream, reconnected 50 ms
-    after a failure.
+  - Each peer has a queue of 1,024 messages and one client stream. After a stream
+    fails, a new one is opened 50 ms later. gRPC retries the connection itself, with a
+    backoff from 50 ms up to at most 1 s apart.
+  - Both sides send keepalives (every 10 s, 5 s to answer), so a stream to a peer
+    that vanished without closing it ends.
+  - A message may be up to `MaxMessage`: the log's largest entry plus 1 MiB. gRPC's
+    default of 4 MiB would refuse a large entry at every try.
   - `Send` copies each message and never blocks: when a peer's queue is full, the
-    message is dropped as a lost message would be.
+    message is dropped as a lost message would be. The queues hold at most 1,024
+    messages per peer, each at most `MaxMessage`.
   - A receiver drops a message addressed to another replica.
 - **`assignd`** starts in this order:
-  1. It checks its flags (`-id`, `-peers`, `-listen`, `-data`, `-tmpfs-dir`, `-new`).
-  2. It refuses a log directory that is the root of a file system.
+  1. It reads its flags: `-id`, `-peers` (no default), `-listen` (default
+     `127.0.0.1:50061`), `-data`, `-tmpfs-dir` (default `/dev/shm/geodispatch`),
+     `-new`, `-tick` and `-expire-every`. It checks that `-id` is one of `-peers`
+     and that `-data` is absolute. Nothing checks that the addresses are on
+     127.0.0.1: the tests pass only 127.0.0.1 addresses.
+  2. It refuses a log directory that is the root of a file system (a different device
+     from its parent, or the same directory), including through a symlink.
   3. It reads the boot ID and runs the marker's `Check`, keeping its lock until exit.
   4. It starts the replica, then serves Raft's messages on its peer address and the
      API on `-listen`.
 
-  It exits with status 0 after SIGINT or SIGTERM, and with 2 after `wal.ErrUnsafe`,
-  once the marker is written. For anything else it exits with 1. Every address
-  defaults to 127.0.0.1.
+  It exits with status 0 after SIGINT or SIGTERM and with 1 for any other failure,
+  except that a replica whose log failed unsafely (`wal.ErrUnsafe`, from `Start`, from
+  the running replica or from closing its log) always exits through the marker, with
+  status 2. Every exit after `Start` goes through one `stop` function that checks for
+  it, so a signal that arrives at the same moment as the failure cannot hide it.
 
 ### Decisions the AI tool made, for me to confirm
 
@@ -2721,27 +2737,88 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   no separate build step, and a `-race` test run instruments the replicas too.
 - **The marker's tmpfs directory defaults to `/dev/shm/geodispatch`.** On Kubernetes it
   will be a directory of the host's `/run`.
-- **The transport has no TLS yet.** Everything here listens on 127.0.0.1 only; TLS
-  between replicas comes before any deployment off one machine.
+- **The transport has no TLS yet.** Here every address is 127.0.0.1; TLS between
+  replicas comes before any deployment off one machine.
+- **`MaxMessage`, the backoff (50 ms to 1 s) and the keepalives (10 s, 5 s)** are
+  chosen to suit a group on one network; none is measured yet.
 
 ### How it is checked
 
-- `TestThreeReplicas` runs three `assignd` processes on 127.0.0.1, each with a timeout.
+- `TestThreeReplicas` runs three `assignd` processes on 127.0.0.1, each with a
+  1-minute timeout and killed if the test dies.
   1. It makes an update and an assignment through replica 2.
   2. It kills replica 1 (SIGKILL), whichever replica led, and makes another update.
-  3. It restarts replica 1 from its log, and retries the assignment through it with the
-     same key: it gets the first assignment back, marked as retried.
-  4. SIGTERM then stops all three, each with status 0.
+  3. It kills replicas 2 and 3 too, so every replica has crashed, and restarts all
+     three from their logs.
+  4. It retries the assignment through replica 1 with the same key: it gets the
+     first assignment back, marked as retried. It repeats the second update: it is
+     refused as `STALE_SEQ`, so that update survived the crashes.
+  5. SIGTERM then stops all three, each with status 0.
 - `TestLostLogRefusesTheStart`: a replica started without `-new` and without a log
   exits with 1.
-- `TestFaultInjectionUnsafeLogExitsThroughTheMarker` needs the `faultinject` build tag,
-  which CI's fault-injection job uses.
-  - The replica's log syncs fail after 8, and so does cutting the failed bytes off. The
-    replica exits with 2 and says the marker keeps the log closed.
-  - Started again in the same boot, it refuses before it opens the log.
-- `TestLogDirOnAVolumeRootIsRefused`: `/` and `/dev/shm` are refused; a directory
-  inside a volume, or one not made yet, is accepted.
+- `TestLogDirOnAVolumeRootIsRefused`: `/`, `/dev/shm` and a symlink to `/dev/shm`
+  are refused; a directory inside a volume, or one not made yet, is accepted.
+- Two tests need the `faultinject` build tag, which CI's fault-injection job uses.
+  - `TestFaultInjectionUnsafeLogExitsThroughTheMarker`: the running replica's log
+    syncs fail after 8, and so does cutting the failed bytes off. The replica exits
+    with 2 and says the marker keeps the log closed. Started again in the same boot, it
+    refuses before it opens the log.
+  - `TestFaultInjectionUnsafeOpenExitsThroughTheMarker`: a replica whose log fails
+    unsafely while `Start` opens it exits with 2 the same way, and is refused after.
+- `TestEveryCodeAndStateIsMapped`: every result code and assignment state of
+  `internal/assign` has its own value in the API, none `UNSPECIFIED`.
+  `TestErrorsMapToCodes`: each of the replica's errors becomes the gRPC code above.
 - `TestGRPCTransport`: messages reach their replica in order, as they were when sent; a
-  message for another replica is dropped; after the receiver restarts on the same
-  address, messages flow again. `TestGRPCTransportSendNeverBlocks`: a burst of 5,000
-  messages to an unreachable peer returns at once.
+  message for another replica that reaches this one (another replica given its address
+  by mistake) is dropped; after the receiver restarts on the same address, messages
+  flow again.
+- `TestGRPCTransportSendNeverBlocks`: a burst of 5,000 messages to an unreachable peer
+  returns at once. `TestGRPCTransportCarriesTheLargestEntry`: a message holding an
+  entry of the log's largest size arrives whole.
+
+### After the first review
+
+An independent review of the first version found 16 points; none was a defect in what
+the tests show, but one was a conditional blocker.
+
+1. **A signal at the moment the log failed could hide `ErrUnsafe`** (the blocker): the
+   exit after a signal did not check the replica's error. Fixed with the `stop`
+   function above.
+2. **gRPC's 4 MiB message limit** would refuse a large entry for ever. Fixed with
+   `MaxMessage` on both sides, and `TestGRPCTransportCarriesTheLargestEntry`.
+3. **The transport never reports an unreachable peer or a snapshot's outcome to
+   Raft.** Answered: with no compaction yet, no snapshot is ever sent, and a replica
+   that is sent one refuses it (`ErrSnapshot`). Both reports come with the snapshots
+   part.
+4. **Reconnects had no backoff.** Fixed: gRPC's backoff, 50 ms to 1 s.
+5. **No keepalives.** Fixed, on both sides.
+6. **The misrouting test never reached the receiver.** Fixed: the test now gives
+   replica 3 replica 2's address and waits for two messages before checking.
+7. **No test of `ErrUnsafe` from `Start`.** Fixed with
+   `TestFaultInjectionUnsafeOpenExitsThroughTheMarker`. Closing the log never syncs,
+   so it cannot return `ErrUnsafe` today; `stop` checks it anyway.
+8. **The test killed only one replica.** Fixed: it now kills all three.
+9. **An `UNSPECIFIED` status.** Answered: `internal/assign` refuses it as `INVALID`,
+   and `TestEveryCodeAndStateIsMapped` checks the mapping.
+10. **Unknown errors and `CANCELED`.** Fixed: unknown errors are `INTERNAL`, not a
+    code that says to retry, and the API's comments say which codes mean "retry".
+11. **No check that the log is on a local disk and not NFS.** Answered: not checked,
+    as the log's own notes say; a check could not be shown to fail without a real
+    network file system. Bind mounts are refused, conservatively, as volume roots.
+12. **`freeAddr` can race another process for a port.** Answered: a nit; a lost race
+    fails the test loudly, it cannot pass wrongly.
+13. **A replica could outlive a test that died.** Fixed: replicas get SIGKILL when the
+    test process dies.
+14. **A replica's exit channel was read through a field that could change.** Fixed.
+15. **These notes overstated the reconnects, the flags and the 127.0.0.1 addresses.**
+    Fixed here.
+16. **How much memory the queues may hold.** Answered: 1,024 messages per peer, each
+    at most `MaxMessage`. In practice Raft sends small messages unless it is catching
+    up a slow replica, and its own flow control (`MaxInflightMsgs`, 256) bounds that.
+
+### Not yet
+
+- Reporting an unreachable peer and a snapshot's outcome to Raft, with snapshots.
+- A snapshot larger than `MaxMessage` will need its own streamed transfer.
+- TLS between replicas, before any deployment off one machine.
+- A check that the log is on a local disk.

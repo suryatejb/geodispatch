@@ -9,9 +9,13 @@ import (
 
 	pb "go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
+
+	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
 )
 
 // The replicas of a group send each other Raft's messages over one gRPC stream per
@@ -57,14 +61,27 @@ func (s *raftServer) receive(stream grpc.ServerStream) error {
 	}
 }
 
-// RegisterRaft serves Raft's messages for replica self on s, handing each to step
-// (Node.Step, which never blocks).
-func RegisterRaft(s *grpc.Server, self uint64, step func(*pb.Message)) {
+// MaxMessage is the largest Raft message the transport carries: one entry of the log's
+// largest size, with room for its envelope and the message around it. A server that
+// receives Raft's messages must accept messages this large (grpc.MaxRecvMsgSize).
+// Snapshots, when they come, will need more, or to be sent in parts.
+const MaxMessage = wal.MaxEntryData + 1<<20
+
+// NewRaftServer returns a gRPC server for Raft's messages to replica self, handing
+// each to step (Node.Step, which never blocks). It accepts messages up to MaxMessage
+// (gRPC's default limit, 4 MiB, would refuse a large entry at every try), and sends
+// keepalives, so that a stream from a peer that vanished without closing it ends.
+func NewRaftServer(self uint64, step func(*pb.Message)) *grpc.Server {
+	s := grpc.NewServer(grpc.MaxRecvMsgSize(MaxMessage),
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 10 * time.Second, Timeout: 5 * time.Second}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second, PermitWithoutStream: true}))
 	s.RegisterService(&raftServiceDesc, &raftServer{self: self, step: step})
+	return s
 }
 
 // GRPCTransport sends Raft's messages to the other replicas over gRPC. Each peer has a
-// queue and a goroutine that keeps a stream open, reconnecting after a failure. Send
+// queue and a goroutine that keeps a stream open, opening a new one 50 ms after a
+// failure (the connection under it is retried at most a second apart). Send
 // never blocks: a message whose peer's queue is full is dropped, as a lost message.
 type GRPCTransport struct {
 	peers map[uint64]*peer
@@ -118,7 +135,14 @@ func (t *GRPCTransport) Close() {
 // run keeps a stream to the peer and sends what is queued. After a failure it waits a
 // little and connects again; messages queued meanwhile wait, up to the queue's size.
 func (p *peer) run(ctx context.Context) {
-	conn, err := grpc.NewClient(p.addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// A peer that is down is tried again at most a second apart (gRPC's default backoff
+	// grows to two minutes), and keepalives find one that vanished without closing the
+	// connection, instead of writing into it for the minutes TCP takes to give up.
+	conn, err := grpc.NewClient(p.addr, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{BaseDelay: 50 * time.Millisecond,
+			Multiplier: 1.6, Jitter: 0.2, MaxDelay: time.Second}, MinConnectTimeout: time.Second}),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 10 * time.Second, Timeout: 5 * time.Second, PermitWithoutStream: true}),
+		grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(MaxMessage)))
 	if err != nil {
 		return // a bad address: nothing will ever reach this peer
 	}

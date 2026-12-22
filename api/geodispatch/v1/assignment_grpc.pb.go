@@ -34,8 +34,8 @@ const (
 // order on every replica, and answered once a majority has it on disk. Any replica
 // takes a call; a follower hands it to the leader.
 //
-// A call that ends with UNAVAILABLE or DEADLINE_EXCEEDED may still be applied, or not:
-// retry it unchanged. An Assign or Complete retried with the same idempotency key
+// A call that ends with UNAVAILABLE, DEADLINE_EXCEEDED or CANCELED may still be
+// applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend. An Assign or Complete retried with the same idempotency key
 // returns the first result, with retried set; an UpdateVehicle retried with the same
 // seq answers STALE_SEQ if the first was applied.
 type AssignmentServiceClient interface {
@@ -109,8 +109,8 @@ func (c *assignmentServiceClient) Complete(ctx context.Context, in *CompleteRequ
 // order on every replica, and answered once a majority has it on disk. Any replica
 // takes a call; a follower hands it to the leader.
 //
-// A call that ends with UNAVAILABLE or DEADLINE_EXCEEDED may still be applied, or not:
-// retry it unchanged. An Assign or Complete retried with the same idempotency key
+// A call that ends with UNAVAILABLE, DEADLINE_EXCEEDED or CANCELED may still be
+// applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend. An Assign or Complete retried with the same idempotency key
 // returns the first result, with retried set; an UpdateVehicle retried with the same
 // seq answers STALE_SEQ if the first was applied.
 type AssignmentServiceServer interface {

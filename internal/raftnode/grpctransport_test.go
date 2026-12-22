@@ -9,6 +9,8 @@ import (
 	pb "go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
 )
 
 // receiver serves replica id's end of the transport on 127.0.0.1, and records what
@@ -36,8 +38,8 @@ func listen(t *testing.T, id uint64, addr string) *receiver {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &receiver{srv: grpc.NewServer(), addr: lis.Addr().String()}
-	RegisterRaft(r.srv, id, func(m *pb.Message) { r.mu.Lock(); r.got = append(r.got, m); r.mu.Unlock() })
+	r := &receiver{addr: lis.Addr().String()}
+	r.srv = NewRaftServer(id, func(m *pb.Message) { r.mu.Lock(); r.got = append(r.got, m); r.mu.Unlock() })
 	go func() { _ = r.srv.Serve(lis) }()
 	t.Cleanup(r.srv.Stop)
 	return r
@@ -51,18 +53,21 @@ func heartbeat(to, term uint64) *pb.Message {
 }
 
 // Messages reach the replica they are for, as sent and in order on one link; a message
-// for another replica is dropped by the receiver; after the receiver restarts on the
+// for another replica that reaches this one (here, replica 3 is given replica 2's
+// address by mistake) is dropped by the receiver; after the receiver restarts on the
 // same address, the sender reconnects and messages flow again.
 func TestGRPCTransport(t *testing.T) {
 	r2 := listen(t, 2, "")
-	tr := NewGRPCTransport(map[uint64]string{2: r2.addr})
+	tr := NewGRPCTransport(map[uint64]string{2: r2.addr, 3: r2.addr})
 	defer tr.Close()
 
-	msgs := []*pb.Message{heartbeat(2, 5), heartbeat(2, 6), heartbeat(3, 7)}
+	msgs := []*pb.Message{heartbeat(2, 5), heartbeat(3, 7), heartbeat(2, 6)}
 	tr.Send(msgs)
 	msgs[0].Term = proto.Uint64(99) // Send copied it: a change afterwards does not travel
-	waitFor(t, func() bool { return r2.count() == 2 })
-	time.Sleep(50 * time.Millisecond)
+	waitFor(t, func() bool { return r2.count() >= 2 })
+	// The messages for replica 3 go on a stream of their own; 200 ms gives them time to
+	// arrive, if the receiver let them through.
+	time.Sleep(200 * time.Millisecond)
 	r2.mu.Lock()
 	got := r2.got
 	r2.mu.Unlock()
@@ -101,5 +106,22 @@ func TestGRPCTransportSendNeverBlocks(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("Send of %d messages to an unreachable peer still blocks after 2 s", len(burst))
+	}
+}
+
+// A message carrying an entry of the log's largest size gets through: gRPC's default
+// limit of 4 MiB would refuse it at every try.
+func TestGRPCTransportCarriesTheLargestEntry(t *testing.T) {
+	r2 := listen(t, 2, "")
+	tr := NewGRPCTransport(map[uint64]string{2: r2.addr})
+	defer tr.Close()
+	app := &pb.Message{Type: pb.MessageType_MsgApp.Enum(), From: proto.Uint64(1), To: proto.Uint64(2), Term: proto.Uint64(1),
+		Entries: []*pb.Entry{{Index: proto.Uint64(1), Term: proto.Uint64(1), Type: pb.EntryType_EntryNormal.Enum(), Data: make([]byte, wal.MaxEntryData)}}}
+	tr.Send([]*pb.Message{app})
+	waitFor(t, func() bool { return r2.count() == 1 })
+	r2.mu.Lock()
+	defer r2.mu.Unlock()
+	if got := len(r2.got[0].GetEntries()[0].GetData()); got != wal.MaxEntryData {
+		t.Fatalf("an entry of %d bytes arrived with %d", wal.MaxEntryData, got)
 	}
 }

@@ -13,7 +13,7 @@ import (
 	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
 )
 
-var failSyncAfter = flag.Int64("fault-fail-sync-after", 0, "FAULT INJECTION: fail every sync of the log after this many (0 = never)")
+var failSyncAfter = flag.Int64("fault-fail-sync-after", -1, "FAULT INJECTION: fail every sync of the log after the first this many (-1 = never; 0 = from the first, at the log's open)")
 
 var errInjected = errors.New("injected sync failure (faultinject)")
 
@@ -21,7 +21,7 @@ var errInjected = errors.New("injected sync failure (faultinject)")
 // and every truncation fails: the log can't cut a failed write off, and returns
 // wal.ErrUnsafe.
 func logFS(fs wal.FS) wal.FS {
-	if *failSyncAfter <= 0 {
+	if *failSyncAfter < 0 {
 		return fs
 	}
 	f := &failingFS{FS: fs}

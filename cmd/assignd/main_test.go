@@ -98,21 +98,23 @@ func (r *replica) start(t *testing.T, extra ...string) {
 		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}, extra...)
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
 	cmd.Env = append(os.Environ(), asMain+"=1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL} // gone with the test binary
 	r.out = &syncBuffer{}
 	cmd.Stdout, cmd.Stderr = r.out, r.out
 	if err := cmd.Start(); err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	r.cmd, r.exited = cmd, make(chan struct{})
+	exited := make(chan struct{})
+	r.cmd, r.exited = cmd, exited
 	go func() {
 		r.exitErr = cmd.Wait()
 		cancel()
-		close(r.exited)
+		close(exited)
 	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		<-r.exited
+		<-exited
 	})
 }
 
@@ -178,9 +180,10 @@ func retry[T any](t *testing.T, f func(ctx context.Context) (T, error)) T {
 	}
 }
 
-// Three replicas as processes on 127.0.0.1: an assignment made through one survives
-// the loss of another (killed, SIGKILL), whichever led; the killed one restarts from
-// its log, and a retry of the assign through it returns the first result.
+// Three replicas as processes on 127.0.0.1. An assignment is made through replica 2;
+// replica 1 is killed (SIGKILL), whichever led, and an update goes through the other
+// two; then they are killed too, and all three restart from their logs. A retry of the
+// assign through replica 1 returns the first result, and the update is there.
 func TestThreeReplicas(t *testing.T) {
 	rs := group(t, 3)
 	for _, r := range rs {
@@ -208,11 +211,27 @@ func TestThreeReplicas(t *testing.T) {
 	if again.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK {
 		t.Fatalf("update after the kill: %v", again)
 	}
-	rs[0].start(t)
+	// Now every replica goes down at once, so nothing acknowledged survives in memory:
+	// all three restart from their logs.
+	for _, r := range rs[1:] {
+		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		r.wait(t, 5*time.Second)
+	}
+	for _, r := range rs {
+		r.start(t)
+	}
 	c1 := rs[0].client(t)
 	retried := retry(t, func(ctx context.Context) (*geov1.AssignResponse, error) { return c1.Assign(ctx, req) })
 	if !retried.GetResult().GetRetried() || retried.GetResult().GetAssignment().GetId() != first.GetResult().GetAssignment().GetId() {
-		t.Fatalf("the retried assign through the restarted replica: %v; the first: %v", retried, first)
+		t.Fatalf("the retried assign after every replica restarted: %v; the first: %v", retried, first)
+	}
+	v2 := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
+		return c1.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "v2", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
+	})
+	if v2.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_STALE_SEQ {
+		t.Fatalf("the update made while replica 1 was down, sent again after the restart: %v, want STALE_SEQ (it was applied)", v2)
 	}
 	for _, r := range rs {
 		if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -244,6 +263,13 @@ func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
+	link := dir + "/shm"
+	if err := os.Symlink("/dev/shm", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := notAVolumeRoot(link); err == nil {
+		t.Errorf("%s, a link to the root of a file system, was accepted", link)
+	}
 	for _, ok := range []string{dir, dir + "/wal"} {
 		if err := notAVolumeRoot(ok); err != nil {
 			t.Errorf("%s: %v", ok, err)

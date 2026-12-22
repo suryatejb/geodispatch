@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -35,6 +36,32 @@ func TestFaultInjectionUnsafeLogExitsThroughTheMarker(t *testing.T) {
 		break
 	}
 	if code := r.wait(t, time.Second); code != 2 || !strings.Contains(r.out.String(), "keeps it closed until the machine restarts") {
+		t.Fatalf("exit %d, want 2 with the marker written; output:\n%s", code, r.out)
+	}
+	r.start(t)
+	if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), "restart the machine") {
+		t.Fatalf("the restart in the same boot: exit %d, want a refusal; output:\n%s", code, r.out)
+	}
+}
+
+// The same, when the log fails as it is opened: a replica restarted with every sync
+// failing gets wal.ErrUnsafe from the sync of what it read, exits through the marker,
+// and is refused in the same boot.
+func TestFaultInjectionUnsafeOpenExitsThroughTheMarker(t *testing.T) {
+	r := group(t, 1)[0]
+	r.start(t, "-new")
+	c := r.client(t)
+	retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
+		return c.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "v", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
+	})
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.wait(t, 15*time.Second); code != 0 {
+		t.Fatalf("exit %d after SIGTERM; output:\n%s", code, r.out)
+	}
+	r.start(t, "-fault-fail-sync-after", "0")
+	if code := r.wait(t, 10*time.Second); code != 2 || !strings.Contains(r.out.String(), "keeps it closed until the machine restarts") {
 		t.Fatalf("exit %d, want 2 with the marker written; output:\n%s", code, r.out)
 	}
 	r.start(t)
