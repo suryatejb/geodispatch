@@ -1864,7 +1864,9 @@ Its nits, all fixed:
 - a doc comment is back on its test;
 - one error had a "wal:" prefix the other rule errors lack, and no longer has it.
 
-Seven faults for these new checks, each run on a clean copy of the fixed commit, are in
-`evidence/2026-12-22/proofs-pr12-review`.
+Seven faults for these new checks were each caught on a clean copy of `5ccdaec`
+(`evidence/2026-12-22/proofs-pr12-review`). One of them showed that four of the checks
+still said "was accepted" when another rule had refused the call; they now print the
+error, and the seven were caught again on `550c0c2` (`proofs-pr12-review-b`).
 
 The whole package's tests pass with the race detector, and lint finds nothing.
