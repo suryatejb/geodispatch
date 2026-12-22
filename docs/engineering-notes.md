@@ -2705,8 +2705,9 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   - Both sides send keepalives (every 10 s, 5 s to answer), so a stream to a peer
     that vanished without closing it ends.
   - A message may be up to `MaxMessage`: the log's largest entry (or Raft's batch
-    limit, if that were larger) plus 1 MiB. Raft batches entries in a message up to
-    its batch limit of 1 MiB, and always sends at least one. gRPC's default of 4 MiB
+    limit, if that were larger) plus 1 MiB. Raft batches entries in a message while
+    they fit in its batch limit of 1 MiB, and always sends at least one: a message's
+    entries hold at most the larger of one entry and 1 MiB. gRPC's default of 4 MiB
     would refuse a large entry at every try.
   - `Send` copies each message and never blocks: when a peer's queue is full, the
     message is dropped as a lost message would be. The queues hold at most 1,024
@@ -2716,12 +2717,18 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   1. It reads its flags: `-id`, `-peers` (no default), `-listen` (default
      `127.0.0.1:50061`), `-data`, `-tmpfs-dir` (default `/dev/shm/geodispatch`),
      `-new`, `-tick` and `-expire-every`. It checks that `-id` is one of `-peers`,
-     that each peer is `id=host:port`, and that `-data` is absolute. Nothing checks
+     that each peer is `id=host:port` with a host (an empty one would listen on every
+     interface) and a port number, and that `-data` is absolute. Nothing checks
      that the addresses are on 127.0.0.1: the tests pass only 127.0.0.1 addresses.
   2. It follows any symbolic links in the log directory's path, then refuses it if it
-     is not on a local disk (a network or user-space file system: NFS, SMB, CIFS, 9P,
-     FUSE, Ceph, AFS, Lustre, Coda, by statfs's magic number), or if it is the root of
-     a file system (a different device from its parent, or the same directory). The
+     is not on a local disk, or if it is the root of a file system (a different device
+     from its parent, or the same directory). Not a local disk means, by statfs's magic
+     number: a memory file system (tmpfs, ramfs), whose files no power cut leaves; a
+     network one (NFS, SMB, CIFS, SMB2, 9P, Ceph, AFS, kAFS, Lustre, Coda, GPFS); a
+     shared-disk cluster one (OCFS2, GFS2); or a user-space or hypervisor-shared one
+     (FUSE, vboxsf). The state directory, which holds the rules file and the marker's
+     copy on disk, must be on a local disk too. A file system not in that list (ext4,
+     XFS, btrfs, overlay, among others) is accepted. The
      second also refuses, conservatively, a directory bind-mounted from another file
      system and a btrfs subvolume; a bind mount within one file system is accepted.
   3. It reads the boot ID and runs the marker's `Check`, keeping its lock until exit.
@@ -2731,13 +2738,15 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   It exits with status 0 after SIGINT or SIGTERM and with 1 for any other failure, a
   bad flag included, except that a replica whose log failed unsafely
   (`wal.ErrUnsafe`, from `Start`, from the running replica or from closing its log)
-  always exits through the marker, with status 2.
-  - When the running replica fails that way, the marker is written at once, before
-    the servers are stopped or the log closed, which could hang on a failed disk.
-  - Every other exit after `Start` goes through `stopReplica`, which checks for it, so
-    a signal that arrives at the same moment as the failure cannot hide it.
-  - Go's runtime also exits with 2 after a panic, which prints `panic:` and writes no
-    marker: the status alone does not say the marker was written.
+  always exits through the marker, with status 3 (`bootmark.ExitStatus`).
+  - Status 3 is used by nothing else: the flag package exits with 2 for a bad flag
+    (here, 1) and Go's runtime with 2 after a panic.
+  - Once the replica's main loop ends, whatever ended it, a failure already known is
+    sent to the marker first, before the servers are stopped or the log closed,
+    which could hang on a failed disk.
+  - Every exit after `Start` goes through `stopReplica`, which checks the replica's
+    error before stopping it and again after, so a signal that arrives at the same
+    moment as the failure cannot hide it.
 
 ### Decisions the AI tool made, for me to confirm
 
@@ -2774,19 +2783,20 @@ marker when the log returns `wal.ErrUnsafe`. An AI tool wrote it
   are refused; a directory inside a volume, one not made yet, and a symlink placed in
   `/dev/shm` that points inside a volume are accepted.
 - `TestLogDirNotOnALocalDiskIsRefused`: a file system with the magic number of NFS,
-  CIFS, SMB2, SMB, 9P or FUSE is refused; ext4, XFS and tmpfs are accepted; the test's
-  own temporary directory is accepted.
+  CIFS, SMB2, SMB, 9P, FUSE, tmpfs, ramfs or OCFS2 is refused, for the log's
+  directory and the state's; ext4, XFS, btrfs and overlay are accepted; the test's own
+  temporary directory is accepted; the directory checked is the one a link points to.
 - `TestStopRoutesUnsafeThroughTheMarker`: `stopReplica` sends a failed log to the
-  marker for a signal at the moment of the failure and for a failure as the log
-  closes, and not otherwise.
+  marker for a signal at the moment of the failure (before stopping the replica) and
+  for a failure as the log closes, and not otherwise.
 - Two tests need the `faultinject` build tag, which CI's fault-injection job uses.
   - `TestFaultInjectionUnsafeLogExitsThroughTheMarker`: the running replica's log
     syncs fail after 8, and so does cutting the failed bytes off. The replica exits
-    with 2 and says the marker keeps the log closed; its output shows that the running
+    with 3 and says the marker keeps the log closed; its output shows that the running
     replica failed, and that it did not stop its servers first. Started again in the
     same boot, it refuses before it opens the log.
   - `TestFaultInjectionUnsafeOpenExitsThroughTheMarker`: a replica whose log fails
-    unsafely while `Start` opens it exits with 2 the same way, before it serves, and
+    unsafely while `Start` opens it exits with 3 the same way, before it serves, and
     is refused after.
 - `TestEveryCodeAndStateIsMapped`: every result code and assignment state of
   `internal/assign` has its own value in the API, none `UNSPECIFIED`.
@@ -2849,13 +2859,14 @@ and 5 nits.
    closed: on a failed disk, stopping could hang until a kill, and the restart would
    find no marker. Fixed: written at once.
 2. **Status 2 also came from a bad flag**, and comes from a Go panic. Fixed for flags
-   (status 1, `TestBadFlagExitsWith1`); the panic's is noted above.
+   (status 1, `TestBadFlagExitsWith1`); after the third review, the marker has its
+   own status, 3.
 3. **The two fault tests did not show which path failed.** Fixed: the first checks
    that the running replica failed; the second that the replica never served.
 4. **The first review's fix had no test.** Fixed: `stopReplica` and
    `TestStopRoutesUnsafeThroughTheMarker`.
 5. **`MaxMessage` allowed for one entry, not a batch.** Answered and made explicit:
-   Raft batches only up to 1 MiB beyond the first entry, and `MaxMessage` now follows
+   a message's entries hold at most the larger of one entry and 1 MiB, and `MaxMessage` now follows
    both limits.
 6. **The `UNSPECIFIED` status had no test.** Fixed: `TestUnnamedStatusIsRefused`;
    the state mapping also checks that nothing follows `Expired`.
@@ -2876,6 +2887,39 @@ and 5 nits.
 13. **`Pdeathsig` follows the thread that started the replica, and `/dev/shm` test
     directories outlive a test binary that is killed** (nits). Answered: an early kill
     fails a test loudly; the directories are removed by every test that ends.
+
+### After the third review
+
+A third independent review found one conditional blocker, 3 points to fix and 8 nits.
+
+1. **No planted-fault evidence for the checks added after the second review** (the
+   conditional blocker). Answered: the evidence was being made outside the diff; see
+   "Planted faults" below.
+2. **The marker was first only when the main loop ended through the replica's
+   failure**: a signal that won the race stopped the servers and the replica first.
+   Fixed: after the loop, whatever ended it, and in `stopReplica` before `Stop`.
+3. **Status 2 still meant both the marker and a panic.** Fixed: status 3.
+4. **tmpfs and ramfs were accepted, and some network and cluster file systems were
+   missing; the state directory was not checked.** Fixed, as above. A deny list is
+   kept rather than an allow list, so that a local file system not named (say, F2FS)
+   is not refused.
+5. **The batching wording** (nit): fixed above.
+6. **A dangling link is taken as not made yet** (nit). Answered: the log's directory
+   is then made by following the link, and fails there if the target can't be made.
+7. **The directory tests checked only that something refused** (nit): fixed; they
+   check which check refused.
+8. **A stream to a peer that restarted loses the first message sent into it, and a
+   client that can't be made ends silently** (nit). Answered: Raft resends what it
+   needs (a lost message is a fault the protocol handles); `-peers` checks the
+   addresses that would make the client fail.
+9. **`-peers` accepted `:5001`** (nit): fixed.
+10. **The API keeps gRPC's 4 MiB limit** (nit): the API's comment now says a request
+    over it is refused with `RESOURCE_EXHAUSTED`, not to be retried.
+11. **`TestThreeReplicas` can fail wrongly** if an update times out after it was
+    applied and its retry gets `STALE_SEQ` (nit). Answered: it can fail on a correct
+    replica, never pass on a wrong one; it has not happened in the runs so far.
+12. **An `Assign` without a key** (nit). Answered: the state machine already refuses
+    it as `INVALID`; the API's comment was wrong and is fixed.
 
 ### Not yet
 

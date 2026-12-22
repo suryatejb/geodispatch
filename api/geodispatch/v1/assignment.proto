@@ -11,11 +11,13 @@ option go_package = "github.com/suryatejb/geodispatch/api/geodispatch/v1;geodisp
 //
 // A call that ends with UNAVAILABLE, DEADLINE_EXCEEDED or CANCELED may still be
 // applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend.
-// An Assign or Complete retried with the same idempotency key returns the first
-// result, with retried set (an Assign without a key, retried after it was applied,
-// gets CONFLICT: the vehicle is taken); a Renew retried only moves the lease's end to
-// a lease after the retry's time, never further; an UpdateVehicle retried with the same
-// seq answers STALE_SEQ if the first was applied.
+// An Assign needs an idempotency key (one without is INVALID), and a Complete may have
+// one; retried with the same key, either returns the first result, with retried set.
+// (A Complete without a key, retried after it was applied, gets NOT_ACTIVE.) A Renew retried
+// only moves the lease's end to a lease after the retry's time, never further. A
+// request over gRPC's 4 MiB limit is refused with RESOURCE_EXHAUSTED: do not retry it.
+// An UpdateVehicle retried with the same seq answers STALE_SEQ if the first was
+// applied.
 service AssignmentService {
   // UpdateVehicle records a vehicle's own status, available or offline, at seq. An
   // update whose seq is not above the last one applied changes nothing.

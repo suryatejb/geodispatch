@@ -101,7 +101,7 @@ func TestParsePeers(t *testing.T) {
 		t.Fatalf("%v, %v", got, err)
 	}
 	for _, bad := range []string{"", "1=127.0.0.1", "1=127.0.0.1:5001,2=", "0=127.0.0.1:5001", "x=127.0.0.1:5001",
-		"1=127.0.0.1:5001,1=127.0.0.1:5002", "1:127.0.0.1:5001"} {
+		"1=127.0.0.1:5001,1=127.0.0.1:5002", "1:127.0.0.1:5001", "1=:5001", "1=h:abc", "1=h:0"} {
 		if got, err := parsePeers(bad); err == nil {
 			t.Errorf("%q was accepted: %v", bad, got)
 		}

@@ -8,6 +8,19 @@ import (
 	"syscall"
 )
 
+// checkDataDirs checks the log's directory with checkLogDir, and refuses a state
+// directory (the rules file and the marker's copy on disk) that is not on a local disk.
+func checkDataDirs(logDir, stateDir string) error {
+	if err := checkLogDir(logDir); err != nil {
+		return err
+	}
+	_, existing, err := resolve(stateDir)
+	if err != nil {
+		return err
+	}
+	return onALocalDisk(existing)
+}
+
 // checkLogDir refuses a log directory that is not on a local disk, or that is the root
 // of a file system. Symbolic links are followed first, so the checks apply to where
 // the log really is. A directory that does not exist yet is checked through the
@@ -64,12 +77,16 @@ func notAVolumeRoot(dir string) error {
 	return nil
 }
 
-// notLocal names the file systems the log refuses, by statfs(2) magic number: network
-// file systems and user-space (FUSE) ones, whose rules for syncing files and
-// directories, and for flock(2), are not a local disk's.
+// notLocal names the file systems the log refuses, by statfs(2) magic number: memory
+// file systems, whose files no power cut leaves; network file systems, shared-disk
+// cluster file systems, and user-space (FUSE) or hypervisor-shared ones, whose rules
+// for syncing files and directories, and for flock(2), are not a local disk's.
 var notLocal = map[uint32]string{
+	0x01021994: "tmpfs", 0x858458f6: "ramfs",
 	0x6969: "NFS", 0x517b: "SMB", 0xff534d42: "CIFS", 0xfe534d42: "SMB2", 0x01021997: "9P",
-	0x65735546: "FUSE", 0x00c36400: "Ceph", 0x5346414f: "AFS", 0x0bd00bd0: "Lustre", 0x73757245: "Coda",
+	0x00c36400: "Ceph", 0x5346414f: "AFS", 0x6b414653: "kAFS", 0x0bd00bd0: "Lustre", 0x73757245: "Coda",
+	0x47504653: "GPFS", 0x7461636f: "OCFS2", 0x01161970: "GFS2",
+	0x65735546: "FUSE", 0x786f4256: "vboxsf",
 }
 
 // fsType returns the statfs(2) magic number of the file system dir is on.

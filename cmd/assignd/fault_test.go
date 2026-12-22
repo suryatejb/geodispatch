@@ -10,6 +10,7 @@ import (
 	"time"
 
 	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
+	"github.com/suryatejb/geodispatch/internal/raftnode/bootmark"
 )
 
 // A replica whose log fails so that its state on disk is unknown (wal.ErrUnsafe: a
@@ -35,8 +36,8 @@ func TestFaultInjectionUnsafeLogExitsThroughTheMarker(t *testing.T) {
 		}
 		break
 	}
-	if code := r.wait(t, time.Second); code != 2 || !strings.Contains(r.out.String(), "keeps it closed until the machine restarts") {
-		t.Fatalf("exit %d, want 2 with the marker written; output:\n%s", code, r.out)
+	if code := r.wait(t, time.Second); code != bootmark.ExitStatus || !strings.Contains(r.out.String(), "keeps it closed until the machine restarts") {
+		t.Fatalf("exit %d, want bootmark.ExitStatus with the marker written; output:\n%s", code, r.out)
 	}
 	// The running replica failed, not its start; and the marker was written before the
 	// servers and the log were stopped.
@@ -66,8 +67,8 @@ func TestFaultInjectionUnsafeOpenExitsThroughTheMarker(t *testing.T) {
 		t.Fatalf("exit %d after SIGTERM; output:\n%s", code, r.out)
 	}
 	r.start(t, "-fault-fail-sync-after", "0")
-	if code := r.wait(t, 10*time.Second); code != 2 || !strings.Contains(r.out.String(), "keeps it closed until the machine restarts") {
-		t.Fatalf("exit %d, want 2 with the marker written; output:\n%s", code, r.out)
+	if code := r.wait(t, 10*time.Second); code != bootmark.ExitStatus || !strings.Contains(r.out.String(), "keeps it closed until the machine restarts") {
+		t.Fatalf("exit %d, want bootmark.ExitStatus with the marker written; output:\n%s", code, r.out)
 	}
 	if strings.Contains(r.out.String(), "assignd: id=") {
 		t.Fatalf("the replica started, so its log failed after Start, not in it; output:\n%s", r.out)

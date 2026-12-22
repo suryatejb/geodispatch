@@ -61,7 +61,7 @@ func defineFlags(fs *flag.FlagSet) *options {
 
 func main() {
 	o := defineFlags(flag.CommandLine)
-	// A bad flag exits with 1 like any other refusal: status 2 is the marker's.
+	// A bad flag exits with 1 like any other refusal.
 	flag.CommandLine.Init(os.Args[0], flag.ContinueOnError)
 	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -80,8 +80,7 @@ func parsePeers(s string) (map[uint64]string, error) {
 	for _, p := range strings.Split(s, ",") {
 		k, addr, ok := strings.Cut(strings.TrimSpace(p), "=")
 		id, err := strconv.ParseUint(k, 10, 64)
-		_, _, hpErr := net.SplitHostPort(addr)
-		if !ok || err != nil || id == 0 || hpErr != nil {
+		if !ok || err != nil || id == 0 || !hostPort(addr) {
 			return nil, fmt.Errorf("-peers: %q is not id=host:port", p)
 		}
 		if _, dup := peers[id]; dup {
@@ -92,9 +91,20 @@ func parsePeers(s string) (map[uint64]string, error) {
 	return peers, nil
 }
 
-// run returns the exit status: 0 after a signal, 2 after wal.ErrUnsafe (the marker
-// written), 1 for anything else. (Go's runtime also exits with 2 after a panic, which
-// prints "panic:" and writes no marker.)
+// hostPort reports whether addr is host:port with a host (an empty one would listen on
+// every interface) and a port number.
+func hostPort(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || strings.ContainsAny(host, " \t") {
+		return false
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n > 0
+}
+
+// run returns the exit status: 0 after a signal, bootmark.ExitStatus (3) after
+// wal.ErrUnsafe (the marker written), 1 for anything else. (Go's runtime exits with 2
+// after a panic.)
 func run(ctx context.Context, o options) int {
 	logf := log.New(os.Stderr, fmt.Sprintf("assignd %d: ", o.id), log.LstdFlags|log.Lmicroseconds).Printf
 	peers, err := parsePeers(o.peers)
@@ -111,7 +121,7 @@ func run(ctx context.Context, o options) int {
 		return 1
 	}
 	logDir, stateDir := filepath.Join(o.data, "wal"), filepath.Join(o.data, "state")
-	if err := checkLogDir(logDir); err != nil {
+	if err := checkDataDirs(logDir, stateDir); err != nil {
 		logf("%v", err)
 		return 1
 	}
@@ -186,13 +196,13 @@ func run(ctx context.Context, o options) int {
 		status = 1
 	case <-n.Done():
 		logf("the replica stopped: %v", n.Err())
-		if errors.Is(n.Err(), wal.ErrUnsafe) {
-			// The marker first, before anything else touches the log or the disk:
-			// stopping the servers and closing the log could hang on a failed disk,
-			// and a kill then must find the marker written.
-			return unsafe(n.Err())
-		}
 		status = 1
+	}
+	// Whichever case won, a log that failed unsafely gets the marker first, before
+	// anything else touches the log or the disk: stopping the servers and closing the
+	// log could hang on a failed disk, and a kill then must find the marker written.
+	if cause := n.Err(); errors.Is(cause, wal.ErrUnsafe) {
+		return unsafe(cause)
 	}
 	apiSrv.Stop()
 	raftSrv.Stop()
@@ -209,11 +219,15 @@ type stopper interface {
 
 // stopReplica stops r and returns the exit status: status, unless closing the log
 // failed (1). Whatever the reason to stop, a replica whose log failed unsafely, as it
-// ran or as it closed, exits through unsafe (the marker): a signal that came at the
-// same moment as the failure must not hide it.
+// ran or as it closed, exits through unsafe (the marker), before Stop when the failure
+// is already known: a signal that came at the same moment as the failure must not hide
+// it.
 func stopReplica(r stopper, status int, unsafe func(error) int, logf func(string, ...any)) int {
+	if early := r.Err(); errors.Is(early, wal.ErrUnsafe) {
+		return unsafe(early) // before Stop, which could hang on the failed disk
+	}
 	stopErr := r.Stop()
-	cause := r.Err()
+	cause := r.Err() // the replica may have failed as it stopped
 	if !errors.Is(cause, wal.ErrUnsafe) && errors.Is(stopErr, wal.ErrUnsafe) {
 		cause = stopErr
 	}

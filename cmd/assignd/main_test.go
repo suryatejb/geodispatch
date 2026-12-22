@@ -260,8 +260,8 @@ func TestLostLogRefusesTheStart(t *testing.T) {
 // the log refuse to open; inside one, or not made yet, it may. Links are followed.
 func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
 	for _, root := range []string{"/", "/dev/shm"} {
-		if err := checkLogDir(root); err == nil {
-			t.Errorf("%s, the root of a file system, was accepted", root)
+		if err := notAVolumeRoot(root); err == nil || !strings.Contains(err.Error(), "root of a file system") {
+			t.Errorf("%s, the root of a file system: %v", root, err)
 		}
 	}
 	dir := t.TempDir()
@@ -271,6 +271,11 @@ func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
 	}
 	if err := checkLogDir(link); err == nil {
 		t.Errorf("%s, a link to the root of a file system, was accepted", link)
+	}
+	defer func(old func(string) (uint32, error)) { fsType = old }(fsType)
+	fsType = func(string) (uint32, error) { return 0xef53, nil } // ext4: only the root check refuses
+	if err := checkLogDir(link); err == nil || !strings.Contains(err.Error(), "root of a file system") {
+		t.Errorf("%s, a link to the root of a file system: %v", link, err)
 	}
 	// A link to a directory inside a file system is accepted, though the link itself
 	// sits elsewhere: here, inside /dev/shm, a file system whose root is refused.
@@ -298,11 +303,31 @@ func TestLogDirNotOnALocalDiskIsRefused(t *testing.T) {
 		magic uint32
 		ok    bool
 	}{{0x6969, false}, {0xff534d42, false}, {0xfe534d42, false}, {0x517b, false}, {0x01021997, false}, {0x65735546, false},
-		{0xef53, true} /* ext4 */, {0x58465342, true} /* xfs */, {0x01021994, true} /* tmpfs */} {
-		fsType = func(string) (uint32, error) { return c.magic, nil }
-		if err := checkLogDir(dir + "/wal"); (err == nil) != c.ok {
+		{0x01021994, false} /* tmpfs */, {0x858458f6, false} /* ramfs */, {0x7461636f, false}, /* OCFS2 */
+		{0xef53, true} /* ext4 */, {0x58465342, true} /* xfs */, {0x9123683e, true} /* btrfs */, {0x794c7630, true} /* overlay */} {
+		var asked []string
+		fsType = func(d string) (uint32, error) { asked = append(asked, d); return c.magic, nil }
+		err := checkDataDirs(dir+"/wal", dir+"/state")
+		if (err == nil) != c.ok || !c.ok && !strings.Contains(err.Error(), "not a local disk") {
 			t.Errorf("a file system with magic %#x: %v, want accepted %v", c.magic, err, c.ok)
 		}
+		if c.ok && len(asked) != 2 {
+			t.Errorf("the file system was asked of %v, want the log's and the state's directories", asked)
+		}
+	}
+	// The directory asked is the one the log will be in, links followed.
+	fsType = func(d string) (uint32, error) {
+		if d != dir {
+			return 0, fmt.Errorf("asked of %s, want %s", d, dir)
+		}
+		return 0xef53, nil
+	}
+	link := t.TempDir() + "/link"
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkLogDir(link + "/wal"); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -315,9 +340,12 @@ func TestBadFlagExitsWith1(t *testing.T) {
 	}
 }
 
-type fakeReplica struct{ stopErr, err error }
+type fakeReplica struct {
+	stopErr, err error
+	stopped      *bool
+}
 
-func (f fakeReplica) Stop() error { return f.stopErr }
+func (f fakeReplica) Stop() error { *f.stopped = true; return f.stopErr }
 func (f fakeReplica) Err() error  { return f.err }
 
 // Every exit after Start goes through stopReplica, which sends a log that failed
@@ -332,18 +360,23 @@ func TestStopRoutesUnsafeThroughTheMarker(t *testing.T) {
 		marker       bool
 	}{
 		{"a signal, nothing failed", fakeReplica{}, 0, 0, false},
-		{"a signal as the log failed", fakeReplica{err: fmt.Errorf("%w: %w", raftnode.ErrStopped, unsafe)}, 0, 2, true},
-		{"the log failed as it closed", fakeReplica{stopErr: unsafe}, 0, 2, true},
+		{"a signal as the log failed", fakeReplica{err: fmt.Errorf("%w: %w", raftnode.ErrStopped, unsafe)}, 0, 3, true},
+		{"the log failed as it closed", fakeReplica{stopErr: unsafe}, 0, 3, true},
 		{"the replica stopped for another reason", fakeReplica{err: raftnode.ErrBadEntry}, 1, 1, false},
 		{"closing the log failed otherwise", fakeReplica{stopErr: errors.New("close")}, 0, 1, false},
 	} {
-		called := false
+		called, stopped := false, false
+		c.r.stopped = &stopped
 		got := stopReplica(c.r, c.status, func(err error) int {
 			if !errors.Is(err, wal.ErrUnsafe) {
 				t.Errorf("%s: the marker got %v", c.name, err)
 			}
+			// A failure known before stopping gets the marker before Stop.
+			if c.r.err != nil && stopped {
+				t.Errorf("%s: the replica was stopped before the marker was written", c.name)
+			}
 			called = true
-			return 2
+			return 3
 		}, func(string, ...any) {})
 		if got != c.want || called != c.marker {
 			t.Errorf("%s: status %d, marker %v; want %d, %v", c.name, got, called, c.want, c.marker)
