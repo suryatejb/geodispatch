@@ -28,9 +28,12 @@ const (
 //
 // LocationService is the write path: it feeds vehicle positions to the spatial index.
 type LocationServiceClient interface {
-	// UpdateLocations applies a batch of updates. Updates are independent: a bad one is
-	// reported in the response and does not affect the others. Sending a batch again is
-	// safe, because an update whose seq is not newer than the stored one changes nothing.
+	// UpdateLocations applies a batch of at most 1,000 updates, in the order given; a
+	// larger batch is refused with INVALID_ARGUMENT. A bad update is reported in the
+	// response and does not stop the others. Two updates for the same vehicle in one batch
+	// are applied in order, so the later one wins only if its seq is higher. Sending a
+	// batch again is safe, because an update whose seq is not newer than the stored one
+	// changes nothing.
 	UpdateLocations(ctx context.Context, in *UpdateLocationsRequest, opts ...grpc.CallOption) (*UpdateLocationsResponse, error)
 }
 
@@ -58,9 +61,12 @@ func (c *locationServiceClient) UpdateLocations(ctx context.Context, in *UpdateL
 //
 // LocationService is the write path: it feeds vehicle positions to the spatial index.
 type LocationServiceServer interface {
-	// UpdateLocations applies a batch of updates. Updates are independent: a bad one is
-	// reported in the response and does not affect the others. Sending a batch again is
-	// safe, because an update whose seq is not newer than the stored one changes nothing.
+	// UpdateLocations applies a batch of at most 1,000 updates, in the order given; a
+	// larger batch is refused with INVALID_ARGUMENT. A bad update is reported in the
+	// response and does not stop the others. Two updates for the same vehicle in one batch
+	// are applied in order, so the later one wins only if its seq is higher. Sending a
+	// batch again is safe, because an update whose seq is not newer than the stored one
+	// changes nothing.
 	UpdateLocations(context.Context, *UpdateLocationsRequest) (*UpdateLocationsResponse, error)
 	mustEmbedUnimplementedLocationServiceServer()
 }

@@ -11,8 +11,8 @@ breaking:
   # The stricter FILE set would also ban that, to protect generated source code used in
   # other repositories; all the code generated from this API lives in this one.
   #
-  # WIRE_JSON looks only at messages, so removing a method or a service (which breaks an
-  # old client just as badly) is added by name.
+  # WIRE_JSON covers messages, fields and enums, but not the removal of a method or a
+  # service, which breaks an old client just as badly; those two rules are added by name.
   use:
     - WIRE_JSON
     - RPC_NO_DELETE

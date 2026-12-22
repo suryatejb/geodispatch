@@ -3,6 +3,10 @@
 // checking nothing, so here it counts as a failure. Tests that are too slow for every
 // run use build tags instead of t.Skip.
 //
+// "No test ran" is judged over the whole run, not per package, because CI also runs
+// filtered subsets (-run) in which most packages match nothing. A package whose TestMain
+// returns without calling m.Run therefore isn't caught here; none of ours has a TestMain.
+//
 //	go test -json ./... | go run ./tools/testgate
 package main
 
