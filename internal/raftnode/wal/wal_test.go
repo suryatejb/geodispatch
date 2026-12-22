@@ -350,38 +350,35 @@ func TestDamageIsRefused(t *testing.T) {
 		t.Fatalf("want at least 3 segments for this test, got %d", n)
 	}
 	snap := dir + "/" + snapFile(Snap{Index: 4, Term: 1})
+	// Each case names the file a person must look at, which the error must name too;
+	// "" only where no one file is to blame.
+	built := segs(build())
+	first, second, last := filepath.Base(built[0]), filepath.Base(built[1]), filepath.Base(built[len(built)-1])
 	cases := map[string]struct {
 		damage func(f *crashFS)
 		want   error
+		names  string
 	}{
-		"byte flipped in an older segment": {func(f *crashFS) { f.live[segs(f)[0]].data[30] ^= 1 }, errDamagedFrame},
+		"byte flipped in an older segment": {func(f *crashFS) { f.live[segs(f)[0]].data[30] ^= 1 }, errDamagedFrame, first},
 		"older segment cut short": {func(f *crashFS) {
 			n := f.live[segs(f)[0]]
 			n.data = n.data[:len(n.data)-3]
-		}, errDamagedFrame},
-		"older segment empty":      {func(f *crashFS) { f.live[segs(f)[1]].data = nil }, errEmptySegment},
-		"byte flipped mid-segment": {func(f *crashFS) { lastSeg(f).data[frameHeader+2] ^= 1 }, errFrameBeforeValid},
+		}, errDamagedFrame, first},
+		"older segment empty":      {func(f *crashFS) { f.live[segs(f)[1]].data = nil }, errEmptySegment, second},
+		"byte flipped mid-segment": {func(f *crashFS) { lastSeg(f).data[frameHeader+2] ^= 1 }, errFrameBeforeValid, last},
 		"frame length huge": {func(f *crashFS) {
 			copy(lastSeg(f).data, []byte{0xff, 0xff, 0xff, 0xff})
-		}, errFrameBeforeValid},
-		"segment missing":        {func(f *crashFS) { delete(f.live, segs(f)[1]) }, errMissingSegment},
-		"unknown file":           {func(f *crashFS) { f.live[dir+"/notes.txt"] = &inode{} }, errUnexpectedFile},
-		"unknown temporary file": {func(f *crashFS) { f.live[dir+"/notes.tmp"] = &inode{} }, errUnexpectedFile},
-		"snapshot damaged":       {func(f *crashFS) { f.live[snap].data[5] ^= 1 }, errSnapshotChecksum},
-		"snapshot missing":       {func(f *crashFS) { delete(f.live, snap) }, errSnapshotUnreadable},
+		}, errFrameBeforeValid, last},
+		"segment missing":        {func(f *crashFS) { delete(f.live, segs(f)[1]) }, errMissingSegment, second},
+		"unknown file":           {func(f *crashFS) { f.live[dir+"/notes.txt"] = &inode{} }, errUnexpectedFile, "notes.txt"},
+		"unknown temporary file": {func(f *crashFS) { f.live[dir+"/notes.tmp"] = &inode{} }, errUnexpectedFile, "notes.tmp"},
+		"snapshot damaged":       {func(f *crashFS) { f.live[snap].data[5] ^= 1 }, errSnapshotChecksum, filepath.Base(snap)},
+		"snapshot missing":       {func(f *crashFS) { delete(f.live, snap) }, errSnapshotUnreadable, filepath.Base(snap)},
 		"snapshots but no segment": {func(f *crashFS) {
 			for _, s := range segs(f) {
 				delete(f.live, s)
 			}
-		}, errSnapsWithoutSegment},
-	}
-	// The file a person must look at, named in the error.
-	named := map[string]string{
-		"unknown file":                     "notes.txt",
-		"unknown temporary file":           "notes.tmp",
-		"snapshot damaged":                 filepath.Base(snap),
-		"byte flipped in an older segment": filepath.Base(segs(build())[0]),
-		"segment missing":                  filepath.Base(segs(build())[1]),
+		}, errSnapsWithoutSegment, ""},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -392,8 +389,8 @@ func TestDamageIsRefused(t *testing.T) {
 			if !errors.Is(err, ErrCorrupt) || !errors.Is(err, c.want) {
 				t.Errorf("Open: %v, want ErrCorrupt and %v", err, c.want)
 			}
-			if w, ok := named[name]; ok && (err == nil || !strings.Contains(err.Error(), w)) {
-				t.Errorf("Open: %v; the error does not name %s", err, w)
+			if c.names != "" && (err == nil || !strings.Contains(err.Error(), c.names)) {
+				t.Errorf("Open: %v; the error does not name %s", err, c.names)
 			}
 			// What a person needs to repair the replica is left as it was.
 			if !reflect.DeepEqual(f.dump(), before) {
@@ -1366,7 +1363,10 @@ func TestFrameWithoutRecordsAndClosedLog(t *testing.T) {
 	if err := l.Save(HardState{Term: 1}, nil); !errors.Is(err, errClosed) || errors.Is(err, ErrCorrupt) || errors.Is(err, ErrUnsafe) {
 		t.Errorf("Save after Close: %v, want errClosed alone", err)
 	}
-	if err := l.SaveSnapshot(Snap{Index: 1, Term: 1}, nil); !errors.Is(err, errClosed) {
-		t.Errorf("SaveSnapshot after Close: %v, want errClosed", err)
+	if err := l.SaveSnapshot(Snap{Index: 1, Term: 1}, nil); !errors.Is(err, errClosed) || errors.Is(err, ErrCorrupt) || errors.Is(err, ErrUnsafe) {
+		t.Errorf("SaveSnapshot after Close: %v, want errClosed alone", err)
+	}
+	if err := l.Compact(); !errors.Is(err, errClosed) || errors.Is(err, ErrCorrupt) || errors.Is(err, ErrUnsafe) {
+		t.Errorf("Compact after Close: %v, want errClosed alone", err)
 	}
 }

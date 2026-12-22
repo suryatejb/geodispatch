@@ -211,23 +211,23 @@ func classify(names []string) (segs []uint64, snaps []Snap, tmps []string, err e
 		case strings.HasSuffix(name, tmpSuffix):
 			// Only the log's own: a segment's or a snapshot's name, then the suffix.
 			if _, _, _, err := classify([]string{strings.TrimSuffix(name, tmpSuffix)}); err != nil || strings.Count(name, tmpSuffix) > 1 {
-				return nil, nil, nil, fmt.Errorf("%w: %w %s", ErrCorrupt, errUnexpectedFile, name)
+				return nil, nil, nil, fmt.Errorf("%w: %w: %s", ErrCorrupt, errUnexpectedFile, name)
 			}
 			tmps = append(tmps, name)
 		case strings.HasSuffix(name, segSuffix):
 			seq, err := strconv.ParseUint(strings.TrimSuffix(name, segSuffix), 16, 64)
 			if err != nil || name != segName(seq) {
-				return nil, nil, nil, fmt.Errorf("%w: %w %s", ErrCorrupt, errUnexpectedFile, name)
+				return nil, nil, nil, fmt.Errorf("%w: %w: %s", ErrCorrupt, errUnexpectedFile, name)
 			}
 			segs = append(segs, seq)
 		case strings.HasSuffix(name, snapSuffix):
 			var s Snap
 			if _, err := fmt.Sscanf(name, "%016x-%016x"+snapSuffix, &s.Term, &s.Index); err != nil || name != snapFile(s) {
-				return nil, nil, nil, fmt.Errorf("%w: %w %s", ErrCorrupt, errUnexpectedFile, name)
+				return nil, nil, nil, fmt.Errorf("%w: %w: %s", ErrCorrupt, errUnexpectedFile, name)
 			}
 			snaps = append(snaps, s)
 		default:
-			return nil, nil, nil, fmt.Errorf("%w: %w %s", ErrCorrupt, errUnexpectedFile, name)
+			return nil, nil, nil, fmt.Errorf("%w: %w: %s", ErrCorrupt, errUnexpectedFile, name)
 		}
 	}
 	return segs, snaps, tmps, nil
@@ -788,7 +788,7 @@ func (l *Log) snapName(s Snap) string { return path.Join(l.dir, snapFile(s)) }
 func (l *Log) readSnapshot(s Snap) ([]byte, error) {
 	b, err := l.fs.ReadFile(l.snapName(s))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w: %w", ErrCorrupt, errSnapshotUnreadable, err)
+		return nil, fmt.Errorf("%w: %w: %s: %w", ErrCorrupt, errSnapshotUnreadable, snapFile(s), err)
 	}
 	if len(b) < 4 || crc32.Checksum(b[4:], castagnoli) != binary.LittleEndian.Uint32(b) {
 		return nil, fmt.Errorf("%w: %w: %s", ErrCorrupt, errSnapshotChecksum, snapFile(s))
