@@ -1748,6 +1748,11 @@ test (my evidence folder, `evidence/2026-12-22/proofs-wal-review4`):
   - the compaction test with one frame per base segment;
   - the inner frame moved by one byte.
 
+Four more, for the lock tests, on a clean copy of commit `85e5f7e`, each caught
+(`evidence/2026-12-22/proofs-wal-lock`): no `flock` taken, caught by the same-process
+test and by the other-process test; a shared lock instead of an exclusive one; and a
+lock that `Close` does not release.
+
 Two of the snapshot faults (index 0, and the same index with another term) were caught
 only through the message: with the rule skipped, another rule still refused the log.
 The whole package's tests pass with the race detector, and lint finds nothing.
