@@ -6,8 +6,9 @@
 # With prefixes, only the settings whose names start with one of them run.
 #
 # Resumable: a run whose result file is already in bench/results/phase0/<label>/ is
-# skipped, as long as it was built from a commit with the same code as this one (cmd/,
-# internal/, api/, go.mod, go.sum). Runs are taken in rounds (run 1 of every setting, then
+# skipped, as long as it was built from a clean commit with the same code as this one
+# (cmd/, internal/, api/, go.mod, go.sum, tools/loadtest.sh). The binaries are built from
+# a fresh worktree of the current commit. Runs are taken in rounds (run 1 of every setting, then
 # run 2, ...), so that a slow drift of the machine spreads over all settings alike.
 #
 # Every run is 70 s: a 10 s warm-up, then 60 s measured. The common settings: 10,000
@@ -29,6 +30,12 @@ if [ -n "$(git status --porcelain -- cmd internal api go.mod go.sum tools/loadte
   exit 1
 fi
 head="$(git rev-parse HEAD)"
+# Build and run from a fresh checkout of the commit. In this tree the result files are
+# untracked until committed, and Go marks a build from a tree with untracked files as
+# "with uncommitted changes", so every run after the first would carry that label.
+work="$(mktemp -d)"
+git worktree add -q --detach "$work/src" "$head"
+trap 'git worktree remove --force "$work/src"; rm -rf "$work"' EXIT
 windows="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
 evidence="$(wslpath "$windows")/geodispatch/evidence/$(date -u +%F)/baseline"
 mkdir -p "$results" "$evidence"
@@ -98,7 +105,7 @@ run_one() { # run_one <label> <run> <server cpus> <indexd flags> <loadgen flags.
   # shellcheck disable=SC2068 # the flags are words
   SERVER_CPUS="$cpus" LOADGEN_CPUS=4-7 SERVER_FLAGS="$sflags" GEODISPATCH_EVIDENCE="$tmp" \
     /usr/bin/time -v -o "$evidence/$label/run$n.time" \
-    bash tools/loadtest.sh "$label-run$n" "${common[@]}" ${@//\{run\}/$n} > "$evidence/$label/run$n.txt" 2>&1 || status=$?
+    bash "$work/src/tools/loadtest.sh" "$label-run$n" "${common[@]}" ${@//\{run\}/$n} > "$evidence/$label/run$n.txt" 2>&1 || status=$?
   local json
   json="$(ls "$tmp"/loadgen-*.json 2>/dev/null | head -1 || true)"
   if [ -z "$json" ]; then
