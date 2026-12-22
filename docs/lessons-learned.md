@@ -283,7 +283,10 @@ after an automated review and a fixed merge gate (CI green, a check of the outli
 requirements, a planted fault for every new check, and an independent automated review),
 without review by me. The outline says that the core distributed-systems code is written
 by hand; the code that falls under that so far is listed in each pull request. In Phase 1,
-that is the assignment state machine (`internal/assign`): an AI tool wrote it.
+that is the assignment state machine (`internal/assign`) and the replication code: the
+replica's write-ahead log (`internal/raftnode/wal`) and the boot-ID marker that keeps it
+closed after a failed write (`internal/raftnode/bootmark`). An AI tool wrote all of
+them.
 
 ## What I'd do next
 
