@@ -156,13 +156,20 @@ func TestEmptyDirectoryIsNotNew(t *testing.T) {
 			if _, err := f.Write([]byte("half a header")); err != nil {
 				t.Fatal(err)
 			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		holding := "nothing"
+		if leftover != "" {
+			holding = leftover
 		}
 		before := fsys.dump()
 		if _, _, err := Open(fsys, dir, Options{}); !errors.Is(err, ErrNoLog) {
-			t.Errorf("Open of a directory holding %q, without Create: %v, want ErrNoLog", leftover, err)
+			t.Errorf("Open of a directory holding %s, without Create: %v, want ErrNoLog", holding, err)
 		}
 		if after := fsys.dump(); !reflect.DeepEqual(after, before) {
-			t.Errorf("Open without Create changed the directory holding %q:\n%v\nwas\n%v", leftover, after, before)
+			t.Errorf("Open without Create changed the directory holding %s:\n%v\nwas\n%v", holding, after, before)
 		}
 	}
 
