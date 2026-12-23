@@ -128,9 +128,16 @@ func (r *replica) start(t *testing.T, extra ...string) {
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		<-exited
-		// A replica that started ran in the mode the tests run in.
-		if s := out.String(); strings.Contains(s, "assignd: id=") && !strings.Contains(s, fmt.Sprintf(" batch=%v\n", !batchOff())) {
-			t.Errorf("replica %d did not run with batch=%v:\n%s", r.id, !batchOff(), s)
+		// A replica that started ran in the mode the tests run in: its flag says so, and
+		// so does the line raftnode writes when it starts, from the Config it was given
+		// (the start line comes after raftnode has started).
+		if s := out.String(); strings.Contains(s, "assignd: id=") {
+			if !strings.Contains(s, fmt.Sprintf(" batch=%v\n", !batchOff())) {
+				t.Errorf("replica %d did not run with batch=%v:\n%s", r.id, !batchOff(), s)
+			}
+			if !strings.Contains(s, fmt.Sprintf("replica %d starts: proposals batched=%v\n", r.id, !batchOff())) {
+				t.Errorf("replica %d's raftnode did not start with proposals batched=%v:\n%s", r.id, !batchOff(), s)
+			}
 		}
 	})
 }

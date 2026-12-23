@@ -2,6 +2,7 @@ package raftnode
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -62,6 +63,8 @@ type cluster struct {
 	// noBatch is the replicas' NoBatch: set for every test when GEODISPATCH_TEST_BATCH
 	// is "off", so that the package's tests run in both modes.
 	noBatch bool
+	tick    time.Duration // the replicas' Tick; 0: testTick
+	checked bool          // checkMode has been called for the cluster's test
 }
 
 // newCluster starts three new replicas. expire is how often the leader proposes an
@@ -108,7 +111,7 @@ func (c *cluster) config(id uint64, isNew bool) Config {
 	}
 	return Config{ID: id, Peers: c.ids, New: isNew, LogDir: filepath.Join(c.dirs[id], "wal"),
 		StateDir: filepath.Join(c.dirs[id], "state"), FS: c.fs[id], Rules: c.rules, Transport: tr,
-		Tick: testTick, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.t.Logf,
+		Tick: cmp.Or(c.tick, testTick), ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.t.Logf,
 		SnapshotEvery: c.snapshotEvery, KeepEntries: c.keepEntries, NoBatch: c.noBatch}
 }
 
@@ -127,6 +130,10 @@ func batchOff() bool {
 }
 
 func (c *cluster) start(id uint64, isNew bool) error {
+	if !c.checked {
+		c.checked = true
+		checkMode(c.t)
+	}
 	n, err := Start(c.config(id, isNew))
 	if err != nil {
 		return err
@@ -526,7 +533,8 @@ func TestStartRefusals(t *testing.T) {
 	t.Chdir(t.TempDir()) // the relative directories below must not reach the source tree
 	dir := t.TempDir()
 	cfg := Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ExpireEvery: never}
+		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ExpireEvery: never, NoBatch: batchOff()}
+	checkMode(t)
 	n, err := Start(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -814,6 +822,7 @@ func (c checked) Send(msgs []*pb.Message) {
 // A replica tells the others only what its log holds: it acknowledges entries and
 // grants votes once they are durable.
 func TestMessagesFollowTheLog(t *testing.T) {
+	checkMode(t)
 	net := NewMemNet()
 	faults := NewFaults(net, 10)
 	var seen atomic.Int64
@@ -1438,8 +1447,9 @@ func TestLostSnapshotIsSentAgain(t *testing.T) {
 func TestCutShortNewStartCanBeRedone(t *testing.T) {
 	newConfig := func(dir string) Config {
 		return Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ExpireEvery: never}
+			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ExpireEvery: never, NoBatch: batchOff()}
 	}
+	checkMode(t)
 	startAndLead := func(cfg Config) {
 		t.Helper()
 		n, err := Start(cfg)

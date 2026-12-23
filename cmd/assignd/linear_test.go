@@ -197,7 +197,14 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 	c.Client = client
 	deadline := time.Now().Add(20 * time.Second)
 	r.mu.Lock()
-	i := r.pick[client]
+	i, ok := r.pick[client]
+	if !ok {
+		// Clients start on different replicas. Started on the same one, they move
+		// together: when a leader is killed, every one of them is answered "the leader
+		// changed" and takes the next replica, and the kills can then each miss them
+		// all (seen in 2 of 12 runs, the kills hitting no call).
+		i = client
+	}
 	r.mu.Unlock()
 	for ; time.Now().Before(deadline); i++ {
 		select {

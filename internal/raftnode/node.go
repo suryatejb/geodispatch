@@ -156,6 +156,7 @@ type proposal struct {
 	cmd    assign.Command
 	raw    []byte // for tests: proposed as it is, not encoded
 	result chan proposalResult
+	seq    uint64 // its sequence number, once prepare has encoded it
 }
 
 type proposalResult struct {
@@ -283,6 +284,7 @@ func Start(cfg Config) (*Node, error) {
 		nonce: binary.BigEndian.Uint64(nb[:]),
 		propc: make(chan *proposal), recvc: make(chan *pb.Message, 4096), statec: make(chan chan Status),
 		stopc: make(chan struct{}), donec: make(chan struct{}), waiting: map[uint64]*proposal{}, maxEntry: wal.MaxEntryData}
+	cfg.Logf("replica %d starts: proposals batched=%v", cfg.ID, !cfg.NoBatch)
 	go n.run()
 	return n, nil
 }
@@ -520,6 +522,9 @@ func (n *Node) run() {
 			_ = n.rn.Step(m) // a message Raft refuses (from an unknown peer, say) is dropped
 		case p := <-n.propc:
 			if n.cfg.NoBatch {
+				if proposedHook != nil {
+					proposedHook(false, 1)
+				}
 				n.propose(p)
 			} else {
 				n.proposeBatch(p)
@@ -739,50 +744,90 @@ func (n *Node) forget() {
 // maxBatch is the most proposals proposeBatch takes for one Ready.
 const maxBatch = 256
 
-// proposeBatch proposes first, then every proposal already waiting to be taken, up to
-// maxBatch in all and while they total under maxSizePerMsg bytes, without waiting for
-// more: they then go into one Ready, and share its log write and sync. Each is
-// proposed, and answered, as propose does alone.
+// proposedHook, when set (by tests, before any replica starts), is told of each take
+// from the proposals waiting: batched, and how many were taken, or alone (one).
+var proposedHook func(batched bool, taken int)
+
+// proposeBatch takes first, then every proposal already waiting to be taken, up to
+// maxBatch in all and while their entries total under maxSizePerMsg bytes, without
+// waiting for more, and proposes them together (see step): they then go into one Ready,
+// and share its log write and sync.
 func (n *Node) proposeBatch(first *proposal) {
-	size := n.propose(first)
-	for taken := 1; taken < maxBatch && size < maxSizePerMsg; taken++ {
+	var ps []*proposal
+	var ents []*pb.Entry
+	add := func(p *proposal) int {
+		data := n.prepare(p)
+		if data == nil {
+			return 0
+		}
+		ps, ents = append(ps, p), append(ents, &pb.Entry{Data: data})
+		return len(data)
+	}
+	size := add(first)
+	taken := 1
+take:
+	for ; taken < maxBatch && size < maxSizePerMsg; taken++ {
 		select {
 		case p := <-n.propc:
-			size += n.propose(p)
+			size += add(p)
 		default:
-			return
+			break take
 		}
+	}
+	if proposedHook != nil {
+		proposedHook(true, taken)
+	}
+	n.step(ps, ents)
+}
+
+// propose hands one proposal to Raft on its own.
+func (n *Node) propose(p *proposal) {
+	if data := n.prepare(p); data != nil {
+		n.step([]*proposal{p}, []*pb.Entry{{Data: data}})
 	}
 }
 
-// propose hands one proposal to Raft, and returns the size of its entry (0 if it was
-// refused, and answered at once).
-func (n *Node) propose(p *proposal) int {
+// prepare returns p's entry, numbered with the next sequence number unless it is a
+// test's raw entry; if p is refused it is answered at once, and prepare returns nil.
+func (n *Node) prepare(p *proposal) []byte {
 	data := p.raw
 	if data == nil {
 		b, err := assign.EncodeCommand(p.cmd)
 		if err != nil {
 			p.reply(assign.Result{}, err)
-			return 0
+			return nil
 		}
 		n.seq++
+		p.seq = n.seq
 		data = envelope(n.cfg.ID, n.nonce, n.seq, b)
 	}
 	if len(data) > n.maxEntry {
 		p.reply(assign.Result{}, fmt.Errorf("%w: %d bytes; the limit is %d", ErrTooBig, len(data), n.maxEntry))
-		return 0
+		return nil
 	}
-	if err := n.rn.Propose(data); err != nil {
-		p.reply(assign.Result{}, fmt.Errorf("%w: %w", ErrDropped, err))
-		return 0
+	return data
+}
+
+// step hands the entries of ps to Raft in one proposal message. A leader appends them
+// together and sends them to each follower in one append message (or more, of up to
+// maxSizePerMsg bytes each), where a proposal message for each entry would make it
+// send one append message for each, and use up the 256 that Raft lets be in flight to
+// a follower. Raft takes the entries all together, or drops them all.
+func (n *Node) step(ps []*proposal, ents []*pb.Entry) {
+	if len(ps) == 0 {
+		return
 	}
-	switch {
-	case p.raw != nil:
-		p.reply(assign.Result{}, nil) // a test's raw entry: proposed, and nothing to wait for
-	case p.result != nil:
-		n.waiting[n.seq] = p
+	err := n.rn.Step(&pb.Message{Type: pb.MsgProp.Enum(), From: proto.Uint64(n.cfg.ID), Entries: ents})
+	for _, p := range ps {
+		switch {
+		case err != nil:
+			p.reply(assign.Result{}, fmt.Errorf("%w: %w", ErrDropped, err))
+		case p.raw != nil:
+			p.reply(assign.Result{}, nil) // a test's raw entry: proposed, and nothing to wait for
+		case p.result != nil:
+			n.waiting[p.seq] = p
+		}
 	}
-	return len(data)
 }
 
 // envelope is a proposal's entry: the proposer's ID, nonce and sequence number, then

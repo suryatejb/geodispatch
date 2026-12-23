@@ -3817,33 +3817,80 @@ An AI tool wrote this, and I have not reviewed it.
 Until now the replica took one proposal at a time: its loop received a proposal, handed
 it to Raft, and then handled every Ready, so each proposal had a Ready of its own, and a
 log write and sync of its own. Now, after taking a proposal, the loop also takes every
-proposal already waiting to be taken, without waiting for more, up to 256 of them and
-while they total under 1 MiB (Raft's limit for one message, `maxSizePerMsg`). They all
-go into the next Ready and share its write and sync. Each is still proposed and
-answered on its own, as before.
+proposal already waiting to be taken, without waiting for more: up to 256 in one take,
+and it stops taking once their entries reach 1 MiB (Raft's limit for one message,
+`maxSizePerMsg`), so a take's entries can pass 1 MiB by at most the last one taken. The
+take goes to Raft as one proposal message with all its entries, and so into the next
+Ready, sharing its write and sync. Each proposal is still answered on its own, as
+before.
+
+One message, not one for each entry: a leader that is handed the entries one at a
+time sends each follower an append message for each, and Raft lets only 256 be in
+flight to a follower, so a full take would use them all. Handed together, they go to
+each follower in one message (more only past 1 MiB). Raft takes a message's entries
+all together or drops them all; a dropped take answers each of its proposals as
+dropped, as a single dropped proposal is answered.
 
 I approved a switch for it, on by default: `raftnode.Config.NoBatch`, and the `assignd`
 flag `-batch` (default true; `-batch=false` turns batching off). The replica's start
-line says which mode it runs in.
+line says which mode its flag asks for, and raftnode writes a line when it starts
+saying which mode its Config gave it.
 
 ### How it is checked
 
 - `TestProposalsWaitingTogetherShareASync` holds a one-replica group's log sync while 64
   proposals arrive, so that they all wait, then lets it go and counts the syncs. In
-  three runs the AI tool made under `-race` on my laptop: with batching, 2 to 4 syncs for the
+  runs the AI tool made under `-race` on my laptop: with batching, 2 to 4 syncs for the
   64; with `NoBatch`, 128 (one for each proposal's entry, one for each commit). The test
-  fails with batching above 16, and with `NoBatch` below 64. One replica, because a held
-  sync stops the leader's ticks, and in a group of three the others elect a new leader.
+  fails with batching above 16, and with `NoBatch` below 64. Each answer must be OK and
+  name its own vehicle, and every vehicle must be in the stopped replica's state
+  machine. One replica, because a held sync stops the leader's ticks, and in a group of
+  three ticking every 10 ms the others elect a new leader.
+- `TestATakeIsBounded`: 300 proposals waiting must make a take of exactly 256, and 8
+  waiting proposals with entries over half of 1 MiB must make takes of at most 2, and
+  one of 2 (the test fails if no take reaches its bound, so that it can't pass without
+  testing it).
+- `TestATakeGoesToEachFollowerInOneAppend`, in a group of three ticking every 100 ms (so
+  that the leader, held in its sync for 300 ms, stays the leader): 64 proposals that
+  waited together reached the two followers in 2 append messages with batching, and in
+  128 with `NoBatch`, in a run the AI tool made under `-race`. The test fails with
+  batching above 16, and with `NoBatch` below 64; the leader must have stayed the
+  leader, and the messages must carry every entry to both followers.
+- The waits in these tests are sleeps (300 ms) for the proposals to arrive while the
+  sync is held. A sleep too short makes fewer proposals wait together, which can only
+  make the batching checks fail, never pass. A test that fails while a sync is held
+  releases it at its end, so the replica can stop.
 - Both modes for the replicas' tests. `GEODISPATCH_TEST_BATCH=off` makes every test in
   `internal/raftnode` and `cmd/assignd` run its replicas with batching off; any other
-  value but empty stops the run, so a misspelt mode can't pass for the default. A
-  replica process started by a test must print the mode the tests run in, or the test
-  fails. CI runs those two packages a second time in that mode. Locally, both modes
-  pass under `-race`, the Porcupine check included.
-- Planted faults, each run three times: the drain removed; `NoBatch` ignored; each
-  batched proposal sent with the first one's command (caught by the batching test, as
-  STALE_SEQ answers, and by the Porcupine check, as a history that is not
-  linearizable); and the flag's default turned off (caught by the mode check).
+  value but empty stops the run, so a misspelt mode can't pass for the default. In
+  `cmd/assignd`, a replica process that started must print both its flag's mode and
+  raftnode's, each the mode the tests run in, or the test fails. In `internal/raftnode`,
+  every test that starts replicas counts what they did: each take, batched or alone, is
+  reported through a hook only tests set, and a take in the other mode fails the test.
+  CI runs both packages a second time in that mode, and `cmd/assignd`'s
+  fault-injection tests too (the only replica tests with that tag). The long tests (the `long` tag) start no replicas.
+- Planted faults, each run three times on the final commit: the drain removed;
+  `NoBatch` ignored; each batched proposal sent with the first one's command (caught by
+  the batching test, and by the Porcupine check, as a history that is not
+  linearizable); the flag's default turned off; the flag not passed on to the Config
+  (run in the batching-off mode, caught by raftnode's line); the loop batching with
+  `NoBatch` set (batching-off mode) and taking each alone without it (both caught by the
+  count of what the replicas did); the count bound doubled; the size bound removed; and
+  the entries of a take proposed in a message each.
+
+### The Porcupine check's kills that hit no call
+
+The first fault runs stopped at their baseline: the Porcupine check failed, linearizable,
+with "no try found a replica down: the kills hit no call". It passed when run on its
+own (6 of 6 with batching and 6 of 6 on main), and the baseline command passed 3 of 3 on
+both, so batching was not shown to cause it. A diagnostic copy of the test, logging each
+failed try's error, ran the baseline command 12 times on my laptop; it failed twice,
+and in both every failed try after the kills began was "the leader changed; the
+proposal's outcome is unknown". The six clients all started on the same replica, and a
+client moves on only after an error: when a leader is killed, every client is answered
+"the leader changed" and takes the next replica, and if that one is not the next to be
+killed, the kills can each miss them all. The clients now start on different replicas,
+so each kill finds some on its replica.
 
 ### Not yet checked
 
@@ -3851,7 +3898,5 @@ line says which mode it runs in.
   batching with the failure test and the Porcupine check passing in both. Once #21 is
   on main, the CI step above runs it in both, as it is in `cmd/assignd`. Until then this
   pull request stays a draft.
-- That `-batch=false` reaches `raftnode.Config`: the mode check reads the flag as the
-  process parsed it; the one line that passes it on is not tested on its own.
 - How much batching gains under load: that is the Phase 1 measurement, the next pull
   request.
