@@ -323,11 +323,11 @@ class WorkflowTest(unittest.TestCase):
         # Skipping them on documentation is sound only while they run nothing but Go
         # (bash tools/fuzz.sh runs go test). A new kind of step must be decided here.
         for name in LONG_JOBS:
-            for line in re.findall(r"(?m)^        run: (.*)$", self.jobs[name]):
+            runs = re.findall(r"(?m)^\s+(?:- )?run:(.*)$", self.jobs[name])
+            self.assertTrue(runs, name)
+            for line in runs:
                 with self.subTest(job=name, run=line):
-                    self.assertRegex(line, r"^(go test |bash tools/fuzz\.sh )")
-            with self.subTest(job=name):
-                self.assertNotRegex(self.jobs[name], r"(?m)^        run: [|>]")
+                    self.assertRegex(line, r"^ (go test |bash tools/fuzz\.sh )")
 
     def test_the_jobs_are_the_known_ones(self):
         # A new job must be added here, and so decided: wait for changes or always run.
