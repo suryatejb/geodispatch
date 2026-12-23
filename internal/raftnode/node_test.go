@@ -963,10 +963,13 @@ func TestCutOffLeaderStepsDown(t *testing.T) {
 // A follower cut off for many election timeouts, then back, does not unseat the leader
 // or raise the term (PreVote): it never won a pre-vote, so it never raised its own.
 //
-// The update after the heal is sent again with the same command (the same vehicle and
-// seq) while its outcome is unknown, and must take effect exactly once. An unknown
-// outcome means the leader or the term changed, so such a run still fails below, on
-// the term itself and with every replica's state in the message, not on the proposal.
+// The update after the heal goes to the leader at once, as the replica that was cut off
+// comes back. It is sent again with the same command (the same vehicle and seq) only
+// when its outcome is unknown; any other error fails the test, as before. An unknown
+// outcome means the leader or the term changed, so such a run still fails below, on the
+// term itself and with every replica's state in the message, not on the proposal. The
+// update must take effect exactly once: sent once more on purpose it is refused, and
+// every replica holds the vehicle as one update leaves it.
 func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 	c := newCluster(t, 15, assign.DefaultConfig, never)
 	lead := c.leader()
@@ -979,9 +982,31 @@ func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 	cut, _ := c.nodes[f].Status()
 	c.faults.Heal()
 	if cut.Term != before.Term {
-		t.Fatalf("replica %d raised its term to %d while cut off; before the cut: term %d", f, cut.Term, before.Term)
+		t.Fatalf("replica %d was at term %d after the cut; before it: term %d", f, cut.Term, before.Term)
 	}
-	tries := c.proposeRetrying(update("second"))
+	cmd := update("second")
+	tries, unknown, via := 0, 0, lead
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		tries++
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		res, err := c.nodes[via].Propose(ctx, cmd)
+		cancel()
+		if err == nil && (res.Code == assign.OK || unknown > 0 && res.Code == assign.StaleSeq) {
+			c.checkResult(cmd, res)
+			break
+		}
+		switch {
+		case err == nil:
+			t.Fatalf("the update after the heal, try %d: %+v", tries, res)
+		case errors.Is(err, ErrDropped) && time.Now().Before(deadline):
+			time.Sleep(testTick) // nothing was proposed
+		case errors.Is(err, ErrOutcomeUnknown) && time.Now().Before(deadline):
+			unknown++
+			via = c.leader()
+		default:
+			t.Fatalf("replica %d: the update after the heal, try %d: %v", via, tries, err)
+		}
+	}
 	c.settle(2)
 	time.Sleep(30 * testTick)
 	var all []string
@@ -992,18 +1017,19 @@ func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 		changed = changed || s.Term != before.Term || s.Lead != lead
 	}
 	if changed {
-		t.Fatalf("the term or the leader changed; before the cut: term %d, leader %d; replica %d was cut off; the update after the heal took %d tries; now: %s",
-			before.Term, lead, f, tries, strings.Join(all, "; "))
+		t.Fatalf("the term or the leader changed; before the cut: term %d, leader %d; replica %d was cut off; the update after the heal took %d tries, %d with an unknown outcome; now: %s",
+			before.Term, lead, f, tries, unknown, strings.Join(all, "; "))
 	}
-	// Applied a second time, the update would be refused (STALE_SEQ) and change
-	// nothing; proposeRetrying takes STALE_SEQ only on a try after the first. So every
-	// replica must hold the vehicle as one update leaves it: as "first" is.
+	if res := c.propose(c.leader(), cmd); res.Code != assign.StaleSeq {
+		t.Fatalf("the update sent again on purpose gave %v, want STALE_SEQ: %+v", res.Code, res)
+	}
+	c.settle(3)
 	for _, m := range c.stopAndCompare() {
-		one, _ := m.Vehicle("first")
-		two, ok := m.Vehicle("second")
-		one.ID = two.ID
-		if !ok || two != one || two.LastSeq != 1 {
-			t.Fatalf("after %d tries the update is held as %+v (present: %v), want %+v", tries, two, ok, one)
+		for _, id := range []string{"first", "second"} {
+			want := assign.Vehicle{ID: id, Status: assign.Available, Version: 1, LastSeq: 1, Reported: assign.Available}
+			if v, ok := m.Vehicle(id); !ok || v != want {
+				t.Fatalf("after %d tries vehicle %s is held as %+v (present: %v), want %+v", tries, id, v, ok, want)
+			}
 		}
 	}
 }
