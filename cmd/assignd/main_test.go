@@ -98,8 +98,12 @@ func tmpfsDir(t *testing.T) string {
 func (r *replica) start(t *testing.T, extra ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	args := append([]string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
-		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}, extra...)
+	args := []string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
+		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}
+	if batchOff() {
+		args = append(args, "-batch=false")
+	}
+	args = append(args, extra...)
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
 	if r.cwd == "" {
 		r.cwd = t.TempDir() // so that a relative path stays out of the source tree
@@ -109,6 +113,7 @@ func (r *replica) start(t *testing.T, extra ...string) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL} // gone with the test binary
 	r.out = &syncBuffer{}
 	cmd.Stdout, cmd.Stderr = r.out, r.out
+	out := r.out
 	if err := cmd.Start(); err != nil {
 		cancel()
 		t.Fatal(err)
@@ -123,7 +128,25 @@ func (r *replica) start(t *testing.T, extra ...string) {
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		<-exited
+		// A replica that started ran in the mode the tests run in.
+		if s := out.String(); strings.Contains(s, "assignd: id=") && !strings.Contains(s, fmt.Sprintf(" batch=%v\n", !batchOff())) {
+			t.Errorf("replica %d did not run with batch=%v:\n%s", r.id, !batchOff(), s)
+		}
 	})
+}
+
+// batchOff reports whether the tests run their replicas with batching off
+// (GEODISPATCH_TEST_BATCH=off). Any other value but empty fails the test run, so that a
+// misspelt mode can't pass for the default.
+func batchOff() bool {
+	switch v := os.Getenv("GEODISPATCH_TEST_BATCH"); v {
+	case "":
+		return false
+	case "off":
+		return true
+	default:
+		panic("GEODISPATCH_TEST_BATCH must be empty or off, not " + v)
+	}
 }
 
 // wait waits for the process to exit, and returns its exit status.

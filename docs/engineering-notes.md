@@ -3809,3 +3809,49 @@ after it. It also found that the leader-change check claimed too much: the answe
 counts comes when the leader or the term changes, and a restarted follower that starts
 an election changes the term. The check and these notes now say "the leader or the
 term".
+
+## 2026-12-23: proposals batched into one Ready
+
+An AI tool wrote this, and I have not reviewed it.
+
+Until now the replica took one proposal at a time: its loop received a proposal, handed
+it to Raft, and then handled every Ready, so each proposal had a Ready of its own, and a
+log write and sync of its own. Now, after taking a proposal, the loop also takes every
+proposal already waiting to be taken, without waiting for more, up to 256 of them and
+while they total under 1 MiB (Raft's limit for one message, `maxSizePerMsg`). They all
+go into the next Ready and share its write and sync. Each is still proposed and
+answered on its own, as before.
+
+I approved a switch for it, on by default: `raftnode.Config.NoBatch`, and the `assignd`
+flag `-batch` (default true; `-batch=false` turns batching off). The replica's start
+line says which mode it runs in.
+
+### How it is checked
+
+- `TestProposalsWaitingTogetherShareASync` holds a one-replica group's log sync while 64
+  proposals arrive, so that they all wait, then lets it go and counts the syncs. In
+  three runs the AI tool made under `-race` on my laptop: with batching, 2 to 4 syncs for the
+  64; with `NoBatch`, 128 (one for each proposal's entry, one for each commit). The test
+  fails with batching above 16, and with `NoBatch` below 64. One replica, because a held
+  sync stops the leader's ticks, and in a group of three the others elect a new leader.
+- Both modes for the replicas' tests. `GEODISPATCH_TEST_BATCH=off` makes every test in
+  `internal/raftnode` and `cmd/assignd` run its replicas with batching off; any other
+  value but empty stops the run, so a misspelt mode can't pass for the default. A
+  replica process started by a test must print the mode the tests run in, or the test
+  fails. CI runs those two packages a second time in that mode. Locally, both modes
+  pass under `-race`, the Porcupine check included.
+- Planted faults, each run three times: the drain removed; `NoBatch` ignored; each
+  batched proposal sent with the first one's command (caught by the batching test, as
+  STALE_SEQ answers, and by the Porcupine check, as a history that is not
+  linearizable); and the flag's default turned off (caught by the mode check).
+
+### Not yet checked
+
+- The failure test (pull request #21, not on main) in both modes: the approval was for
+  batching with the failure test and the Porcupine check passing in both. Once #21 is
+  on main, the CI step above runs it in both, as it is in `cmd/assignd`. Until then this
+  pull request stays a draft.
+- That `-batch=false` reaches `raftnode.Config`: the mode check reads the flag as the
+  process parsed it; the one line that passes it on is not tested on its own.
+- How much batching gains under load: that is the Phase 1 measurement, the next pull
+  request.

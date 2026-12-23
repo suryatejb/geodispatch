@@ -59,6 +59,9 @@ type cluster struct {
 	// 0: the defaults. wrap, if set, wraps each replica's transport.
 	snapshotEvery, keepEntries uint64
 	wrap                       func(Transport) Transport
+	// noBatch is the replicas' NoBatch: set for every test when GEODISPATCH_TEST_BATCH
+	// is "off", so that the package's tests run in both modes.
+	noBatch bool
 }
 
 // newCluster starts three new replicas. expire is how often the leader proposes an
@@ -74,7 +77,7 @@ func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Du
 	t.Helper()
 	net := NewMemNet()
 	c := &cluster{t: t, ids: []uint64{1, 2, 3}, net: net, faults: NewFaults(net, seed), rules: rules, expire: expire,
-		nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}}
+		nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}, noBatch: batchOff()}
 	for _, id := range c.ids {
 		c.dirs[id] = t.TempDir()
 		c.fs[id] = fs(id)
@@ -106,7 +109,21 @@ func (c *cluster) config(id uint64, isNew bool) Config {
 	return Config{ID: id, Peers: c.ids, New: isNew, LogDir: filepath.Join(c.dirs[id], "wal"),
 		StateDir: filepath.Join(c.dirs[id], "state"), FS: c.fs[id], Rules: c.rules, Transport: tr,
 		Tick: testTick, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.t.Logf,
-		SnapshotEvery: c.snapshotEvery, KeepEntries: c.keepEntries}
+		SnapshotEvery: c.snapshotEvery, KeepEntries: c.keepEntries, NoBatch: c.noBatch}
+}
+
+// batchOff reports whether the tests run with batching off (GEODISPATCH_TEST_BATCH=off).
+// Any other value but empty fails the test run, so that a misspelt mode can't pass for
+// the default.
+func batchOff() bool {
+	switch v := os.Getenv("GEODISPATCH_TEST_BATCH"); v {
+	case "":
+		return false
+	case "off":
+		return true
+	default:
+		panic("GEODISPATCH_TEST_BATCH must be empty or off, not " + v)
+	}
 }
 
 func (c *cluster) start(id uint64, isNew bool) error {
@@ -459,7 +476,7 @@ func TestFailedSyncStopsTheReplica(t *testing.T) {
 	failing := map[uint64]*atomic.Bool{1: {}, 2: {}, 3: {}}
 	net := NewMemNet()
 	c := &cluster{t: t, ids: []uint64{1, 2, 3}, net: net, faults: NewFaults(net, 7), rules: assign.DefaultConfig,
-		expire: never, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}}
+		expire: never, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}, noBatch: batchOff()}
 	for _, id := range c.ids {
 		c.dirs[id] = t.TempDir()
 		c.fs[id] = syncFailFS{failing: failing[id]}
@@ -813,7 +830,7 @@ func TestMessagesFollowTheLog(t *testing.T) {
 		ptrs[id] = &atomic.Pointer[Node]{}
 		dir := t.TempDir()
 		n, err := Start(Config{ID: id, Peers: ids, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: checked{t, ptrs[id], faults, &seen}, Tick: testTick, ExpireEvery: never})
+			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: checked{t, ptrs[id], faults, &seen}, Tick: testTick, ExpireEvery: never, NoBatch: batchOff()})
 		if err != nil {
 			t.Fatal(err)
 		}

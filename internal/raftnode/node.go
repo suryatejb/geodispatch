@@ -63,8 +63,12 @@ type Config struct {
 	// 0: 10,000. KeepEntries is how many entries before a snapshot stay in memory, for
 	// a follower a little behind; one further behind is sent the snapshot. 0: 5,000.
 	SnapshotEvery, KeepEntries uint64
-	Logf                       func(format string, args ...any)
-	RaftLog                    *log.Logger // etcd Raft's own log; nil: discarded
+	// NoBatch gives each proposal a Ready of its own, and so a log write and sync of
+	// its own. By default (false) the proposals waiting when the replica takes one, up
+	// to maxBatch of them and maxSizePerMsg bytes, are proposed with it and share one.
+	NoBatch bool
+	Logf    func(format string, args ...any)
+	RaftLog *log.Logger // etcd Raft's own log; nil: discarded
 }
 
 // ErrStopped is returned for a proposal to a replica that has stopped.
@@ -515,7 +519,11 @@ func (n *Node) run() {
 		case m := <-n.recvc:
 			_ = n.rn.Step(m) // a message Raft refuses (from an unknown peer, say) is dropped
 		case p := <-n.propc:
-			n.propose(p)
+			if n.cfg.NoBatch {
+				n.propose(p)
+			} else {
+				n.proposeBatch(p)
+			}
 		case c := <-n.statec:
 			s := n.rn.BasicStatus()
 			c <- Status{Lead: s.Lead, IsLeader: s.RaftState == raft.StateLeader, Term: s.GetTerm(), Commit: s.GetCommit(), Applied: n.applied, Waiting: len(n.waiting),
@@ -728,24 +736,45 @@ func (n *Node) forget() {
 	}
 }
 
-func (n *Node) propose(p *proposal) {
+// maxBatch is the most proposals proposeBatch takes for one Ready.
+const maxBatch = 256
+
+// proposeBatch proposes first, then every proposal already waiting to be taken, up to
+// maxBatch in all and while they total under maxSizePerMsg bytes, without waiting for
+// more: they then go into one Ready, and share its log write and sync. Each is
+// proposed, and answered, as propose does alone.
+func (n *Node) proposeBatch(first *proposal) {
+	size := n.propose(first)
+	for taken := 1; taken < maxBatch && size < maxSizePerMsg; taken++ {
+		select {
+		case p := <-n.propc:
+			size += n.propose(p)
+		default:
+			return
+		}
+	}
+}
+
+// propose hands one proposal to Raft, and returns the size of its entry (0 if it was
+// refused, and answered at once).
+func (n *Node) propose(p *proposal) int {
 	data := p.raw
 	if data == nil {
 		b, err := assign.EncodeCommand(p.cmd)
 		if err != nil {
 			p.reply(assign.Result{}, err)
-			return
+			return 0
 		}
 		n.seq++
 		data = envelope(n.cfg.ID, n.nonce, n.seq, b)
 	}
 	if len(data) > n.maxEntry {
 		p.reply(assign.Result{}, fmt.Errorf("%w: %d bytes; the limit is %d", ErrTooBig, len(data), n.maxEntry))
-		return
+		return 0
 	}
 	if err := n.rn.Propose(data); err != nil {
 		p.reply(assign.Result{}, fmt.Errorf("%w: %w", ErrDropped, err))
-		return
+		return 0
 	}
 	switch {
 	case p.raw != nil:
@@ -753,6 +782,7 @@ func (n *Node) propose(p *proposal) {
 	case p.result != nil:
 		n.waiting[n.seq] = p
 	}
+	return len(data)
 }
 
 // envelope is a proposal's entry: the proposer's ID, nonce and sequence number, then
