@@ -91,7 +91,8 @@ func updateCounts(t *testing.T, fams map[string]*dto.MetricFamily) counts {
 // settledCounts reads addr's metrics until an UpdateVehicle call answered OK is counted
 // and two reads 50 ms apart agree, for up to 5 s. gRPC records a call's end after it
 // has sent the response, so a client can have its answer before the replica counts the
-// call.
+// call. This is a heuristic: an end recorded more than 50 ms after its response is not
+// ruled out. Counts that never agree within the 5 s fail the test.
 func settledCounts(t *testing.T, addr string) counts {
 	t.Helper()
 	var last *counts
@@ -99,8 +100,14 @@ func settledCounts(t *testing.T, addr string) counts {
 	for {
 		fams := scrape(t, addr)
 		c, ok := countsOf(fams)
-		if (ok && last != nil && *last == c) || time.Now().After(deadline) {
+		if ok && last != nil && *last == c {
 			return updateCounts(t, fams)
+		}
+		if time.Now().After(deadline) {
+			if ok && last != nil {
+				t.Fatalf("the metrics did not settle within 5 s: %+v, then %+v", *last, c)
+			}
+			return updateCounts(t, fams) // fails the test: a series is missing
 		}
 		if ok {
 			last = &c
@@ -179,6 +186,14 @@ func TestMetricsCountTheReplicasOwnWork(t *testing.T) {
 	// snapshots are counted before and after the read, and the metrics' count must lie
 	// between.
 	tookCount := func() int { return len(tookLine.FindAllString(rs[0].out.String(), -1)) }
+	// As in settledCounts, the last update's answer can come before replica 1 counts its
+	// call: wait, for up to 5 s, until the 30 answered OK are counted. Code that counts
+	// fewer still fails the check below.
+	for wait := time.Now().Add(5 * time.Second); time.Now().Before(wait); time.Sleep(20 * time.Millisecond) {
+		if c, ok := countsOf(scrape(t, metricsAddr)); ok && c.minus(start).ok >= 30 {
+			break
+		}
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	for tookCount() < 1 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)

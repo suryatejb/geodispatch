@@ -3951,7 +3951,11 @@ before any load is run against it (that is the next pull request).
   metrics, all snapshotting every 20 entries. After a warm-up update through the first
   (so that the group has a leader and the first serves), 30 updates go through it and 5
   through the second, and the first's calls and commits are counted from a read taken
-  after the warm-up. It must count at least 30 `UpdateVehicle` calls answered OK, and
+  after the warm-up. gRPC records a call's end after it has sent the response, so a
+  client can have its answer before the replica counts the call: the first read waits
+  until two reads 50 ms apart agree (within 5 s, or the test fails), and the last
+  until the 30 answered OK are counted (within 5 s). Both are heuristics: an end
+  recorded later than that is not ruled out. It must count at least 30 `UpdateVehicle` calls answered OK, and
   no more calls than the tries the test sent it (a try the client gave up on
   can still have been answered OK; with no retry, that is exactly 30); at least as many
   commits, and no more than its `UpdateVehicle` calls; the commits' time within the

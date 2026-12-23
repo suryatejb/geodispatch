@@ -36,7 +36,7 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 			Help: "Time from a proposal made by this replica to its result: the wait to be taken, " +
 				"Raft's commit (a quorum's log writes and syncs) and the apply here. Proposals " +
 				"that end without a result (a timeout, a cancel, a drop, a lost outcome, a stop, " +
-				"too big) are not counted; since timeouts are among them, the tail reads low: " +
+				"or one too big) are not counted; since timeouts are among them, the tail reads low: " +
 				"read it with geodispatch_rpc_duration_seconds' calls by code.",
 			Buckets: server.DurationBuckets(),
 		}),
