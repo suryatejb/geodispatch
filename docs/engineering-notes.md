@@ -3987,7 +3987,9 @@ configurations, one after another, until TLC first reports a violation: the toke
 that keeps the key's requests, both guards on forgetting removed, a fresh key for each
 candidate, giving up with a try open, a success taken as the requested vehicle, and the
 token check removed from complete (caught through the stale clients: a stale complete
-ends another rider's ride). Against the three settling configurations: the abort not
+ends another rider's ride). The token check removed also runs against
+`AssignTwoGroupsSettleOneRider.cfg` alone (`no-token-check-settle`), where the one rider's
+stale complete ends its own next ride. Against the three settling configurations: the abort not
 remembered, the abort taken as a refusal without waiting for its answer, an abort that
 overrides an earlier success, and an "aborted" answer that marks every try of the key
 refused, not only those in that group. Two of these also run with OneVehiclePerKey alone in
@@ -4031,10 +4033,16 @@ kept because the real system cannot drop requests in flight.
   main) tests that claim on real histories.
 - Leases and their expiry, renew, the lease check on complete, offline vehicles, and
   the `Current` read the failure test uses. The fencing token is exercised only by
-  stale clients, and only in `Assign.cfg`. The other configurations leave a rider no key
-  for a stale complete, or, in `AssignTwoGroupsSettleOneRider.cfg`, no other rider for
-  one to harm. `StaleClients` is on in the settling configurations, but it changes
-  nothing there. Outline invariant 6 is checked for a client that sends a
+  stale clients. With the token's check removed from complete, TLC finds a lost
+  acknowledgement (NoLostAck) in `Assign.cfg` and in
+  `AssignTwoGroupsSettleOneRider.cfg`; the other seven configurations pass without it.
+  In `AssignTwoGroupsSettleOneRider.cfg` the one rider's stale complete ends that same
+  rider's next ride on the vehicle, so a rider can harm its own later ride, not only
+  another rider's. `StaleClients` adds states there (2,249,481 distinct states, against
+  2,213,281 with it off) and none in the other two settling configurations (13,267 and
+  502,843 either way). The AI tool ran this check on the model (evidence
+  `tla-token-1e4459e`), and the fault `no-token-check-settle` now counts the second
+  catch. Outline invariant 6 is checked for a client that sends a
   complete after its ride ended, not for a holder whose lease ran out. Modelling expiry
   is a follow-up; it also changes what OneHolder can promise, since a former holder
   only learns of the expiry later.
