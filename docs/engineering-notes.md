@@ -3809,3 +3809,39 @@ after it. It also found that the leader-change check claimed too much: the answe
 counts comes when the leader or the term changes, and a restarted follower that starts
 an election changes the term. The check and these notes now say "the leader or the
 term".
+
+## 2026-12-23: where Phase 1 stands, day
+
+An AI tool did this day's work while I was away, and I have not reviewed it. The session
+was planned for ten hours; it stopped after about five, at the tool's usage limit, so
+this entry was written afterwards.
+
+Merged into main since "where Phase 1 stands, night", each after automated review
+without my review: the night's notes (#24); a retry after the heal in the rejoin test
+(#27); a fix to the replica, found by the failure test, so that a write waiting on a
+replica that installs a snapshot is answered (#28); and the Porcupine check (#22). A
+throwaway pull request (#26) showed that the commit-email check refuses a commit with
+another address; it was closed unmerged, as planned.
+
+Open, not merged:
+
+- **#25 (using less of GitHub Actions), #30 (the replica's commit and snapshot
+  metrics) and #31 (replica test ports below the ephemeral range).** Each has a change
+  made after its last allowed review round, so no review has seen the merged diff yet.
+- **#32, the assignment load generator.** Its first review found seven should-fix
+  items; all were answered, and the second review had not finished when the session
+  stopped. Three of its planted faults failed their tests with other messages than the
+  ones named, which were wrong, so they do not count as caught yet.
+- **#21, the failure test** (draft). In local runs, writes were unavailable for 324 to
+  347 ms after the leader was killed, no acknowledged assignment was lost, and the
+  lagging replica caught up from one snapshot. That is three replica processes on one
+  laptop, not a distribution, and nothing of it ran on AWS. On the CI runner it fails:
+  writes are slow there, and a write's tries end with the proposal dropped. I count that
+  as a liveness problem to find before the test is sized to the machine.
+- **#23, the TLA+ model** (draft), now with the settling step: its last review round
+  found one should-fix item, a claim about stale clients not supported by a run.
+- **#29, batching with a switch to turn it off** (draft). It waits for #21 on main, so
+  that the failure test can pass in both modes.
+
+Not done: the Phase 1 measurements. They need batching, the metrics and the load
+generator on main first, since I measure only from main.
