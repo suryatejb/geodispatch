@@ -31,6 +31,9 @@ func TestProblems(t *testing.T) {
 		{"GitHub as the committer of a plain commit", commit{parents: 1, author: owner, committer: github}, 1},
 		{"GitHub as the committer of a first commit", commit{parents: 0, author: owner, committer: github}, 1},
 		{"no author address", commit{parents: 1, author: "", committer: owner}, 1},
+		{"a look-alike of the owner's address", commit{parents: 1, author: "12345+\u017fomeone" + noreplyDomain, committer: owner}, 1},
+		{"a look-alike committer", commit{parents: 1, author: owner, committer: "12345+someon\u0435" + noreplyDomain}, 1},
+		{"an octopus merge with GitHub as its committer", commit{parents: 3, author: owner, committer: github}, 1},
 	} {
 		if got := problems(tc.c, owner); len(got) != tc.want {
 			t.Errorf("%s: %d problems %q, want %d", tc.name, len(got), got, tc.want)
@@ -113,24 +116,42 @@ func TestPlantedCommitIsRefused(t *testing.T) {
 	r := newRepo(t)
 	first := r.commit(owner, owner, "first")
 	good := r.commit(owner, owner, "good")
-	r.accepts("-event", "push", "-before", first, "-after", good)
+	r.accepts("-event", "push", "-ref", mainRef, "-before", first, "-after", good)
 	r.accepts("-event", "pull_request", "-base", first, "-head", good)
 
 	byAuthor := r.commit(other, owner, "planted author")
-	r.refuses(byAuthor, "-event", "push", "-before", good, "-after", byAuthor)
+	r.refuses(byAuthor, "-event", "push", "-ref", mainRef, "-before", good, "-after", byAuthor)
 	r.refuses(byAuthor, "-event", "pull_request", "-base", first, "-head", byAuthor)
 	r.refuses(byAuthor, "-event", "workflow_dispatch", "-after", byAuthor)
 
 	byCommitter := r.commit(owner, other, "planted committer")
-	r.refuses(byCommitter, "-event", "push", "-before", byAuthor, "-after", byCommitter)
+	r.refuses(byCommitter, "-event", "push", "-ref", mainRef, "-before", byAuthor, "-after", byCommitter)
 	r.refuses(byCommitter, "-event", "schedule", "-after", byCommitter)
 
 	// A planted commit deep in the range is found, not only the newest.
 	last := r.commit(owner, owner, "after the planted ones")
 	r.refuses(byAuthor, "-event", "pull_request", "-base", first, "-head", last)
 	r.refuses(byCommitter, "-event", "pull_request", "-base", first, "-head", last)
-	r.refuses(byAuthor, "-event", "push", "-before", first, "-after", last)
+	r.refuses(byAuthor, "-event", "push", "-ref", mainRef, "-before", first, "-after", last)
 	r.accepts("-event", "workflow_dispatch", "-after", last)
+
+	// Commits at or below the range's start are not checked again, as main's own older
+	// commits must not be.
+	r.accepts("-event", "push", "-ref", mainRef, "-before", byCommitter, "-after", last)
+	r.accepts("-event", "pull_request", "-base", byCommitter, "-head", last)
+}
+
+// A .mailmap in the repository can't turn a planted address into the owner's.
+func TestMailmapDoesNotHideAnAddress(t *testing.T) {
+	r := newRepo(t)
+	first := r.commit(owner, owner, "first")
+	if err := os.WriteFile(r.dir+"/.mailmap", []byte("A <"+owner+"> <"+other+">\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.git(nil, "add", ".mailmap")
+	r.git(who(owner, owner), "commit", "-q", "-m", "a mailmap")
+	planted := r.commit(other, other, "planted, and mapped")
+	r.refuses(planted, "-event", "pull_request", "-base", first, "-head", planted)
 }
 
 // A merge GitHub made is accepted with GitHub as its committer, but a plain commit with
@@ -144,10 +165,10 @@ func TestGitHubMerges(t *testing.T) {
 	r.commit(owner, owner, "main moves on")
 	r.git(who(owner, github), "merge", "-q", "--no-ff", "-m", "Merge pull request", "feature")
 	merge := r.git(nil, "rev-parse", "HEAD")
-	r.accepts("-event", "push", "-before", base, "-after", merge)
+	r.accepts("-event", "push", "-ref", mainRef, "-before", base, "-after", merge)
 
 	plain := r.commit(owner, github, "GitHub as the committer, not a merge")
-	r.refuses(plain, "-event", "push", "-before", merge, "-after", plain)
+	r.refuses(plain, "-event", "push", "-ref", mainRef, "-before", merge, "-after", plain)
 }
 
 // A new branch is checked for the commits main does not have, so an older commit on
@@ -158,9 +179,15 @@ func TestNewBranchIsCheckedAgainstMain(t *testing.T) {
 	onMain := r.commit(owner, owner, "main")
 	r.git(nil, "update-ref", "refs/remotes/origin/main", onMain)
 	good := r.commit(owner, owner, "the new branch")
-	r.accepts("-event", "push", "-before", strings.Repeat("0", 40), "-after", good)
+	zeros := strings.Repeat("0", 40)
+	const branch = "refs/heads/phase0/new"
+	r.accepts("-event", "push", "-ref", branch, "-before", zeros, "-after", good)
 	planted := r.commit(other, owner, "planted on the new branch")
-	r.refuses(planted, "-event", "push", "-before", strings.Repeat("0", 40), "-after", planted)
+	r.refuses(planted, "-event", "push", "-ref", branch, "-before", zeros, "-after", planted)
+	// Below the branch's tip too, and after a force-push, when before is any commit.
+	top := r.commit(owner, owner, "the owner's commit on top")
+	r.refuses(planted, "-event", "push", "-ref", branch, "-before", zeros, "-after", top)
+	r.refuses(planted, "-event", "push", "-ref", branch, "-before", good, "-after", top)
 }
 
 // Missing or bad arguments, and a commit git can't find, fail with status 2: the check
@@ -169,12 +196,21 @@ func TestBadArgumentsFail(t *testing.T) {
 	r := newRepo(t)
 	c := r.commit(owner, owner, "first")
 	for _, args := range [][]string{
-		{"-event", "push", "-before", c},
+		{"-event", "push", "-ref", mainRef, "-before", c},
 		{"-event", "pull_request", "-base", c},
 		{"-event", "pull_request", "-head", c},
 		{"-event", "schedule"},
-		{"-event", "push", "-before", c, "-after", strings.Repeat("f", 40)},
+		{"-event", "push", "-ref", mainRef, "-before", c, "-after", strings.Repeat("f", 40)},
 		{"-event", "push", "-no-such-flag"},
+		{"-event", "push", "-before", c, "-after", c},
+		{"-event", "push", "-ref", "refs/tags/v1", "-before", c, "-after", c},
+		{"-event", "push", "-ref", mainRef, "-before", strings.Repeat("0", 40), "-after", c},
+		{"-event", "merge_group", "-after", c},
+		{"-event", "pull_request_target", "-base", c, "-head", c, "-after", c},
+		{"-after", c},
+		{"-event", "push", "-ref", mainRef, "-before", "--all", "-after", c},
+		{"-event", "pull_request", "-base", c[:12], "-head", c},
+		{"-event", "schedule", "-after", "HEAD"},
 	} {
 		if status, out := r.check(args...); status != 2 {
 			t.Errorf("%v: status %d, want 2:\n%s", args, status, out)

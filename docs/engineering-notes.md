@@ -2673,8 +2673,8 @@ The nits:
 
 One commit on main (d5a3f53, a merge) was made with a private address instead of my
 GitHub noreply address. I'll deal with that commit myself; history is not rewritten
-here. This check stops it happening again. An AI tool wrote it, and I have not reviewed
-it.
+here. This check finds a wrong address in a pull request or a push and turns CI red; it
+can't stop one. An AI tool wrote it, and I have not reviewed it.
 
 ### How it works
 
@@ -2683,14 +2683,27 @@ committer address other than my noreply address. It runs in the security job, wh
 already fetches the whole history.
 
 - **Which commits.** A pull request is checked for its own commits (base..head), and a
-  push for the pushed ones (before..after). A new branch is checked for the commits main
-  doesn't have. Any other event (the weekly run, a manual run) checks the one commit it
-  runs on. So d5a3f53, which is already on main, fails no run. A history scan would have
+  push to main for the pushed ones (before..after). A push to any other branch is
+  checked for every commit main doesn't have, which also covers a new branch and a
+  force-push. The weekly run and a manual run check the one commit they run on. Any
+  other event is refused, so a trigger added later can't pass by checking the wrong
+  commits. So d5a3f53, which is already on main, fails no run. A history scan would have
   failed every run until that commit was gone.
 - **GitHub's merges.** When a pull request is merged with a merge commit, GitHub makes
   the commit and records its own noreply address as the committer. Those commits
-  are accepted only if they are merge commits (two parents) and their author is my
-  address. A plain commit with GitHub as its committer is refused.
+  are accepted only if they are merges of exactly two commits and their author is my
+  address. A plain commit with GitHub as its committer is refused. Anyone could write
+  that committer address on a merge they make locally; that leaks nothing, so I accept
+  it.
+- **What it can't do.** A red pull request blocks a merge only if the check is
+  required, and GitHub's merge commit is first checked after it is on main. GitHub's
+  author address on that commit comes from my account's email settings. So my account
+  keeps "Keep my email addresses private" and "Block command line pushes that expose my
+  email" on, and the check is what catches a mistake that gets past them.
+- **Exact comparison.** Addresses are compared ignoring the case of ASCII letters only.
+  Unicode case folding would let a look-alike (a long s for an s) pass. `git log` runs
+  with `--no-use-mailmap`, so a `.mailmap` in a pull request can't rename an address.
+  Every commit ID must be a full ID, so that git can never read a value as an option.
 - **No address in the repo or the log.** My address contains my account name, so it is
   not written in the repo: CI builds it from GitHub's context (`repository_owner_id` and
   `repository_owner`). The tool never prints an address it refuses, because CI logs are
