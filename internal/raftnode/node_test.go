@@ -965,11 +965,13 @@ func TestCutOffLeaderStepsDown(t *testing.T) {
 //
 // The update after the heal goes to the leader at once, as the replica that was cut off
 // comes back. It is sent again with the same command (the same vehicle and seq) only
-// when its outcome is unknown; any other error fails the test, as before. An unknown
-// outcome means the leader or the term changed, so such a run still fails below, on the
-// term itself and with every replica's state in the message, not on the proposal. The
-// update must take effect exactly once: sent once more on purpose it is refused, and
-// every replica holds the vehicle as one update leaves it.
+// when its outcome is unknown, or when Raft dropped it (which proposes nothing); any
+// other error fails the test, as before. An unknown outcome means the leader or the
+// term changed, so such a run still fails below, on the term itself and with every
+// replica's state in the message, not on the proposal; and an unknown outcome with
+// neither changed fails it too. The update must take effect exactly once: sent once
+// more on purpose it is refused, and every replica holds the vehicle as one update
+// leaves it.
 func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 	c := newCluster(t, 15, assign.DefaultConfig, never)
 	lead := c.leader()
@@ -1019,6 +1021,9 @@ func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 	if changed {
 		t.Fatalf("the term or the leader changed; before the cut: term %d, leader %d; replica %d was cut off; the update after the heal took %d tries, %d with an unknown outcome; now: %s",
 			before.Term, lead, f, tries, unknown, strings.Join(all, "; "))
+	}
+	if unknown > 0 {
+		t.Fatalf("%d of %d tries of the update after the heal had an unknown outcome, but the term and the leader did not change", unknown, tries)
 	}
 	if res := c.propose(c.leader(), cmd); res.Code != assign.StaleSeq {
 		t.Fatalf("the update sent again on purpose gave %v, want STALE_SEQ: %+v", res.Code, res)
