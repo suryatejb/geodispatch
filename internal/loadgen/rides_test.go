@@ -134,20 +134,26 @@ func setUp(t *testing.T, f *fakeAssign, n int) *Rides {
 // vehicle is in two rides at once, every ride is completed, and every vehicle is free
 // at the end; every key is new. Completes are held until an assign has found every
 // vehicle in a ride, so the run always has a wait for a free vehicle, however the
-// senders are scheduled.
+// senders are scheduled; after 5 s they are let go anyway, and a sender that finds no
+// free vehicle for 10 s gives up with an error, so a broken pool fails the test
+// instead of hanging it.
 func TestRidesKeepEachVehicleInOneRide(t *testing.T) {
 	f := newFakeAssign()
 	r := setUp(t, f, 4)
 	f.holdComplete = make(chan struct{})
 	var release sync.Once
+	time.AfterFunc(5*time.Second, func() { release.Do(func() { close(f.holdComplete) }) })
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
 	for range 400 {
 		wg.Go(func() {
+			giveUp := time.Now().Add(10 * time.Second)
 			for {
 				err := r.Send(context.Background())
-				if errors.Is(err, ErrNoFreeVehicle) {
+				if errors.Is(err, ErrNoFreeVehicle) && time.Now().After(giveUp) {
+					err = errors.New("no free vehicle for 10 s")
+				} else if errors.Is(err, ErrNoFreeVehicle) {
 					release.Do(func() { close(f.holdComplete) })
 					time.Sleep(time.Millisecond) // all in a ride: try again
 					continue
