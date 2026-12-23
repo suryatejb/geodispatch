@@ -4344,9 +4344,9 @@ dropped 183 messages from a full queue, and the leader's inbox held up to 1,475
 messages, while the lagging replica caught up from its snapshot.
 
 The fix is in the test helper. A replica may now run for 5 minutes, longer than any
-test takes, and a replica killed by that limit fails the test, saying so, in the test's
-cleanup, in `wait`, and in a kill that finds it already gone. Every kill in the replica
-tests now reports how the replica exited if it had.
+test takes. A replica killed by that limit fails the test in its cleanup, saying so,
+whatever else failed first, and a kill that finds it already gone says so too. Every
+kill in the replica tests now says how the replica had ended, if it had.
 
 - `TestAReplicaPastItsLimitIsRecorded`: a replica given a 2 s limit is killed within
-  15 s, and the kill is recorded as the limit's.
+  15 s, the kill is recorded as the limit's, and a failed kill would say so.

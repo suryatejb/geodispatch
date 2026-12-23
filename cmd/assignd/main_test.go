@@ -161,7 +161,8 @@ func tmpfsDir(t *testing.T) string {
 }
 
 // start runs the replica, for at most replicaLimit; the test's cleanup kills it if it
-// is still running, and fails the test if the limit killed it.
+// is still running, and fails the test if the limit killed it (whatever else failed
+// first, so a replica gone silent is never left unexplained).
 func (r *replica) start(t *testing.T, extra ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), replicaLimit)
@@ -203,6 +204,14 @@ func (r *replica) limitNote() string {
 	return fmt.Sprintf("was killed by its limit of %v, %v after it started: the test ran longer than a replica may", replicaLimit, time.Since(r.started).Round(time.Second))
 }
 
+// endNote says how the replica's process ended, once that is recorded (after exited).
+func (r *replica) endNote() string {
+	if r.limitHit {
+		return r.limitNote()
+	}
+	return fmt.Sprintf("had exited (%v)", r.exitErr)
+}
+
 // failedKill fails the test for a kill that failed with err (most likely because the
 // replica had already exited), with how the replica exited and all it printed: the
 // output is read once the process's end is recorded, so that none is cut off.
@@ -210,10 +219,7 @@ func (r *replica) failedKill(t *testing.T, err error) {
 	t.Helper()
 	select {
 	case <-r.exited:
-		if r.limitHit {
-			t.Fatalf("killing replica %d: %v; it %s; its output:\n%s", r.id, err, r.limitNote(), r.out)
-		}
-		t.Fatalf("killing replica %d: %v; it had exited (%v); its output:\n%s", r.id, err, r.exitErr, r.out)
+		t.Fatalf("killing replica %d: %v; it %s; its output:\n%s", r.id, err, r.endNote(), r.out)
 	case <-time.After(5 * time.Second):
 		t.Fatalf("killing replica %d: %v; its end not recorded within 5 s; its output:\n%s", r.id, err, r.out)
 	}
@@ -226,9 +232,6 @@ func (r *replica) wait(t *testing.T, within time.Duration) int {
 	case <-r.exited:
 	case <-time.After(within):
 		t.Fatalf("replica %d still runs after %v; output:\n%s", r.id, within, r.out)
-	}
-	if r.limitHit {
-		t.Fatalf("replica %d %s; its output:\n%s", r.id, r.limitNote(), r.out)
 	}
 	var ee *exec.ExitError
 	if errors.As(r.exitErr, &ee) {
@@ -702,8 +705,8 @@ func TestAReplicaPastItsLimitIsRecorded(t *testing.T) {
 	if !r.limitHit {
 		t.Fatalf("replica %d ended (%v) without its limit being recorded", r.id, r.exitErr)
 	}
-	if note := r.limitNote(); !strings.Contains(note, "killed by its limit of 2s") {
-		t.Fatalf("the note: %q", note)
+	if note := r.endNote(); !strings.Contains(note, "was killed by its limit of 2s") {
+		t.Fatalf("how it ended, as a failed kill would say: %q", note)
 	}
 	r.limitHit = false // this test wanted the kill: the cleanup is not to fail it
 }
