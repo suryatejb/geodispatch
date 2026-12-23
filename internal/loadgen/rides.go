@@ -32,7 +32,9 @@ type freeVehicle struct {
 // rider, with a new idempotency key. Once the assign is answered OK, the ride is
 // completed at once, in the background, and the vehicle goes back to the free ones at
 // the version the complete answered with. Only the assign is the measured request; the
-// complete is counted, and its server time is in the server's metrics.
+// complete is counted, and its server time is in the server's metrics. Each ride is two
+// commands to the group, the assign and the complete, and the completes are not bounded
+// by the run's limit on assigns in flight: they compete with the assigns.
 //
 // A vehicle whose assign or complete failed, or was answered other than OK, leaves the
 // free ones for good: its state is then unknown or not what the generator expects. An
@@ -50,6 +52,7 @@ type Rides struct {
 	completed atomic.Int64
 	mu        sync.Mutex
 	failures  map[string]int64 // by what failed and how, e.g. "assign answered CONFLICT"
+	doneAt    []time.Time      // when each complete was answered OK
 }
 
 // ErrNoFreeVehicle is an assign not sent because every vehicle was in a ride. It has
@@ -58,7 +61,10 @@ var ErrNoFreeVehicle = status.Error(codes.FailedPrecondition, "loadgen: no free 
 
 // SetUpVehicles registers n vehicles, named from prefix, as available, through client,
 // with up to 32 updates in flight. Each update is tried until it is answered, or
-// until ctx ends. It returns the rides that use them.
+// until ctx ends; each try has the next seq (1, 2, ...), because an update retried with
+// the same seq after the first was applied would be answered STALE_SEQ. The last OK
+// answer gives the vehicle's version: a try applied after a later one would be stale.
+// It returns the rides that use them.
 func SetUpVehicles(ctx context.Context, client AssignClient, n int, prefix string, completeTimeout time.Duration) (*Rides, error) {
 	r := &Rides{client: client, prefix: prefix, completeTimeout: completeTimeout, free: make(chan freeVehicle, n), failures: map[string]int64{}}
 	ids := make(chan int)
@@ -68,8 +74,10 @@ func SetUpVehicles(ctx context.Context, client AssignClient, n int, prefix strin
 		wg.Go(func() {
 			for i := range ids {
 				id := fmt.Sprintf("%s-v%d", prefix, i)
+				var seq uint64
 				res, err := retryCall(ctx, func(ctx context.Context) (*pb.AssignmentResult, error) {
-					resp, err := client.UpdateVehicle(ctx, &pb.UpdateVehicleRequest{VehicleId: id, Seq: 1, Status: pb.SelfStatus_SELF_STATUS_AVAILABLE})
+					seq++
+					resp, err := client.UpdateVehicle(ctx, &pb.UpdateVehicleRequest{VehicleId: id, Seq: seq, Status: pb.SelfStatus_SELF_STATUS_AVAILABLE})
 					return resp.GetResult(), err
 				})
 				switch {
@@ -105,8 +113,10 @@ send:
 }
 
 // retryCall calls f with a 2 s deadline per try until it is answered or ctx ends,
-// trying again on the codes that leave the outcome unknown or say nothing was done: f
-// must be safe to repeat.
+// trying again on the codes that leave the outcome unknown (Unavailable,
+// DeadlineExceeded and Canceled, as the API says): each try of f must be safe after an
+// earlier one was applied, as a complete with the same key, or an update with a higher
+// seq, is.
 func retryCall(ctx context.Context, f func(context.Context) (*pb.AssignmentResult, error)) (*pb.AssignmentResult, error) {
 	for {
 		try, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -115,7 +125,7 @@ func retryCall(ctx context.Context, f func(context.Context) (*pb.AssignmentResul
 		if err == nil {
 			return res, nil
 		}
-		if c := status.Code(err); (c != codes.Unavailable && c != codes.DeadlineExceeded) || ctx.Err() != nil {
+		if c := status.Code(err); (c != codes.Unavailable && c != codes.DeadlineExceeded && c != codes.Canceled) || ctx.Err() != nil {
 			return nil, err
 		}
 		select {
@@ -168,6 +178,9 @@ func (r *Rides) complete(vehicle string, a *pb.Assignment, n uint64) {
 		r.fail("complete answered " + res.GetCode().String())
 	default:
 		r.completed.Add(1)
+		r.mu.Lock()
+		r.doneAt = append(r.doneAt, time.Now())
+		r.mu.Unlock()
 		r.free <- freeVehicle{vehicle, res.GetVehicleVersion()}
 	}
 }
@@ -210,6 +223,19 @@ func (r *Rides) Report() RideReport {
 	}
 	return RideReport{Vehicles: cap(r.free), Assigned: r.next.Load(), Completed: r.completed.Load(),
 		NoFreeVehicle: r.noFree.Load(), Failures: f, FreeAtEnd: len(r.free)}
+}
+
+// CompletedBetween counts the completes answered OK in [from, to).
+func (r *Rides) CompletedBetween(from, to time.Time) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var n int64
+	for _, t := range r.doneAt {
+		if !t.Before(from) && t.Before(to) {
+			n++
+		}
+	}
+	return n
 }
 
 // Problems lists what makes the rides' run unusable: an assign not sent for want of a

@@ -5,7 +5,9 @@
 // one ride: an Assign of a free vehicle to a new rider, with a new idempotency key; once
 // it is answered OK, the ride is completed at once in the background, and the vehicle is
 // free again. Only the Assign is measured, from its scheduled time ("from_scheduled");
-// the completes are counted in "rides".
+// the completes are counted in "rides". Each ride is two commands to the group, and the
+// completes are not bounded by -max-in-flight: "notes" in the result says what each
+// number includes.
 //
 // A run is valid only if the generator sent at least 99% of what it scheduled in the
 // measured window, every measured assign was answered OK, no assign found every vehicle
@@ -65,8 +67,25 @@ type Output struct {
 	SetUp          string                `json:"vehicle_setup_time"`
 	Server         *loadgen.ServerReport `json:"server,omitempty"`
 	Assign         AssignResult          `json:"assign"`
-	Rides          loadgen.RideReport    `json:"rides"`
+	Rides          RidesResult           `json:"rides"`
 	HDRLog         string                `json:"hdr_log_file"`
+	Notes          []string              `json:"notes"`
+}
+
+// RidesResult is what happened to the rides, and the completes' rate in the measured
+// window, next to the assigns'.
+type RidesResult struct {
+	loadgen.RideReport
+	CompletedInWindow  int64   `json:"completed_in_window"`
+	CompletesPerSecond float64 `json:"completes_per_second_in_window"`
+}
+
+// notes says what the numbers include; it goes into every result.
+var notes = []string{
+	"Each ride is two commands to the group: the measured Assign, and a Complete sent in the background once the Assign is answered OK. The Completes are not bounded by max_in_flight, and compete with the Assigns: assign_rate_per_sec is half the commands per second.",
+	"server.histograms' commit time covers every command in the window, Assigns and Completes alike.",
+	"server is read from the end of the warm-up (read_from) to after the run's drain and its Completes (read_to): later than the client's window, which ends at the run's duration.",
+	"An assign that found no free vehicle is refused at once, without a call, and counts as sent in rates and sent_per_second; any such assign makes the run invalid.",
 }
 
 // AssignResult is what was measured for the assigns.
@@ -219,17 +238,19 @@ func run(c Config, duration, warmup time.Duration, dir, metricsURL string) ([]st
 		return nil, "", err
 	}
 
+	window := duration - warmup
+	inWindow := rides.CompletedBetween(start.Add(warmup), start.Add(duration))
 	o := Output{
-		Config: c, InvalidBecause: []string{}, Started: start.UTC(), RunID: runID, GitCommit: buildinfo.Commit(),
+		Config: c, Started: start.UTC(), RunID: runID, GitCommit: buildinfo.Commit(),
 		GoVersion: runtime.Version(), CPUAffinity: buildinfo.CPUAffinity(), NumCPU: runtime.GOMAXPROCS(0),
-		SetUp: setUp.String(), Rides: rides.Report(),
+		SetUp: setUp.String(), Notes: notes,
+		Rides: RidesResult{RideReport: rides.Report(), CompletedInWindow: inWindow, CompletesPerSecond: float64(inWindow) / window.Seconds()},
 	}
 	if metricsURL != "" {
 		o.Server = &server
-		o.InvalidBecause = append(o.InvalidBecause, server.Problems()...)
 	}
 	res, scheduled, sent := stream.Outcome()
-	rates := loadgen.CompareRates(scheduled, sent, duration-warmup)
+	rates := loadgen.CompareRates(scheduled, sent, window)
 	rec := stream.Recorder // Run has returned, so nothing writes to it any more
 	o.Assign = AssignResult{
 		Rates: rates, FromScheduled: loadgen.Summarize(rec.FromScheduled), FromSent: loadgen.Summarize(rec.FromSent),
@@ -241,11 +262,7 @@ func run(c Config, duration, warmup time.Duration, dir, metricsURL string) ([]st
 	if t, ok := server.Times["Assign"]; ok {
 		o.Assign.ServerSide = &t
 	}
-	o.InvalidBecause = append(o.InvalidBecause, loadgen.Problems("Assign", rates, rec)...)
-	if !completesEnded {
-		o.InvalidBecause = append(o.InvalidBecause, "rides: completes still running when the run gave up on them")
-	}
-	o.InvalidBecause = append(o.InvalidBecause, o.Rides.Problems()...)
+	o.InvalidBecause = invalidBecause(o.Server, loadgen.Problems("Assign", rates, rec), completesEnded, o.Rides.RideReport)
 
 	name := fmt.Sprintf("assignload-%s-%s", start.UTC().Format("20060102T150405Z"), c.Label)
 	o.HDRLog = name + ".hlog"
@@ -261,6 +278,20 @@ func run(c Config, duration, warmup time.Duration, dir, metricsURL string) ([]st
 	return o.InvalidBecause, path, os.WriteFile(path, append(data, '\n'), 0o600)
 }
 
+// invalidBecause lists every reason the run is invalid: the server's problems (with
+// -metrics), the assigns', completes still running, and the rides'.
+func invalidBecause(server *loadgen.ServerReport, assign []string, completesEnded bool, rides loadgen.RideReport) []string {
+	out := []string{}
+	if server != nil {
+		out = append(out, server.Problems()...)
+	}
+	out = append(out, assign...)
+	if !completesEnded {
+		out = append(out, "rides: completes still running when the run gave up on them")
+	}
+	return append(out, rides.Problems()...)
+}
+
 func writeHDRLog(path string, rec *loadgen.Recorder, start time.Time, warmup, duration time.Duration) error {
 	f, err := os.Create(path) //nolint:gosec // G304: the directory is chosen by whoever runs this
 	if err != nil {
@@ -271,8 +302,12 @@ func writeHDRLog(path string, rec *loadgen.Recorder, start time.Time, warmup, du
 	if err := lw.OutputComment("[GeoDispatch assignload: microseconds, tags name the measure]"); err != nil {
 		return err
 	}
-	for tag, h := range map[string]*hdrhistogram.Histogram{"from_scheduled": rec.FromScheduled, "from_sent": rec.FromSent, "generator_lag": rec.Lag} {
-		h.SetTag("Assign." + tag)
+	for _, m := range []struct {
+		tag string
+		h   *hdrhistogram.Histogram
+	}{{"from_scheduled", rec.FromScheduled}, {"from_sent", rec.FromSent}, {"generator_lag", rec.Lag}} {
+		h := m.h
+		h.SetTag("Assign." + m.tag)
 		h.SetStartTimeMs(start.Add(warmup).UnixMilli())
 		h.SetEndTimeMs(start.Add(duration).UnixMilli())
 		if err := lw.OutputIntervalHistogram(h); err != nil {

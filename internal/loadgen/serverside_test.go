@@ -1,12 +1,15 @@
 package loadgen
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -233,33 +236,69 @@ func TestWatchServerReadsOtherHistogramsAndGauges(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", name, g, w)
 		}
 	}
-	if p := report.Problems(); len(p) != 0 {
-		t.Errorf("a steady leader: %q", p)
+	if p := report.Problems(); len(p) != 0 || report.RaftChecks != "done" || report.GaugeGaps != nil {
+		t.Errorf("a steady leader: problems %q, checks %q, gaps %q", p, report.RaftChecks, report.GaugeGaps)
+	}
+	if report.From.IsZero() || report.To.Before(report.From) {
+		t.Errorf("read from %v to %v", report.From, report.To)
 	}
 
-	// An election in the window, and a term that can't be read at the end.
-	finish = WatchServer(srv.URL, time.Now())
-	<-scraped
-	term.Set(4)
-	leads.Set(0)
-	report, err = finish()
-	if err != nil {
-		t.Fatal(err)
+	// Each change in the window alone: a new term, then a lost leadership.
+	window := func(change func()) ServerReport {
+		t.Helper()
+		finish := WatchServer(srv.URL, time.Now())
+		<-scraped
+		change()
+		report, err := finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-scraped // the read at the end
+		return report
 	}
-	<-scraped // the read at the end
-	if p := report.Problems(); len(p) != 2 {
-		t.Errorf("a new term and a lost leadership: problems %q, want 2", p)
+	report = window(func() { term.Set(4) })
+	if p := report.Problems(); len(p) != 1 || !strings.Contains(p[0], "Raft term went from 3 to 4") {
+		t.Errorf("a new term alone: problems %q", p)
 	}
-	finish = WatchServer(srv.URL, time.Now())
-	<-scraped
-	term.Set(math.NaN())
-	report, err = finish()
-	if err != nil {
-		t.Fatal(err)
+	report = window(func() { leads.Set(0) })
+	if p := report.Problems(); len(p) != 1 || !strings.Contains(p[0], "whether the server leads changed") {
+		t.Errorf("a lost leadership alone: problems %q", p)
 	}
-	<-scraped // the read at the end
+
+	// A term that can't be read at the end: the check is incomplete, and says so.
+	report = window(func() { term.Set(math.NaN()) })
 	if _, ok := report.Gauges["geodispatch_raft_term"]; ok {
 		t.Errorf("a NaN term was read: %+v", report.Gauges)
+	}
+	p := report.Problems()
+	if report.RaftChecks != "incomplete" || !slices.Equal(report.GaugeGaps, []string{"geodispatch_raft_term: 4 at the start, NaN at the end"}) ||
+		len(p) != 1 || !strings.Contains(p[0], "the election check is incomplete") {
+		t.Errorf("a NaN term: checks %q, gaps %q, problems %q", report.RaftChecks, report.GaugeGaps, p)
+	}
+	if _, err := json.Marshal(report); err != nil {
+		t.Errorf("the report can't be written: %v", err)
+	}
+}
+
+// The election check is done only with both gauges read at both ends; one served at
+// one end only leaves it incomplete.
+func TestRaftChecks(t *testing.T) {
+	both := map[string]float64{"geodispatch_raft_term": 2, "geodispatch_raft_is_leader": 1}
+	read := map[string]GaugeReading{"geodispatch_raft_term": {2, 2}, "geodispatch_raft_is_leader": {1, 1}}
+	for _, c := range []struct {
+		name       string
+		read       map[string]GaugeReading
+		start, end map[string]float64
+		want       string
+	}{
+		{"both read", read, both, both, "done"},
+		{"none served", nil, nil, nil, "not served"},
+		{"served at the start only", nil, both, nil, "incomplete"},
+		{"one gauge only", map[string]GaugeReading{"geodispatch_raft_term": {2, 2}}, map[string]float64{"geodispatch_raft_term": 2}, map[string]float64{"geodispatch_raft_term": 2}, "incomplete"},
+	} {
+		if got := raftChecks(c.read, c.start, c.end); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 
@@ -270,9 +309,8 @@ func TestWatchServerWithoutOtherMeasures(t *testing.T) {
 	}))
 	defer srv.Close()
 	finish := WatchServer(srv.URL, time.Now())
-	time.Sleep(100 * time.Millisecond)
 	report, err := finish()
-	if err != nil || report.Histograms != nil || report.Gauges != nil || len(report.Problems()) != 0 {
+	if err != nil || report.Histograms != nil || report.Gauges != nil || report.GaugeGaps != nil || report.RaftChecks != "not served" || len(report.Problems()) != 0 {
 		t.Errorf("a server without them: %+v, %v", report, err)
 	}
 }
