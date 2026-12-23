@@ -3377,16 +3377,22 @@ The outline's linearizability check (section 7): "Porcupine on recorded historie
 ### The run
 
 Three `assignd` processes on 127.0.0.1. Two vehicles are registered, and six riders, three
-per vehicle, compete for them for 5 s: each assigns at the version it last saw, takes the
-version from a conflict and tries again with a new key, and completes what it wins.
-Replica 1 is killed (SIGKILL) after 2 s, whichever it is. Every try of every call is
+per vehicle, compete for them for about 9 s: each assigns at the version it last saw,
+takes the version from a conflict and tries again with a new key, and completes what it
+wins. After 1.5 s each replica in turn is killed (SIGKILL), restarted 1 s later, and
+given 1.5 s before the next. Leadership moves only when the leader goes, so one of the
+three kills hits the leader, unless an election happens on its own in between; calls in
+flight then may be committed with no answer, and their retries are answered as retries,
+which is what the model's retry rules are for. Every try of every call is
 recorded with its start, end and result; a try that failed without a result is recorded
 as having no result. The test needs real contention (at least 20 assignments and 20
 conflicts) and a linearizable history.
 
 ### The model
 
-One vehicle, built from the outline's assign flow, not from `internal/assign`'s code:
+One vehicle, written from the outline's assign flow rather than from reading
+`internal/assign`'s code; the same AI tool wrote both, so it is not an independent
+reading of the outline:
 whether it is registered, its version, whether it is assigned, its latest fencing token,
 and the results of the idempotency keys that succeeded on it. An assign succeeds only on
 an available vehicle at the version it names, raising the version and the token; a
@@ -3416,15 +3422,19 @@ token; a vehicle's registration tries count as one request):
   refused). NOT_FOUND would allow a later success, so dropping there could only cause a
   false failure; the test never sees it.
 
-Only tries never answered stay open. In the runs so far, none were left after merging;
-the check itself took milliseconds, and the whole test process peaked at about 220 MB
-(maximum resident set size from `/usr/bin/time -v`).
+Only tries never answered stay open. In three runs on the final code (about 3,000 calls
+each), none were left after merging, and 2, 1 and 5 answers were retries; the check
+itself took milliseconds, and the whole test process peaked at about 213 MB (maximum
+resident set size from `/usr/bin/time -v`). The count of retried answers is logged, not
+required: one run had a single one, so a minimum would make the test flaky.
 
 ### Known-bad inputs
 
-- The planted bug, run for real: an assign that ignores the expected version (the
-  version check removed from `internal/assign` in a throwaway copy, never committed).
-  Porcupine answers Illegal.
+- The planted bug, run for real by the PR's fault run on its final commit (fault
+  `version-check-skipped`, in a throwaway copy, never committed): in
+  `internal/assign`, `if v.Status != Available || v.Version != c.ExpectedVersion {`
+  becomes `if v.Status != Available {`, so an assign ignores the expected version.
+  Porcupine must answer Illegal.
 - Eleven hand-built illegal histories in `check/linear`'s tests, one per rule: a stale
   version accepted, two winners, an assigned vehicle assigned again, a token not raised,
   a conflict with no reason, a lost write, a retry with another result, a retry not
@@ -3436,11 +3446,12 @@ the check itself took milliseconds, and the whole test process peaked at about 2
 ### What it does not cover
 
 - Leases are not modelled: a run must end before any lease runs out (30 s), and this
-  one lasts about 5 s.
+  one lasts about 9 s.
 - Offline vehicles, renew, and assignment IDs are not modelled. The fencing token names
   an assignment of a vehicle as well.
-- Which replica is killed is not chosen: replica 1 may be a follower. The failure test
-  in its own pull request kills the leader on purpose.
+- That a kill hit the leader is argued, not checked: `assignd` on main logs no
+  elections. The failure test, in its own pull request, adds those log lines and kills
+  the leader on purpose.
 - The `Merge` rule for refusals relies on the model's own rules, as noted above: if the
   real service let a refused key succeed later, the history would still be found
   illegal, because the model would refuse it at any point too.
@@ -3458,3 +3469,12 @@ version and retry mark are still checked, and nothing is put back for a request 
 already succeeded. Registration now accepts STALE_SEQ, which an earlier try with no
 result can cause. The riders are stopped in a cleanup when the test ends early, and a
 Porcupine timeout is reported as a timeout.
+
+### After the second review
+
+The second review found that the single kill, of replica 1, often missed the leader:
+the runs had no retried answers, so the retry rules were never tried on real data, and
+the planted fault that stops marking retries was not caught. Each replica is now killed
+and restarted in turn. It also asked for the planted bug to be run on the final commit
+with the exact edit recorded (above). Smaller fixes: an illegal history is reported
+before a lack of contention, and a failure to write the saved history fails the test.

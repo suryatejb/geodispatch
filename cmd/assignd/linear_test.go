@@ -21,7 +21,7 @@ import (
 )
 
 // Six clients compete for two vehicles on three replicas, as processes on 127.0.0.1,
-// and replica 1 is killed (SIGKILL) halfway, whichever it is. Every call is recorded,
+// while each replica in turn is killed (SIGKILL) and restarted. Every call is recorded,
 // and Porcupine must find the history linearizable against check/linear's model of a
 // vehicle. The outline's planted bug for this check, an assign that skips the version
 // check, is planted in the state machine by the PR's fault run, and must make this test
@@ -60,12 +60,19 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 			compete(rec, cs, c, fmt.Sprintf("v%d", v), versions[v], stop)
 		}()
 	}
-	time.Sleep(2 * time.Second)
-	if err := rs[0].cmd.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatal(err)
+	// Leadership moves only when the leader goes, so one of the three kills hits the
+	// leader (unless an election happens on its own in between), and calls in flight
+	// then may be committed with no answer: the retries the model's retry rules are for.
+	time.Sleep(1500 * time.Millisecond)
+	for _, r := range rs {
+		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		r.wait(t, 5*time.Second)
+		time.Sleep(time.Second)
+		r.start(t)
+		time.Sleep(1500 * time.Millisecond)
 	}
-	rs[0].wait(t, 5*time.Second)
-	time.Sleep(3 * time.Second)
 	halt()
 
 	history := rec.all()
@@ -90,8 +97,14 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	}
 	t.Logf("after merging the tries of each key, %d calls have no result", open)
 	if dir := os.Getenv("GEODISPATCH_LINEAR_OUT"); dir != "" {
-		if b, err := json.Marshal(history); err == nil {
-			_ = os.WriteFile(filepath.Join(dir, "history.json"), b, 0o644)
+		// Times are written as wall-clock times, without the monotonic reading the
+		// check uses; the file is for reading, not for checking again.
+		b, err := json.Marshal(history)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, "history.json"), b, 0o644)
+		}
+		if err != nil {
+			t.Error(err)
 		}
 	}
 	res, info := linear.Check(history, 20*time.Second) // a history that fails to settle in 20 s fails the test
@@ -102,16 +115,15 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	if res == porcupine.Illegal {
+		t.Fatalf("the history is %s: not linearizable", res)
+	}
 	// A history without contention would prove little: riders must have lost races.
 	if assigned < 20 || conflicts < 20 {
 		t.Fatalf("too little contention to check: %d assignments, %d conflicts", assigned, conflicts)
 	}
-	switch res {
-	case porcupine.Ok:
-	case porcupine.Unknown:
-		t.Fatalf("Porcupine did not finish in 20 s, with %d calls left open after merging", open)
-	default:
-		t.Fatalf("the history is %s: not linearizable", res)
+	if res != porcupine.Ok {
+		t.Fatalf("Porcupine did not finish in 20 s (%s), with %d calls left open after merging", res, open)
 	}
 }
 
