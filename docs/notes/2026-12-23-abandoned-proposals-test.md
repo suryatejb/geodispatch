@@ -53,14 +53,15 @@ forgotten, which the first test still does.
 ### What the fix does not do
 
 It does not make `TestAbandonedProposalsAreForgotten` immune to a leader change. If the
-leader changes while that test runs, it still fails: with "the leader changed; the
-proposal's outcome is unknown" if a proposal is waiting at that moment; with "the
-proposal was dropped" if the follower knows no leader when it proposes (between a term
-change and the new leader's first message, or while it seeks votes after missing
-heartbeats, even with no change of leader in the end); or at its own check that the
-leader stayed the same. What the fix rules out is a forwarded proposal
-being committed, so a failure now names the leader change instead of a commit that should
-not have happened. Inferred, not checked against a log: the cut now also loses the
+leader changes while that test runs, or the follower loses track of the leader, it still
+fails: with "the leader changed; the proposal's outcome is unknown" if a proposal is
+waiting at that moment; with "the proposal was dropped" if the follower knows no leader
+when it proposes (between a term change and the new leader's first message, or while it
+seeks votes after missing heartbeats, even with no change of leader in the end); or at
+its own check that the leader stayed the same. What the fix rules out is a forwarded
+proposal being committed, so a failure now names a leader change or a lost leader
+("outcome unknown", "dropped", or the check that the leader stayed the same) instead of
+a commit that should not have happened. Inferred, not checked against a log: the cut now also loses the
 follower's votes, so an election that the follower's vote decides can no longer be won
 through it; a leader that steps down on its own, by CheckQuorum, is not ruled out.
 
