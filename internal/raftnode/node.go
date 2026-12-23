@@ -412,8 +412,8 @@ func (n *Node) Step(m *pb.Message) {
 // committed and applied here, or ctx ends (after ProposeTimeout, if ctx has no
 // deadline). A proposal that ends with ctx, with ErrOutcomeUnknown or
 // ErrCoveredBySnapshot, or with the replica stopping, may still be applied later, or
-// never: the caller retries with the same
-// idempotency key, and gets the first result if there was one.
+// never: the caller retries with the same idempotency key, and gets the first result
+// if there was one.
 func (n *Node) Propose(ctx context.Context, c assign.Command) (assign.Result, error) {
 	c.At = n.cfg.Now().UnixNano()
 	return n.send(ctx, &proposal{cmd: c})
@@ -556,6 +556,16 @@ func (n *Node) ready() error {
 		n.sm, n.applied, n.cs = restored, restored.AppliedIndex(), md.GetConfState()
 		n.appliedIdx, n.snapIdx = md.GetIndex(), md.GetIndex()
 		n.installed++
+		// The proposals still waiting may be in the snapshot, whose entries this replica
+		// never applies one by one: they would wait until their callers gave up. (Raft
+		// hands no committed entries with a snapshot, so none of them is answered by
+		// this Ready.) This comes before the check of leader and term below, so a
+		// proposal waiting through both gets this error; either says the outcome is
+		// unknown.
+		for seq, p := range n.waiting {
+			delete(n.waiting, seq)
+			p.reply(assign.Result{}, ErrCoveredBySnapshot)
+		}
 	}
 	n.cfg.Transport.Send(rd.Messages)
 	for _, e := range rd.CommittedEntries {
@@ -563,15 +573,6 @@ func (n *Node) ready() error {
 			return err
 		}
 		n.appliedIdx = e.GetIndex()
-	}
-	// A snapshot installed: the proposals still waiting, after this Ready's commands
-	// have answered theirs, may be in it, and would otherwise wait until their callers
-	// give up.
-	if restored != nil {
-		for seq, p := range n.waiting {
-			delete(n.waiting, seq)
-			p.reply(assign.Result{}, ErrCoveredBySnapshot)
-		}
 	}
 	if n.appliedIdx-max(n.snapIdx, n.skipped) >= n.cfg.SnapshotEvery {
 		if err := n.snapshot(); err != nil {
