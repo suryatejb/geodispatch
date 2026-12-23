@@ -49,16 +49,16 @@ Each after automated review, without my review:
   one CPU with six busy loops, it failed once in 300
   (`evidence/2026-12-23/flake-largest-loadv2-c185dd1-20261223T2228Z`): "not within 10 s",
   the test's wait for its one message to arrive. The 299 passing runs took 4.9 to 11.3 s
-  in all (median 5.6 s; 3 over 9 s), so under that load the delivery time reaches the
-  10 s bound. Whether the failed run's message was slow or lost, the test does not say;
-  slow is inferred. Whether to change that bound is mine to decide.
+  each, setup included (median 5.6 s; 3 over 9 s), which suggests, inferred and not
+  measured, that delivery under that load comes close to the 10 s bound. Whether the
+  failed run's message was slow or lost, the test does not say; slow is inferred. Whether to change that bound is mine to decide.
 
 ### Open
 
-- **#21, the failure test**: its CI run on f864da3 failed on the test above. By my
-  order of work, it next merges main once #37 is there, then runs its planted faults and
-  a final-diff review on its final commit.
-- **#29, batching**: by my order of work, after #21 is on main.
+- **#21, the failure test**: its CI run on f864da3 failed on the test above. In the order
+  of work I set for this block, it next merges main once #37 is there, then runs its
+  planted faults and a final-diff review on its final commit.
+- **#29, batching**: in that order of work, after #21 is on main.
 - **#25, using less of GitHub Actions**: its last allowed review found a blocker.
 - **#30, the replica metrics**: its last allowed review found a should-fix item; the fix
   has not been reviewed.
@@ -70,8 +70,13 @@ Each after automated review, without my review:
   (`evidence/2026-12-23/ci-36-attempt1-2457589-20261223T2233Z`). The cause is not known.
   The AI tool then reran the failed job once, with nothing changed, and it passed; that
   went against my rule never to retry a failed CI test until it passes, so that pass
-  does not count for #36. `TestReplicasAgree` failed the same way on #36's eb3b53b
-  (`evidence/2026-12-23/ci-36-eb3b53b-20261223T2243Z`), and that run was not repeated.
+  does not count for #36. None of #36's later runs was repeated. On 20805cc both tests
+  failed again, and this time the held-back replica named a new leader, 3 instead of 2,
+  at term 6 (`evidence/2026-12-23/ci-36-20805cc-20261223T2258Z`); on eb3b53b
+  `TestReplicasAgree` failed the same way as before
+  (`evidence/2026-12-23/ci-36-eb3b53b-20261223T2243Z`); on 2f56a72
+  `TestRejoiningReplicaKeepsTheTerm` failed with the term moving from 2 to 4 while
+  replica 3 stayed the leader (`evidence/2026-12-23/ci-36-2f56a72-20261223T2309Z`).
   On my laptop, 200 runs of it under CPU load all passed
   (`evidence/2026-12-23/flake-agree-load-c185dd1-20261223T2244Z`), so CPU load alone did
   not reproduce it. A scratch experiment, not committed, delayed one leader's file syncs
@@ -79,10 +84,13 @@ Each after automated review, without my review:
   the term never changed (0 of 5 runs each); at 100 ms it changed in 3 of 5 runs, at 150
   and 250 ms in 5 of 5, each time with 1 to 3 proposals left with an unknown outcome. So
   syncs of about 100 ms or more on the CI runner would explain these failures; that they
-  took that long there is inferred, not shown. The one CI log with sync times, #21's run
-  of f864da3, shows syncs of 29 to 31 ms before a leader change, below the 50 ms that
-  changed nothing here; those lines are written at most once a second, so longer syncs
-  are not ruled out.
+  took that long there is inferred, not shown. Sync times appear only in #21's CI logs,
+  because only #21's code logs them. In the raftnode tests, its run of f864da3 (10 ms
+  tick) shows syncs of 29 to 31 ms just before a leader change. In its own failure test,
+  run 51401152202 (20 ms tick, replicas as separate processes), the leader's syncs took
+  up to 52 ms and ticks came 200 to 680 ms apart, with no leader change from slow syncs
+  (its notes say so). Each kind of line is written at most once a second, so longer
+  syncs are not ruled out.
 
 ### The notes themselves
 

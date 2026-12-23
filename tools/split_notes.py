@@ -17,9 +17,10 @@
 #     else is kept in docs/engineering-notes.md;
 #   - each entry listed after the moved ones (a newer file) holds one dated heading, the
 #     one its list line names, that is not a moved section's; it holds no moved section's
-#     heading and no line of a moved section of 40 characters or more (shorter lines,
-#     such as blank lines or "### Checks", are common to many entries), so no old
-#     section, nor the body of one, is in two files;
+#     heading and no line of a moved section of 40 characters or more, compared without
+#     the spaces around it (shorter lines, such as blank lines or "### Checks", are
+#     common to many entries), so no such line of an old section is repeated in a newer
+#     entry;
 #   - every file in docs/notes/ is listed, and none twice;
 #   - and, as a last check, the old file rebuilt from the header and the moved files is
 #     the same, byte for byte. The checks above imply this one, so no planted fault can
@@ -184,9 +185,10 @@ def prove(repo, old):
         bad.append("the list's introduction differs from the script's")
     rest = new[k + len(INDEX_INTRO):]
     stray = [ln for ln in rest[:-1] if not ITEM.match(ln)]
-    if stray or rest[-1:] != [""]:
-        bad.append(f"the list holds {len(stray)} lines that are not list entries, or does not end "
-                   f"with a newline: {stray[:3]}")
+    if stray:
+        bad.append(f"the list holds {len(stray)} lines that are not list entries: {stray[:3]}")
+    if rest[-1:] != [""]:
+        bad.append("docs/engineering-notes.md does not end with a newline after its list")
     if len(set(names)) != len(names):
         bad.append("a file is listed twice")
     if len(items) < len(old_secs):
@@ -217,7 +219,7 @@ def prove(repo, old):
         bad.append(f"{code} link rewrites fall inside code, where they are not links")
     old_keys = {(d, t) for d, t, _ in old_secs}
     old_heads = {b[0] for _, _, b in old_secs}
-    old_lines = {deeper(ln) for _, _, b in old_secs for ln in b[1:] if len(ln.strip()) >= 40}
+    old_lines = {deeper(ln).strip() for _, _, b in old_secs for ln in b[1:] if len(ln.strip()) >= 40}
     for m in items[len(old_secs):]:
         date, title, name = m.group(1), m.group(2), m.group(3)
         p = os.path.join(notes, name)
@@ -234,7 +236,7 @@ def prove(repo, old):
             bad.append(f"added {name} has the date and title of a moved section")
         if any(ln in old_heads for ln in c.split("\n")):
             bad.append(f"added {name} holds a moved section's heading")
-        same = [ln for ln in c.split("\n") if ln in old_lines]
+        same = [ln for ln in c.split("\n") if ln.strip() in old_lines]
         if same:
             bad.append(f"added {name} holds {len(same)} lines of moved sections (of 40 characters "
                        f"or more), such as {same[0][:60]!r}")
