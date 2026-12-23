@@ -3,7 +3,11 @@
 // Clients call AssignmentService on -listen; the replicas send each other Raft's
 // messages on the addresses in -peers.
 //
-// -listen defaults to 127.0.0.1; -peers has no default. A replica is started with -new only the first
+// -listen defaults to 127.0.0.1; -peers has no default. Every address must be a loopback
+// address (127.x.x.x or ::1, written as an IP, not a name): the replicas don't use
+// TLS yet, so they must not listen or connect beyond the machine. TLS comes before any
+// deployment where the replicas don't share one network namespace (kind, EKS, two
+// hosts). A replica is started with -new only the first
 // time, when the group is created; after that it restarts from its log, and a lost log
 // refuses the start (a lost replica is replaced, not restarted empty).
 //
@@ -50,9 +54,9 @@ type options struct {
 func defineFlags(fs *flag.FlagSet) *options {
 	o := &options{}
 	fs.Uint64Var(&o.id, "id", 0, "this replica's ID, one of -peers")
-	fs.StringVar(&o.peers, "peers", "", "every replica of the group as id=host:port, comma-separated: the addresses Raft's messages go to")
-	fs.StringVar(&o.listen, "listen", "127.0.0.1:50061", "gRPC address of AssignmentService")
-	fs.StringVar(&o.data, "data", "", "the replica's data directory: the log in wal/, the state in state/; on a local disk, not the root of a volume")
+	fs.StringVar(&o.peers, "peers", "", "every replica of the group as id=host:port, comma-separated: the addresses Raft's messages go to; each a loopback IP (127.x.x.x or ::1) until TLS is built")
+	fs.StringVar(&o.listen, "listen", "127.0.0.1:50061", "gRPC address of AssignmentService; a loopback IP (127.x.x.x or ::1) until TLS is built")
+	fs.StringVar(&o.data, "data", "", "the replica's data directory: the log in wal/, the state in state/; on a local disk, with wal/ not the root of a volume")
 	fs.StringVar(&o.tmpfs, "tmpfs-dir", "/dev/shm/geodispatch", "a directory on a tmpfs, for the marker that outlives the process but not the machine")
 	fs.BoolVar(&o.isNew, "new", false, "create the group: only at the replica's first start")
 	fs.DurationVar(&o.tick, "tick", 100*time.Millisecond, "Raft's tick; an election takes 10 to 20 ticks")
@@ -104,6 +108,35 @@ func hostPort(addr string) bool {
 	return err == nil && n > 0
 }
 
+// loopbackOnly refuses any address, -listen's or one of -peers', that is not a loopback
+// IP. Without TLS, a replica's API and Raft's messages are open to anyone who can reach
+// the address, and Raft trusts every message it gets: so, until TLS is built, nothing
+// may listen or connect beyond the machine. A name is refused even if it is
+// "localhost", since a name can resolve to any address.
+func loopbackOnly(listen string, peers map[uint64]string) error {
+	check := func(what, addr string) error {
+		host, _, err := net.SplitHostPort(addr)
+		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+			return fmt.Errorf("%s %q is not a loopback address (127.x.x.x or ::1, written as an IP): without TLS, which is not built yet, a replica must not listen or connect beyond this machine", what, addr)
+		}
+		return nil
+	}
+	if err := check("-listen", listen); err != nil {
+		return err
+	}
+	ids := make([]uint64, 0, len(peers))
+	for id := range peers {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		if err := check(fmt.Sprintf("-peers: replica %d's address", id), peers[id]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // run returns the exit status: 0 after a signal, bootmark.ExitStatus (3) after
 // wal.ErrUnsafe (the marker written), 1 for anything else. (Go's runtime exits with 2
 // after a panic.)
@@ -120,6 +153,10 @@ func run(ctx context.Context, o options) int {
 	}
 	if _, ok := peers[o.id]; !ok {
 		logf("-id %d is not one of -peers", o.id)
+		return 1
+	}
+	if err := loopbackOnly(o.listen, peers); err != nil {
+		logf("%v", err)
 		return 1
 	}
 	if !filepath.IsAbs(o.data) {
