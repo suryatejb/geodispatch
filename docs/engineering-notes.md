@@ -3552,9 +3552,10 @@ Open, not merged:
   processes, each killed and restarted in turn, with calls sent again on purpose,
   checked against a model of a vehicle.
 - **#23, the TLA+ model** (draft): TLC on the assign protocol. It found two rules the
-  gateway needs, which are questions for me: a ride request must not end while one of
-  its tries is still open, and must not be tried in another Raft group while its try in
-  the first group may still succeed, because a group knows only its own keys.
+  gateway needs, which were questions for me (answered below): a ride request must not
+  end while one of its tries is still open, and must not be tried in another Raft group
+  while its try in the first group may still succeed, because a group knows only its own
+  keys.
 
 Each of #21, #22 and #23 had its four review rounds; the fourth found should-fix items
 in each, which are listed in the pull requests, so under my rule they stay open.
@@ -3573,4 +3574,7 @@ review of only its last fix, an exception to my four-round rule that I approved;
 not review it. #19 was brought up to date with main, passed CI and its planted faults
 again on that commit, and was merged. I decided that the Phase 1 checks are not the
 hand-written simulation harness (recorded in lessons-learned), and I approved the switch
-to turn batching off. Later entries record what follows.
+to turn batching off. I made the two gateway rules TLC found Phase 2 requirements: when
+a try's outcome is unknown, the gateway settles it in that group with a definitive step
+for the same idempotency key (for example a committed abort) before it tries another
+group. Later entries record what follows.
