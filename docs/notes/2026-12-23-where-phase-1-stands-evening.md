@@ -55,11 +55,15 @@ Each after automated review, without my review:
 - **#25, using less of GitHub Actions**: its last allowed review found a blocker.
 - **#30, the replica metrics**: its last allowed review found a should-fix item; the fix
   has not been reviewed.
-- **Unplanned leader changes in the `internal/raftnode` tests in CI.** On #36's first CI
-  attempt on 2457589, which changed no Go code, `TestReplicasAgree` failed on a leader
-  change and `TestAProposalCoveredByASnapshotIsAnswered` on a replica's term moving from
-  2 to 4; one rerun of the failed job, with nothing changed, passed
+- **Unplanned elections in the `internal/raftnode` tests in CI.** On #36's first CI
+  attempt on 2457589, which changed no Go code, `TestReplicasAgree` failed with "the
+  leader changed; the proposal's outcome is unknown", which the node reports when the
+  leader or the term changes, and `TestAProposalCoveredByASnapshotIsAnswered` failed on a
+  replica's term moving from 2 to 4 while it named the same leader
   (`evidence/2026-12-23/ci-36-attempt1-2457589-20261223T2233Z`). The cause is not known.
+  The AI tool then reran the failed job once, with nothing changed, and it passed; that
+  went against my rule never to retry a failed CI test until it passes, so that pass
+  does not count for #36.
 
 ### The notes themselves
 
