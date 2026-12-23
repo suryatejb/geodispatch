@@ -4074,9 +4074,11 @@ gives the generator's numbers only.
   result gives, so its next assign is accepted. The second test also counts the completes
   only inside the window asked for, at both bounds (`CompletedBetween`), with the time
   between the two rides taken after the clock has moved past the first complete. That
-  wait gives up after 5 s and fails the test, so a complete time stored more than 5 s
-  ahead of the clock fails the test instead of hanging it. A time stored less far ahead
-  only delays it.
+  wait gives up after about 5 s and fails the test, so a complete time stored more than
+  about 5 s ahead of the clock fails the test instead of hanging it. A time stored less
+  far ahead only delays the wait; the window counts after it still fail the test if
+  every complete is stored more than about 1 s ahead (a planted fault, every complete
+  2 s ahead, is caught by them).
 - `TestWatchServerReadsOtherHistogramsAndGauges`, `TestRaftChecks` and
   `TestWatchServerWithoutOtherMeasures`: only the window counted, with means; gauges at
   both ends; a new term alone and a lost leadership alone, each a problem with its own
