@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,19 +16,22 @@ import (
 	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
 )
 
-// slowFS is the real file system whose file syncs each take at least delay.
+// slowFS is the real file system whose file syncs each take at least delay; it counts
+// them.
 type slowFS struct {
 	wal.OS
 	delay time.Duration
+	syncs *atomic.Int64
 }
 
 type slowFile struct {
 	wal.File
-	delay time.Duration
+	fs slowFS
 }
 
 func (f slowFile) Sync() error {
-	time.Sleep(f.delay)
+	time.Sleep(f.fs.delay)
+	f.fs.syncs.Add(1)
 	return f.File.Sync()
 }
 
@@ -36,7 +40,7 @@ func (f slowFS) Create(name string) (wal.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slowFile{file, f.delay}, nil
+	return slowFile{file, f}, nil
 }
 
 func (f slowFS) OpenAppend(name string) (wal.File, error) {
@@ -44,7 +48,7 @@ func (f slowFS) OpenAppend(name string) (wal.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slowFile{file, f.delay}, nil
+	return slowFile{file, f}, nil
 }
 
 // lines keeps a replica's log lines.
@@ -100,9 +104,11 @@ func TestOnCommittedTimesEachAnsweredProposal(t *testing.T) {
 	const n, delay = 20, 20 * time.Millisecond
 	var mu sync.Mutex
 	var times []time.Duration
-	node, _ := startOne(t, slowFS{delay: delay}, func(c *Config) {
+	fs := slowFS{delay: delay, syncs: &atomic.Int64{}}
+	node, _ := startOne(t, fs, func(c *Config) {
 		c.OnCommitted = func(d time.Duration) { mu.Lock(); times = append(times, d); mu.Unlock() }
 	})
+	before := fs.syncs.Load()
 	for i := range n {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		res, err := node.Propose(ctx, update(fmt.Sprintf("v%d", i)))
@@ -111,6 +117,7 @@ func TestOnCommittedTimesEachAnsweredProposal(t *testing.T) {
 			t.Fatalf("proposal %d: %v, %v", i, res.Code, err)
 		}
 	}
+	t.Logf("%d log syncs for the %d proposals", fs.syncs.Load()-before, n)
 	if err := node.Stop(); err != nil {
 		t.Fatal(err)
 	}

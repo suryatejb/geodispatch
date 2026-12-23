@@ -104,6 +104,9 @@ func TestMetricsCountTheReplicasOwnWork(t *testing.T) {
 	}
 	before := tookCount()
 	fams := scrape(t, metricsAddr)
+	// A snapshot's line is written before it is counted, but reaches the test through
+	// the process's output a little later.
+	time.Sleep(200 * time.Millisecond)
 	after := tookCount()
 	calls := histogram(t, fams, "geodispatch_rpc_duration_seconds", map[string]string{"method": geov1.AssignmentService_UpdateVehicle_FullMethodName, "code": "OK"})
 	commits := histogram(t, fams, "geodispatch_commit_duration_seconds", nil)
@@ -112,10 +115,19 @@ func TestMetricsCountTheReplicasOwnWork(t *testing.T) {
 	if calls.GetSampleCount() != 30 {
 		t.Errorf("replica 1 counted %d UpdateVehicle calls answered OK; 30 went through it (and 5 through replica 2)", calls.GetSampleCount())
 	}
-	// Every proposal here comes from an update answered with a result: the leader's
-	// Expire commands are not proposed through Propose.
-	if commits.GetSampleCount() != calls.GetSampleCount() {
-		t.Errorf("replica 1 counted %d commits for %d updates answered", commits.GetSampleCount(), calls.GetSampleCount())
+	// Every proposal here comes from an update (the leader's Expire commands are not
+	// proposed through Propose): one for each call answered OK, and at most one for each
+	// call of any outcome (a try whose client gave up can still have been committed).
+	var tries uint64
+	for _, m := range fams["geodispatch_rpc_duration_seconds"].GetMetric() {
+		for _, l := range m.GetLabel() {
+			if l.GetName() == "method" && l.GetValue() == geov1.AssignmentService_UpdateVehicle_FullMethodName {
+				tries += m.GetHistogram().GetSampleCount()
+			}
+		}
+	}
+	if c := commits.GetSampleCount(); c < calls.GetSampleCount() || c > tries {
+		t.Errorf("replica 1 counted %d commits for %d updates answered OK, of %d tried", c, calls.GetSampleCount(), tries)
 	}
 	if commits.GetSampleSum() <= 0 || commits.GetSampleSum() > calls.GetSampleSum() {
 		t.Errorf("the commits took %v s in all, the calls they were made in %v s: a commit is timed within its call", commits.GetSampleSum(), calls.GetSampleSum())
@@ -136,7 +148,7 @@ func TestMetricsCountTheReplicasOwnWork(t *testing.T) {
 func TestBadMetricsAddressIsRefused(t *testing.T) {
 	r := group(t, 1)[0]
 	r.start(t, "-new", "-metrics", ":9095")
-	if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), "-metrics") {
+	if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), `-metrics ":9095" is not a loopback address`) {
 		t.Fatalf("exit %d, want 1 for -metrics; output:\n%s", code, r.out)
 	}
 }

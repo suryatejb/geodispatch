@@ -3844,16 +3844,18 @@ before any load is run against it (that is the next pull request).
   least 20 ms. Each of 20 proposals must be reported once, at 20 ms or more (a time
   taken after the commit would be shorter), and a proposal to the stopped replica,
   ending with `ErrStopped`, must not be reported. In a run the AI tool made under
-  `-race`, each took about 42 ms: two syncs.
+  `-race`, each took about 42 ms, and the test counted 40 log syncs for the 20
+  proposals: two each.
 - `TestOnSnapshotReportsEachSnapshotTaken`: one replica snapshotting every 20 entries,
   70 proposals. The snapshots reported must be those logged, one for one, with the
   same size and time, at least 3, and the last at the index the replica's status gives.
 - `TestMetricsCountTheReplicasOwnWork`: three replica processes, the first serving its
   metrics, all snapshotting every 20 entries. 30 updates go through the first and 5
   through the second. The first must count exactly 30 `UpdateVehicle` calls answered
-  OK, as many commits, a commit time within the calls' time, and as many snapshots as
-  its log says (counted before and after the read, since the leader's Expire commands
-  keep adding entries), with a size.
+  OK; at least as many commits, and no more than its `UpdateVehicle` calls of any
+  outcome (a try whose client gave up may still have been committed); a commit time
+  within the calls' time; and as many snapshots as its log says (counted before and
+  after the read, since the leader's Expire commands keep adding entries), with a size.
 - `-metrics` beyond the machine (the unspecified IPv4 address, or a name) is refused before the data
   directory is touched, and `-metrics :port` is refused.
 - Planted faults, each run three times from a clean clone, each run having to fail
@@ -3871,3 +3873,10 @@ before any load is run against it (that is the next pull request).
 They are the replica's view: no network between the client and the replica, and, for
 a proposal through a follower, the forwarding to the leader is inside the commit time.
 They don't include the client's own wait, which the load generator measures.
+
+The commit times leave out every proposal that ended without a result: one that timed
+out, was dropped (no leader) or met the replica stopping. Those are the slowest, so
+under load the commit histogram's tail reads too low, and more so the more of them
+there are. The call times do include them, by status code (`DeadlineExceeded`,
+`Unavailable`), so a measurement reads the commit times next to the calls that failed,
+and a run with failed calls says how many.
