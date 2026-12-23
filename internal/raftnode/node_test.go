@@ -952,7 +952,7 @@ func (c *cluster) cutOff(f uint64) {
 }
 
 // A proposal with no deadline of its own ends after ProposeTimeout: here a follower's,
-// forwarded over a link that loses it.
+// forwarded over links that lose it (cutOff).
 func TestProposeTimeoutBoundsAWait(t *testing.T) {
 	c := newCluster(t, 13, assign.DefaultConfig, never)
 	lead := c.leader()

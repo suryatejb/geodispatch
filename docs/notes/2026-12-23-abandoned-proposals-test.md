@@ -18,9 +18,13 @@ follower learned of the new leader, forwarded its next proposal to replica 3 ove
 the test had not cut, and that proposal was committed. A replica's proposal still waiting
 when the leader changes ends with `ErrOutcomeUnknown`, not with a result, so the one that
 succeeded was most likely made after the follower knew the new leader. What made the
-leader change in that run is not known.
+leader change in that run is not known. A lead, inferred and not shown: just before the
+change, around the term 2 election, all three replicas logged a log write and sync of 29
+to 31 ms and 30 ms between two ticks, against a 10 ms tick and an election timeout of 10
+ticks, so their loops were slowed, likely by slow syncs on a loaded CI runner.
 
-Run 100 times under -race on two CPUs with four busy loops, on #21's commit f864da3 and on main as of c05522d (before #35 and #23 merged)
+Run 100 times under -race on two CPUs with four busy loops, on #21's commit f864da3 and
+on main as of c05522d (before #35 and #23 merged)
 (`evidence/2026-12-23/flake-abandoned-load-f864da3-...` and `-c05522d-...`), the test
 passed every time: the failure did not reproduce here.
 
@@ -51,16 +55,27 @@ follower's votes, so an election that the follower's vote decides can no longer 
 through it; a leader that steps down on its own, by CheckQuorum, is not ruled out.
 
 What made the leader change is still unknown. On 2026-12-23 two other tests in
-`internal/raftnode` failed in CI on a leader change, on a pull request that changed no Go
-code (#36, CI run 51451189699, first attempt), so I'm treating unplanned leader changes
-in CI as an open problem of their own.
+`internal/raftnode` failed in CI on a change of term, a sign of an unplanned election, on
+a pull request that changed no Go code (#36, CI run 51451189699, first attempt): one
+with "the leader changed; the proposal's outcome is unknown", which the node reports
+when the leader or the term changes, and one whose replica kept the same leader while
+its term moved from 2 to 4. I'm treating unplanned elections in these tests in CI as an
+open problem of their own, listed in the evening entry of 2026-12-23.
 
 ### Checks
 
-- Planted faults, each alone, 3 runs each, from a clean copy: the new test with the old
-  single-link cut, and the helper cutting only the link to the follower's leader of the
-  moment, each fail with "a proposal forwarded to the new leader over a cut link: <nil>";
-  without the `MsgTimeoutNow`, it fails with "the leadership did not move"; with the
-  leadership handed back before its last check, "the leader changed again".
+- Planted faults in the new test, each alone, 3 runs each, from a clean copy
+  (`evidence/2026-12-23/proofs-abandon4-*`):
+  - with the old single-link cut, and with the helper cutting only the link to the
+    follower's leader of the moment, it fails with "a proposal forwarded to the new
+    leader over a cut link was committed, want the deadline";
+  - without the `MsgTimeoutNow`, with "the leadership did not move";
+  - with the leadership handed back right after the move, with "replica 1 leads after
+    the move, not 3" (the replica numbers vary);
+  - with the leadership handed back while a proposal waits, with "a proposal over a cut
+    link ended with ... the proposal's outcome is unknown, want the deadline";
+  - with the leadership handed back between two proposals, with "the leader changed
+    again".
 - The three tests, 100 runs each under -race on two CPUs with four busy loops, all passed
-  (`evidence/2026-12-23/abandoned-load-c8dddbf-20261223T2211Z`, 2:04).
+  (`evidence/2026-12-23/abandoned-load-*`; the run on the final commit is the one that
+  counts).
