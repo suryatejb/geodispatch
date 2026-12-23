@@ -3867,7 +3867,7 @@ saying which mode its Config gave it.
   raftnode's, each the mode the tests run in, or the test fails. In `internal/raftnode`,
   every test that starts replicas in the tests' mode counts what they did: each take,
   batched or alone, is reported through a hook only tests set, and a take in the other
-  mode fails the test. (The three batching tests above set each mode themselves, and
+  mode fails the test. (The three batching tests above each set their own mode, and
   are left out of that count.)
   CI runs both packages a second time in that mode, and `cmd/assignd`'s
   fault-injection tests too (the only replica tests with that tag). The long tests (the `long` tag) start no replicas.
@@ -3879,9 +3879,9 @@ saying which mode its Config gave it.
   (run in the batching-off mode, caught by raftnode's line); the loop batching with
   `NoBatch` set (batching-off mode) and taking each alone without it (both caught by the
   count of what the replicas did); the count bound doubled; the size bound removed; and
-  the entries of a take proposed in a message each. On 258188d all 11 were caught
-  (evidence `2026-12-23/proofs-batch2`); the run on this pull request's final commit is
-  in its description.
+  the entries of a take proposed in a message each. In the run the AI tool made on
+  258188d, all 11 were caught (evidence `2026-12-23/proofs-batch2`); the run on this
+  pull request's final commit is in its description.
 
 ### The Porcupine check's kills that hit no call
 
@@ -3890,25 +3890,35 @@ with "no try found a replica down: the kills hit no call". It passed when run on
 own (6 of 6 with batching and 6 of 6 on main; evidence `2026-12-23/lin-compare-4254b5a`
 and `lin-compare-5405ce0`), and the baseline command passed 3 of 3 on both
 (`base-compare-4254b5a`, `base-compare-5405ce0`), so batching was not shown to cause
-it. A diagnostic copy of the test, logging each
-failed try's error, ran the baseline command 12 times on my laptop; it failed twice,
+it. The AI tool wrote a diagnostic copy of the test, logging each failed try's error,
+and ran the baseline command with it 12 times on my laptop; it failed twice,
 and in both every failed try after the kills began was "the leader changed; the
 proposal's outcome is unknown" (`diag-lin-kills-4254b5a`). The six clients all started on the same replica, and a
 client moves on only after an error: when a leader is killed, every client is answered
 "the leader changed" and takes the next replica, and if that one is not the next to be
 killed, the kills can each miss them all.
 
-Starting the clients on different replicas (258188d) was not enough. The baseline
-command, run 12 times in each mode on that commit (`lin-kills-after-258188d`), failed
-once with batching on, again with "the kills hit no call": a client still kept to the
-replica it last had a result from, so the clients could drift onto one replica again.
-It also failed once with batching off, for another reason: 1.8 s into the test, a
-replica had already exited when the first kill was sent, and the test said nothing
-more. Now each call starts at its client's own replica (client 1 at replica 2, and so
-on, two clients to each), and moves on only after an error, so while a replica is down
-the calls of its two clients find it down first. A kill sent to a replica that has
-already exited now fails the test with that replica's output. The same
-measurement on this pull request's final commit is in its description.
+Starting the clients on different replicas (258188d) was not enough. The AI tool ran
+the baseline command 12 times in each mode on that commit (`lin-kills-after-258188d`).
+It failed once with batching on, again with "the kills hit no call". That run did not
+log the tries, so the reason is inferred, not seen: a client still kept to the replica
+it last had a result from, so the clients could drift onto one replica again. It also
+failed once with batching off, for another reason: 1.8 s into the test, a replica had
+already exited when the first kill was sent, and the test said nothing more. Why that
+replica exited is not known. Now each call starts at its client's own replica (client
+1 at replica 2, and so on, two clients to each), and moves on only after an error, so
+while a replica is down the calls of its two clients find it down first. A kill sent
+to a replica that has already exited now fails the test with that replica's output.
+
+The same measurement on aef6d46 (`lin-kills-after-aef6d46`, run by the AI tool) failed
+in none of 12 runs in either mode. That is not evidence either way: at 1 failure in
+12, 12 runs without one happen about a third of the time. The case for the fix is the
+reasoning above, not the count.
+
+With each call starting at its client's own replica, a replica mostly takes the calls
+of its own two clients, so the Porcupine check's takes are mostly of 1 or 2 proposals,
+not up to 6. It still runs batched takes: the planted fault that sends each batched
+proposal with the first one's command is caught by it.
 
 ### Not yet checked
 
@@ -3916,5 +3926,8 @@ measurement on this pull request's final commit is in its description.
   batching with the failure test and the Porcupine check passing in both. Once #21 is
   on main, the CI step above runs it in both, as it is in `cmd/assignd`. Until then this
   pull request stays a draft.
+- Why a replica exited on its own, 1.8 s into one run of the Porcupine check with
+  batching off (`lin-kills-after-258188d`). The cause was not found; the test now prints
+  the replica's output if it happens again.
 - How much batching gains under load: that is the Phase 1 measurement, the next pull
   request.

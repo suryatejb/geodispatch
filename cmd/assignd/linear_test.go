@@ -200,7 +200,7 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 	// it down first. (Clients that kept to the replica they last had a result from
 	// moved together: when a leader was killed, every one of them was answered "the
 	// leader changed" and took the next replica, and the kills could then each miss
-	// them all, in 3 of 36 runs.)
+	// them all: see the engineering notes of 2026-12-23 on batching.)
 	for i := client; time.Now().Before(deadline); i++ {
 		select {
 		case <-stop:
