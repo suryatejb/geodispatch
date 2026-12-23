@@ -962,6 +962,11 @@ func TestCutOffLeaderStepsDown(t *testing.T) {
 
 // A follower cut off for many election timeouts, then back, does not unseat the leader
 // or raise the term (PreVote): it never won a pre-vote, so it never raised its own.
+//
+// The update after the heal is sent again with the same command (the same vehicle and
+// seq) while its outcome is unknown, and must take effect exactly once. An unknown
+// outcome means the leader or the term changed, so such a run still fails below, on
+// the term itself and with every replica's state in the message, not on the proposal.
 func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 	c := newCluster(t, 15, assign.DefaultConfig, never)
 	lead := c.leader()
@@ -971,14 +976,34 @@ func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 	f := follower(c, lead)
 	c.faults.Isolate(f, c.ids)
 	time.Sleep(100 * testTick) // five to ten election timeouts
+	cut, _ := c.nodes[f].Status()
 	c.faults.Heal()
-	c.propose(lead, update("second"))
+	if cut.Term != before.Term {
+		t.Fatalf("replica %d raised its term to %d while cut off; before the cut: term %d", f, cut.Term, before.Term)
+	}
+	tries := c.proposeRetrying(update("second"))
 	c.settle(2)
 	time.Sleep(30 * testTick)
+	var all []string
+	changed := false
 	for _, id := range c.ids {
 		s, _ := c.nodes[id].Status()
-		if s.Term != before.Term || s.Lead != lead {
-			t.Fatalf("replica %d: term %d, leader %d; before the cut: term %d, leader %d", id, s.Term, s.Lead, before.Term, lead)
+		all = append(all, fmt.Sprintf("replica %d: term %d, leader %d", id, s.Term, s.Lead))
+		changed = changed || s.Term != before.Term || s.Lead != lead
+	}
+	if changed {
+		t.Fatalf("the term or the leader changed; before the cut: term %d, leader %d; replica %d was cut off; the update after the heal took %d tries; now: %s",
+			before.Term, lead, f, tries, strings.Join(all, "; "))
+	}
+	// Applied a second time, the update would be refused (STALE_SEQ) and change
+	// nothing; proposeRetrying takes STALE_SEQ only on a try after the first. So every
+	// replica must hold the vehicle as one update leaves it: as "first" is.
+	for _, m := range c.stopAndCompare() {
+		one, _ := m.Vehicle("first")
+		two, ok := m.Vehicle("second")
+		one.ID = two.ID
+		if !ok || two != one || two.LastSeq != 1 {
+			t.Fatalf("after %d tries the update is held as %+v (present: %v), want %+v", tries, two, ok, one)
 		}
 	}
 }
