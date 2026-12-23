@@ -210,7 +210,8 @@ func TestWatchServerReadsOtherHistogramsAndGauges(t *testing.T) {
 	for range 50 {
 		commits.Observe(1) // before the window: must not count
 	}
-	finish := WatchServer(srv.URL, time.Now())
+	from := time.Now()
+	finish := WatchServer(srv.URL, from)
 	<-scraped
 	for range 100 {
 		commits.Observe(0.004) // 4 ms
@@ -218,7 +219,9 @@ func TestWatchServerReadsOtherHistogramsAndGauges(t *testing.T) {
 	snaps.Observe(0.02)
 	snaps.Observe(0.04)
 	size.Set(250)
+	finishing := time.Now()
 	report, err := finish()
+	finished := time.Now()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,8 +242,9 @@ func TestWatchServerReadsOtherHistogramsAndGauges(t *testing.T) {
 	if p := report.Problems(); len(p) != 0 || report.RaftChecks != "done" || report.GaugeGaps != nil {
 		t.Errorf("a steady leader: problems %q, checks %q, gaps %q", p, report.RaftChecks, report.GaugeGaps)
 	}
-	if report.From.IsZero() || report.To.Before(report.From) {
-		t.Errorf("read from %v to %v", report.From, report.To)
+	// From is the time asked for; To, when finish read the server.
+	if !report.From.Equal(from.UTC()) || report.To.Before(finishing) || report.To.After(finished) {
+		t.Errorf("read from %v to %v, want from %v, and to within [%v, %v]", report.From, report.To, from.UTC(), finishing.UTC(), finished.UTC())
 	}
 
 	// Each change in the window alone: a new term, then a lost leadership.

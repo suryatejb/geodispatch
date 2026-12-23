@@ -12,7 +12,9 @@
 // A run is valid only if the generator sent at least 99% of what it scheduled in the
 // measured window, every measured assign was answered OK, no assign found every vehicle
 // in a ride, every ride was completed, and, with -metrics, the replica's Raft term and
-// leadership did not change during the window. The result says so in "valid", and lists
+// leadership were read at both ends of the window and did not change. A server that
+// serves neither gauge (-metrics names something other than an assignd) makes the run
+// invalid, as does a check left incomplete. The result says so in "valid", and lists
 // what failed in "invalid_because".
 package main
 
@@ -239,12 +241,12 @@ func run(c Config, duration, warmup time.Duration, dir, metricsURL string) ([]st
 	}
 
 	window := duration - warmup
-	inWindow := rides.CompletedBetween(start.Add(warmup), start.Add(duration))
+	inWindow, perSecond := completesInWindow(rides.CompletedBetween, start, warmup, duration)
 	o := Output{
 		Config: c, Started: start.UTC(), RunID: runID, GitCommit: buildinfo.Commit(),
 		GoVersion: runtime.Version(), CPUAffinity: buildinfo.CPUAffinity(), NumCPU: runtime.GOMAXPROCS(0),
 		SetUp: setUp.String(), Notes: notes,
-		Rides: RidesResult{RideReport: rides.Report(), CompletedInWindow: inWindow, CompletesPerSecond: float64(inWindow) / window.Seconds()},
+		Rides: RidesResult{RideReport: rides.Report(), CompletedInWindow: inWindow, CompletesPerSecond: perSecond},
 	}
 	if metricsURL != "" {
 		o.Server = &server
@@ -284,12 +286,26 @@ func invalidBecause(server *loadgen.ServerReport, assign []string, completesEnde
 	out := []string{}
 	if server != nil {
 		out = append(out, server.Problems()...)
+		// assignd serves both Raft gauges: a server that serves neither is not the
+		// replica the run measured (-metrics names another process), and the election
+		// check was never made.
+		if server.RaftChecks == "not served" {
+			out = append(out, "the server at -metrics serves neither Raft gauge: is it the assignd replica the run sends to? The election check was not made")
+		}
 	}
 	out = append(out, assign...)
 	if !completesEnded {
 		out = append(out, "rides: completes still running when the run gave up on them")
 	}
 	return append(out, rides.Problems()...)
+}
+
+// completesInWindow counts the completes answered in the measured window, from the end
+// of the warm-up to the end of the run, through between (Rides.CompletedBetween), and
+// gives their rate over the window.
+func completesInWindow(between func(from, to time.Time) int64, start time.Time, warmup, duration time.Duration) (int64, float64) {
+	n := between(start.Add(warmup), start.Add(duration))
+	return n, float64(n) / (duration - warmup).Seconds()
 }
 
 func writeHDRLog(path string, rec *loadgen.Recorder, start time.Time, warmup, duration time.Duration) error {

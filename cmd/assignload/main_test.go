@@ -57,10 +57,25 @@ func TestInvalidBecause(t *testing.T) {
 		{"the assigns'", steady, []string{"Assign: 2 calls failed"}, true, rides, "Assign: 2 calls failed"},
 		{"completes still running", steady, nil, false, rides, "completes still running"},
 		{"a vehicle not back", steady, nil, true, loadgen.RideReport{Vehicles: 2, FreeAtEnd: 1}, "1 of 2 vehicles free at the end"},
+		{"no Raft gauge served", &loadgen.ServerReport{RaftChecks: "not served"}, nil, true, rides, "serves neither Raft gauge"},
 	} {
 		got := invalidBecause(c.server, c.assign, c.completesEnded, c.rides)
 		if len(got) != 1 || !strings.Contains(got[0], c.want) {
 			t.Errorf("%s: %q, want only %q", c.name, got, c.want)
 		}
+	}
+}
+
+// The completes counted are those from the end of the warm-up to the end of the run, and
+// their rate is over that window alone.
+func TestCompletesInWindow(t *testing.T) {
+	start := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	var from, to time.Time
+	n, rate := completesInWindow(func(f, e time.Time) int64 { from, to = f, e; return 450 }, start, 10*time.Second, 100*time.Second)
+	if !from.Equal(start.Add(10*time.Second)) || !to.Equal(start.Add(100*time.Second)) {
+		t.Errorf("counted from %v to %v, want from %v to %v", from, to, start.Add(10*time.Second), start.Add(100*time.Second))
+	}
+	if n != 450 || rate != 5 {
+		t.Errorf("%d completes at %v a second, want 450 at 5 (over the 90 s window)", n, rate)
 	}
 }

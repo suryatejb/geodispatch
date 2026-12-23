@@ -21,7 +21,11 @@ import (
 // need, not as the service is built: an update must have a seq above the vehicle's
 // last; an assign must expect the vehicle's version and find it available; a complete
 // must name the active assignment and its token; each changes the version. An assign or
-// complete with a key seen before gets the first result again, with retried set.
+// complete with a key seen before gets the first result again, with retried set. Two
+// things differ from the API, and rides depends on neither: a retried result leaves
+// current (the assignment as it is now) unset, as rides never reads it; and a refused
+// call's result is kept by its key too, which the API leaves unsaid, as rides never
+// sends a refused call again.
 type fakeAssign struct {
 	mu          sync.Mutex
 	vehicles    map[string]*fakeVehicle

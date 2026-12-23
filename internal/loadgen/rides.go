@@ -52,7 +52,9 @@ type Rides struct {
 	completed atomic.Int64
 	mu        sync.Mutex
 	failures  map[string]int64 // by what failed and how, e.g. "assign answered CONFLICT"
-	doneAt    []time.Time      // when each complete was answered OK
+	// When each complete was answered OK, in Unix nanoseconds: 8 bytes each and no
+	// pointers for the collector to scan, as a long run at a high rate holds millions.
+	doneAt []int64
 }
 
 // ErrNoFreeVehicle is an assign not sent because every vehicle was in a ride. It has
@@ -179,7 +181,7 @@ func (r *Rides) complete(vehicle string, a *pb.Assignment, n uint64) {
 	default:
 		r.completed.Add(1)
 		r.mu.Lock()
-		r.doneAt = append(r.doneAt, time.Now())
+		r.doneAt = append(r.doneAt, time.Now().UnixNano())
 		r.mu.Unlock()
 		r.free <- freeVehicle{vehicle, res.GetVehicleVersion()}
 	}
@@ -229,9 +231,10 @@ func (r *Rides) Report() RideReport {
 func (r *Rides) CompletedBetween(from, to time.Time) int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	lo, hi := from.UnixNano(), to.UnixNano()
 	var n int64
 	for _, t := range r.doneAt {
-		if !t.Before(from) && t.Before(to) {
+		if t >= lo && t < hi {
 			n++
 		}
 	}
