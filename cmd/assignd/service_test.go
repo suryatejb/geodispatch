@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 
@@ -104,6 +105,58 @@ func TestParsePeers(t *testing.T) {
 		"1=127.0.0.1:5001,1=127.0.0.1:5002", "1:127.0.0.1:5001", "1=:5001", "1=h:abc", "1=h:0", "1=h :5001", "1=h:70000"} {
 		if got, err := parsePeers(bad); err == nil {
 			t.Errorf("%q was accepted: %v", bad, got)
+		}
+	}
+}
+
+// v4 and v6 make an address with port 50061 from its bytes. Addresses other than
+// loopback are built, not written: the project keeps IP addresses out of its files, and
+// its leak scan refuses IPv4 literals other than 127.0.0.1.
+func v4(a, b, c, d byte) string { return net.JoinHostPort(net.IPv4(a, b, c, d).String(), "50061") }
+
+// v6 takes the first and the last bytes of an IPv6 address (the rest are zero), and a
+// zone, if any.
+func v6(first, last []byte, zone string) string {
+	ip := make(net.IP, net.IPv6len)
+	copy(ip, first)
+	copy(ip[net.IPv6len-len(last):], last)
+	host := ip.String()
+	if zone != "" {
+		host += "%" + zone
+	}
+	return net.JoinHostPort(host, "50061")
+}
+
+// mapped writes the IPv4 address a.b.c.d in its IPv4-mapped IPv6 form, in hex
+// (net.IP's String would print it as IPv4).
+func mapped(a, b, c, d byte) string {
+	return "[::ffff:" + fmt.Sprintf("%x:%x", uint16(a)<<8|uint16(b), uint16(c)<<8|uint16(d)) + "]:50061"
+}
+
+// Until TLS is built, every address is a loopback IP: -listen's and each of -peers'.
+// Anything else, a name included, is refused, naming the address.
+func TestOnlyLoopbackAddresses(t *testing.T) {
+	ok := map[uint64]string{1: "127.0.0.1:5001", 2: "[::1]:5002", 3: mapped(127, 0, 0, 1), 4: v4(127, 0, 0, 2), 5: v4(127, 255, 255, 254)}
+	if err := loopbackOnly("127.0.0.1:50061", ok); err != nil {
+		t.Fatalf("loopback addresses refused: %v", err)
+	}
+	for _, l := range []string{"[::1]:50061", v4(127, 1, 2, 3)} {
+		if err := loopbackOnly(l, ok); err != nil {
+			t.Fatalf("-listen on %s refused: %v", l, err)
+		}
+	}
+	for _, bad := range []string{
+		v4(0, 0, 0, 0), v4(128, 0, 0, 1), v4(126, 255, 255, 255), v4(10, 1, 2, 3), v4(192, 168, 1, 2), v4(169, 254, 1, 2),
+		mapped(0, 0, 0, 0), mapped(10, 1, 2, 3),
+		v6(nil, nil, ""), v6([]byte{0x20, 0x01, 0x0d, 0xb8}, []byte{1}, ""), v6([]byte{0xfd}, []byte{1}, ""),
+		v6([]byte{0xfe, 0x80}, []byte{1}, ""), v6([]byte{0xfe, 0x80}, []byte{1}, "lo"),
+		"localhost:50061", "example.test:50061", ":50061"} {
+		if err := loopbackOnly(bad, ok); err == nil || !strings.Contains(err.Error(), "-listen") || !strings.Contains(err.Error(), bad) {
+			t.Errorf("-listen %q: %v", bad, err)
+		}
+		peers := map[uint64]string{1: "127.0.0.1:5001", 2: bad, 3: "127.0.0.1:5003"}
+		if err := loopbackOnly("127.0.0.1:50061", peers); err == nil || !strings.Contains(err.Error(), "replica 2") || !strings.Contains(err.Error(), bad) {
+			t.Errorf("-peers with %q: %v", bad, err)
 		}
 	}
 }

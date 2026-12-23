@@ -3093,6 +3093,213 @@ not been made yet.
 - TLS between replicas, before any deployment off one machine.
 - The shard in the marker's ID, with sharding.
 
+## 2026-12-22: the Raft node, part 5: snapshots and compaction
+
+The fifth part keeps the log from growing for ever. Each replica takes snapshots of its
+state machine, saves them in its log and compacts the log; a leader sends a snapshot to
+a follower too far behind; and a restarted replica starts from its latest snapshot. An
+AI tool wrote it (`internal/raftnode/node.go`, `internal/raftnode/storage.go`), and I
+have not reviewed it.
+
+### How it works
+
+- **Taking a snapshot.** After a Ready's committed entries are applied, a replica that
+  has applied `SnapshotEvery` Raft entries (default 10,000) since its last snapshot
+  takes one at the last entry applied.
+  - Its data is a small JSON envelope, with a format version: the group's
+    configuration and the state machine's own snapshot (versioned on its own, see
+    part 1). The configuration is kept in the data, and not only in Raft's metadata,
+    as the outline asks, so that the data alone is the replica's whole state.
+  - `Storage.TakeSnapshot` saves it in the log (`wal.SaveSnapshot`: the file synced
+    and renamed, then the record), compacts the log (`wal.Compact`: a new base segment
+    holding what comes after the snapshot, then the old segments removed), and only
+    then changes the memory Raft reads: the snapshot set, and the entries up to
+    `KeepEntries` (default 5,000) before it dropped, so that a follower a little behind
+    still gets entries rather than a snapshot.
+  - A state whose snapshot would be larger than the log's largest entry (64 MiB) is not
+    snapshotted, and the replica says so: no follower could receive it in one message
+    (`MaxMessage`). The log then keeps growing; it is tried again after
+    `SnapshotEvery` more entries.
+- **Installing a leader's snapshot.** A Ready that carries a snapshot is checked first:
+  its data must decode, in a format this version reads, with the configuration Raft's
+  metadata gives, and the state machine must restore from it with this replica's
+  timing rules. A snapshot that fails stops the replica with `ErrBadSnapshot`, before
+  anything reaches its log. One that passes is saved (`Persist`, as before), then
+  replaces the state machine, the count of commands applied and the configuration.
+- **Reporting a sent snapshot.** After each Ready, a snapshot handed to the transport
+  is reported to Raft as sent. The leader then probes the follower: one that received
+  it takes the entries after it; one it never reached refuses them, and is sent a new
+  snapshot. Without the report, a lost snapshot would leave the leader waiting for
+  ever.
+- **Restarting.** A replica whose log holds a snapshot restores its state machine from
+  it before Raft starts, and tells Raft that the entries up to it are applied.
+
+### Decisions the AI tool made, for me to confirm
+
+- **`SnapshotEvery` 10,000 and `KeepEntries` 5,000**, chosen without a measurement
+  yet; the outline's "snapshot time" measurement is still to come.
+- **A JSON envelope for the snapshot's data**, with its own format version beside the
+  state machine's.
+- **A sent snapshot is reported as finished at once**, rather than when the transport
+  knows it arrived: the probe that follows finds out either way, so the transport
+  needs no report of its own.
+- **A state too large to send is not snapshotted**, rather than sent in parts; a
+  streamed transfer can come if the state ever grows that large.
+- **The log is compacted at each snapshot, taken or installed from a leader**, so that
+  the log on disk holds only what follows the latest snapshot.
+
+### How it is checked
+
+- `TestLaggingReplicaCatchesUpFromASnapshot`: with a snapshot every 20 entries and 5
+  kept, a follower is stopped while 100 commands commit. The leader's log no longer
+  starts before entry 50. The follower restarts, catches up by installing a snapshot,
+  and ends with the same state as the others. Then every replica restarts from its
+  own snapshot, with at least 80 commands applied, and the group commits another.
+- `TestLostSnapshotIsSentAgain`: the first snapshot sent is dropped; the follower still
+  catches up from a snapshot.
+- `TestBadSnapshotIsRefused`: a snapshot whose data does not decode, one made with
+  other timing rules, and one whose data holds another configuration than its metadata
+  each stop the replica with `ErrBadSnapshot`, and none reaches its log. Its first
+  subtest, "undecodable", is the old `TestSnapshotIsRefused`, kept unchanged but for the
+  error's new name (`ErrSnapshot` became `ErrBadSnapshot`, because a snapshot is now
+  refused only when it can't be restored). Two planted faults show that its own
+  checks still catch what they caught before: one saves a leader's snapshot before
+  restoring it ("the refused snapshot reached the log"), and one stops the replica with
+  an error that isn't `ErrBadSnapshot`. Both are in the 2026-12-23 evidence
+  (`proofs-snap2` and later). On 2026-12-23 I accepted the proposal (my answer 10) on
+  that condition; I have not reviewed the change.
+- `TestSnapshotDataFormat`: the envelope's round trip; a later or earlier format, an
+  unknown field, and data that is not JSON are refused.
+- `TestTooLargeStateIsNotSnapshotted`: with the limit lowered, no replica takes a
+  snapshot, and the group goes on.
+- `TestTakeSnapshotCompactsTheLog`: after a snapshot at 45 of 50 entries of 1 KiB, the
+  log's segments hold less than 10 KiB, the memory keeps the entries after 40, and a
+  restart starts from the snapshot with the entries after it.
+- `TestAcknowledgedCommandsSurviveAPowerCut` now runs twice: as before, and with a
+  snapshot and a compaction every 16 entries, so that the power cut can land in a
+  snapshot's writes. Every acknowledged command survives both.
+
+### After the first review
+
+An independent review found no blocker, 4 points to fix and 7 nits.
+
+1. **The size limit counts only the snapshot's data.** The log puts no limit on a
+   snapshot: the limit is for the message to a follower, and each Raft message is sent
+   on its own. `MaxMessage` leaves 1 MiB above the largest data. A new test,
+   `TestLargestSnapshotFitsAMessage`, shows that a message with the largest snapshot,
+   with every other field and a nine-member configuration at its largest, fits.
+2. **Installing a leader's snapshot had no test against a power cut.** The log already
+   raises its commit index to a snapshot's when it records one, and drops the entries
+   the snapshot replaces, as Raft does (`setSnap` in the log). So a cut after the
+   snapshot is saved but before the hard state reopens with the snapshot and a commit
+   index Raft accepts. `TestPowerCutDuringASnapshotInstall` now cuts the power after
+   each write of an install, reopens the log and starts Raft from it. Every cut
+   reopens either the old log or the snapshot, never anything between.
+3. **The power-cut test's guard counted any lost file.** It now counts bytes lost from
+   the log's segments apart from those lost from snapshot and temporary files. The run
+   without snapshots needs log records lost, as before. The run with snapshots accepts
+   either, since a cut in a snapshot's writes is what it is for. Each write of a
+   snapshot is now cut on purpose too: `TestPowerCutDuringTakeSnapshot` cuts after each
+   write of `TakeSnapshot`, and every entry and the commit index survive each cut.
+4. **The notes claimed results not yet run, and an out-of-date status.** The planted
+   faults are now run, and the text above names their evidence. The evening entry below
+   has a later note.
+
+Nits:
+
+- The too-large-state test restores the limit after the replicas stop, and checks that
+  the log was not compacted. Raising the limit mid-run to see a snapshot follow would
+  race with the replicas reading it, so that part is not tested.
+- The lagging-replica test now checks that each restarted replica's log begins after
+  its snapshot. That the log on disk is compacted is `TestTakeSnapshotCompactsTheLog`'s
+  (the second review found the first check could not fail; see below).
+  A start that finds an undecodable snapshot in its own log is still not tested; it
+  goes through the same `restore` as a leader's snapshot.
+- Snapshot data followed by anything else is refused.
+- Not changed, but written down here: proposals waiting when a snapshot is installed
+  get their answer only when their time runs out, and that answer is still "outcome
+  unknown". Taking a snapshot blocks the replica's loop while the state is encoded and
+  written (the second review adds: so does installing one). Around a snapshot, the
+  memory used is a few times the state's size (the second review corrects the count
+  below). Reporting a snapshot as sent before it arrives can
+  cost a second send if the transport reorders messages. The Phase 1 measurements will
+  include the time a snapshot takes.
+
+### After the second review
+
+A second independent review found no blocker, two should-fix items and eight nits.
+
+- **Should-fix: an installed snapshot did not compact the log.** Only a snapshot the
+  replica took did, so after a partition a follower kept the entries the leader's
+  snapshot replaced on disk, and replayed them at every restart, until its own next
+  snapshot. Now `Persist` compacts the log after it saves an installed snapshot and the
+  hard state, before the memory Raft reads changes. `TestInstalledSnapshotCompactsTheLog`
+  checks that the first segment is gone and the segments shrink from over 50 KiB to
+  under 4 KiB; `TestPowerCutDuringASnapshotInstall` now cuts the power after each of 4
+  writes (3 before), the compaction's included, and every cut still reopens as the old
+  log or the snapshot. The lagging-replica test's check that the restarted log begins
+  after its snapshot could not fail (memory always begins there after a snapshot); it
+  now checks on disk that each replica's first segment was removed.
+- **Should-fix: the notes claimed a gate result before it existed.** A paragraph at the
+  end of the 2026-12-22 evening entry said #17 had been through its gate; it is
+  removed, and the gate's outcome goes in the 2026-12-23 entry once it is known. A line
+  that read as if I had accepted the change itself now says I accepted the proposal.
+- Nits answered: a snapshot is refused while the replica's configuration is not yet
+  known (a restart before the configuration entries apply again; unreachable today);
+  the too-large-state test now requires a refused snapshot (`Status.Refused`) rather
+  than passing if no snapshot were ever tried; a round trip with `<`, `&`, `>`, U+2028
+  and U+2029 in a vehicle ID, which the JSON envelope escapes, restores the same state.
+- Nits written down, not changed:
+  - Memory. At a snapshot the state is copied by the machine's encoder, by JSON's
+    working buffer and its result, by the Raft encoding, and by the memory storage's
+    clone, which is discarded; each send to a follower clones it again. A state over
+    the limit is still encoded in full every `SnapshotEvery` entries before it is
+    refused, so the peak follows the state's size, not the limit. Checking the
+    machine's size before building the envelope would avoid that.
+  - Installing a snapshot blocks the loop too (restoring, then writing up to 64 MiB),
+    which could start an election; CheckQuorum and PreVote limit the damage. The
+    planned measurements include the install's time.
+  - The power-cut tests start from one segment and no earlier snapshot, so some states
+    are not produced by a cut here: several old segments, an older snapshot file
+    being removed, an install over an existing snapshot. The log's own
+    `TestCompactIsAtomic` cuts at every call of a compaction, also with a base segment
+    of several frames; the rest is by reading `wal.go`.
+  - In the power test, a fresh segment's whole size counts as log records lost,
+    although it holds only a header, the hard state and the snapshot's position. With
+    64 MiB segments no test rolls a segment today.
+
+### Not yet
+
+- Measuring snapshot and compaction times, with the failure test.
+- Reporting an unreachable peer to Raft (it would only stop the leader from sending
+  entries to a peer that is down, within Raft's flow control anyway).
+- Sending a snapshot larger than one message.
+
+## 2026-12-22: where Phase 1 stands, evening
+
+An AI tool did this evening's work while I was away, and merged what it merged after
+automated review, without my review. Nothing below has been reviewed by me.
+
+Merged into main since "where Phase 1 stands": my answers to the open questions (#9),
+the log's fourth-review fixes (#10), a test that a rider may hold several assignments
+(#11), one error for each log rule with the record-level damage tests (#12), the
+boot-ID marker that keeps a replica closed after a failed write (#13, part 1), the log
+as etcd Raft's storage with the explicit "new replica" rule for a missing log (#14,
+part 2), and the replica's loop with a fault-injecting transport (#15, part 3).
+
+Open, not merged:
+
+- **#16, part 4: three replicas as processes** (`cmd/assignd`, the gRPC transport and
+  the assignment API). Ten independent reviews; none found a way for `wal.ErrUnsafe` to
+  exit without the marker. The last planted-fault run caught 60 of 61 faults; the test
+  that missed one was changed afterwards, and the run that shows it catching that fault
+  has not been made. Until it is, the merge gate is not met.
+- **#17, part 5: snapshots and compaction**, a draft. Its tests pass, but its planted
+  faults, race run and independent review are still to do.
+
+Not started: the failure test, the Porcupine check, the TLA+ model and the Phase 1
+measurements. The outline's section 2 targets still wait for my approval.
+
 ## 2026-12-23: a check that commits use my noreply address
 
 One commit on main (d5a3f53, a merge) was made with a private address instead of my
@@ -3167,3 +3374,68 @@ bddbf6a..dd50776 and a7bd366..dd50776 (both hold d5a3f53) are refused, and
 dd50776..787d495, the 54 commits since with GitHub's merges among them, is accepted; so
 is a weekly run on 787d495. The output holds no address. Turning off signature output has no planted fault: it
 only matters with a signing key in the user's git config.
+
+## 2026-12-23: loopback addresses only, until TLS
+
+I accepted having no TLS in Phase 1, on the condition that `assignd` refuses any
+address beyond the machine while TLS is off. An AI tool made the change; I have not
+reviewed it.
+
+### The rule
+
+- `assignd` starts only if `-listen` and every address in `-peers` is a loopback IP:
+  in 127.x.x.x (also written IPv4-mapped, ::ffff:127.x.x.x), or ::1. It checks this
+  after reading its arguments and before it touches its data directory, and exits
+  with status 1, naming the address.
+- A name is refused, `localhost` included, because a name can resolve to any address.
+  So is the unspecified address (`::`, or its IPv4 form), which listens on every interface.
+- Why: without TLS, anyone who can reach a replica's address can call its API, and Raft
+  trusts every message it receives, so a forged message could change the group's
+  state. On loopback only processes on the same machine can reach it.
+- **TLS is required before any deployment on more than one machine**, and in fact
+  before any deployment where the replicas don't share one network namespace: kind
+  (one machine, but a pod each), EKS, or replicas on two hosts. Building it means mutual TLS between replicas and TLS for
+  clients; the loopback rule is then lifted only when TLS is on.
+
+### Tests
+
+- `TestOnlyLoopbackAddresses`: 127.0.0.1, other 127.x.x.x addresses, ::1 and the
+  IPv4-mapped loopback address are accepted. Refused, for `-listen` and for a peer,
+  with the address named: the unspecified address in both forms, addresses just
+  outside 127.x.x.x, private and link-local IPv4 addresses, IPv4-mapped forms of
+  non-loopback addresses, `localhost`, a name, a documentation IPv6 address, a private
+  (unique local) IPv6 address, an empty host, and link-local IPv6 addresses with and
+  without a zone. Every address other than loopback is built from its bytes in the
+  test rather than written, since the project keeps IP addresses out of its files (the
+  leak scan enforces that only for IPv4).
+- `TestNonLoopbackAddressIsRefused`: the process exits with 1 for a non-loopback
+  `-listen` (IPv6 and IPv4), for a non-loopback peer, and for a non-loopback address of
+  its own in `-peers` (where Raft listens), and has made neither its log nor its state
+  directory (the boot-ID marker's lock is in the state directory, so the check runs
+  before the marker; the planted fault rule-after-marker shows it).
+- The help of `-listen` and `-peers` states the rule.
+
+### The file systems the log refuses
+
+My answer 9 accepted the refused list, to be documented. `assignd` runs on Linux only.
+It refuses a data directory on any of these file systems, by the magic number
+statfs(2) reports (`notLocal` in `cmd/assignd/mount_linux.go`):
+
+| Kind | File systems | Why |
+|---|---|---|
+| Memory | tmpfs, ramfs | Nothing survives a power cut. |
+| Network | NFS, SMB, CIFS, SMB2, 9P, AFS, kAFS, Coda | Syncing files and directories, and flock(2), don't follow a local disk's rules. |
+| Cluster and parallel | Ceph, Lustre, GPFS, OCFS2, GFS2, OrangeFS, BeeGFS | The same. |
+| User space and hypervisor shares | FUSE (virtiofs reports FUSE too), vboxsf | The same. |
+
+It also refuses a log directory that is the root of a file system, where mkfs leaves
+`lost+found`, which the log would refuse as a file it doesn't know. This also refuses,
+conservatively, a directory bind-mounted from another file system and a btrfs
+subvolume; a bind mount within one file system is accepted. Any other file system is
+accepted: ext4, XFS and Btrfs, and also overlay. Overlay's layers are not checked: an
+overlay whose upper layer is a tmpfs would be accepted and lose everything in a power
+cut. That is a known gap.
+`TestLogDirNotOnALocalDiskIsRefused` compares the code's list with a second copy of it
+in the test, runs the refusal for every one of them, and the acceptance for ext4, XFS,
+Btrfs and overlay. Nothing checks this table against the code; it was compared by hand
+on 2026-12-23 (19 file systems).
