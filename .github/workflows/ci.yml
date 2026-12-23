@@ -12,12 +12,15 @@
 #             property test and the write-ahead log's crash test at 10,000 sequences;
 #             race detector on, through the same gate
 #   fuzz      every fuzz target for 30 seconds; fails if there is none to run
-#   proto     lint the API, check it for breaking changes, and check that the committed
-#             Go code is what buf generates from it
+#   proto     lint the API and the replicas' internal service, check each for breaking
+#             changes, check that the committed Go code is what buf generates from them,
+#             and that the vendored etcd Raft messages match the Go module's
 #   lint      golangci-lint, go.mod and go.sum are tidy, and nothing needs cgo (the
 #             race detector in the test job still uses it)
-#   security  secret scan of the whole history (gitleaks), and known vulnerabilities the
-#             code can reach (govulncheck); accepted ones are in .vulnaccept
+#   security  secret scan of the whole history (gitleaks), known vulnerabilities the
+#             code can reach (govulncheck; accepted ones are in .vulnaccept), and that
+#             every commit checked was made with the owner's noreply address
+#             (tools/commitemails)
 #   docs      Markdown links, and a lint of this workflow (actionlint)
 #   bench     the tests of the baseline's summary rules and of its runner, shellcheck on
 #             the runner, and a check that the committed summary is what summarize.py makes
@@ -183,6 +186,8 @@ jobs:
         run: bash tools/check-breaking.sh "$BASE"
       - name: Generated code is up to date
         run: bash tools/check-generated.sh
+      - name: Vendored etcd Raft messages match the Go module
+        run: bash tools/check-vendored.sh
 
   lint:
     name: Go lint
@@ -223,6 +228,23 @@ jobs:
       - name: Reachable vulnerabilities (govulncheck)
         if: ${{ !cancelled() }} # also when the secret scan has failed
         run: govulncheck -format json ./... | go run ./tools/vulngate .vulnaccept
+      - name: Commits use the owner's noreply address
+        if: ${{ !cancelled() }}
+        # The address is built from GitHub's default variables, so no account name is
+        # written here or echoed in the step's log. A pull request is checked for the
+        # commits its base branch lacks, a push to main for the pushed ones, and a push
+        # to a phase0/** branch for every commit main lacks; other branches only once a
+        # pull request is open. It finds a wrong address but can't stop one: GitHub's own
+        # merge commit is checked once it is on main.
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          go run ./tools/commitemails
+          -want "$GITHUB_REPOSITORY_OWNER_ID+$GITHUB_REPOSITORY_OWNER"@users.noreply.github.com
+          -event "$GITHUB_EVENT_NAME" -ref "$GITHUB_REF" -base-ref "$GITHUB_BASE_REF"
+          -before "$BEFORE" -after "$AFTER" -head "$HEAD"
 
   docs:
     name: Docs links and workflow lint

@@ -3300,6 +3300,162 @@ Open, not merged:
 Not started: the failure test, the Porcupine check, the TLA+ model and the Phase 1
 measurements. The outline's section 2 targets still wait for my approval.
 
+## 2026-12-23: the replicas' service in a .proto file
+
+The replicas sent Raft's messages to each other through a gRPC service written by hand
+in Go (a hand-made service description, with an empty reply). I asked for it to move
+into a `.proto` file under an internal package, with buf's lint and breaking-change
+checks, like the public API. An AI tool made the change; I have not reviewed it.
+
+### What changed
+
+- `internal/raftnode/proto/geodispatch/raftnode/v1/transport.proto`: the service
+  `RaftService` with one client-streaming call, `Send(stream SendRequest) returns
+  (SendResponse)`. Each `SendRequest` holds one Raft message (`raftpb.Message`). The Go
+  code is generated beside it, from its own template (`buf.gen.raftnode.yaml`), since
+  `buf.gen.yaml` writes under `api/`.
+- **The wire changes.** The stream used to carry `raftpb.Message` itself and reply with
+  `google.protobuf.Empty`; now each message is wrapped in a `SendRequest`, and the reply
+  is `SendResponse`. buf's STANDARD lint requires a request and a response message of
+  their own for each call, which keeps room to add fields later without changing the
+  call. A replica of the old build and one of the new can't talk. Nothing is deployed,
+  so nothing breaks; from now on the breaking check guards this service too.
+- `third_party/etcd-raft/raft.proto`: an unchanged copy of etcd Raft's own message
+  definitions, which the service imports. It is etcd's, so it is not linted; but it is
+  what is inside each `SendRequest` on the wire, so it is checked for breaking changes
+  like our own modules. `tools/check-vendored.sh` checks that it is the file in the
+  etcd Raft module go.mod requires: when go.mod moves to a new etcd Raft version, the
+  copy must follow, and the breaking check then fails if the new messages break the
+  old ones. The Go code for those messages still comes from that module.
+- The transport's Go code uses the generated service: the server embeds the generated
+  "unimplemented" server, and drops a request without a message or with a message for
+  another replica, as before. `MaxMessage` already had room for the wrapper's few bytes;
+  the largest-entry test sends through it, and the largest-snapshot test (from part 5)
+  now measures the message inside its `SendRequest`.
+
+### The checks
+
+- `buf lint` covers both modules of our own.
+- `tools/check-breaking.sh` takes the modules from buf.yaml (`buf config ls-modules`)
+  and compares each with the same module in the base commit, since buf can't compare a
+  workspace of three modules with one of one. A module the base's buf.yaml lists that
+  buf.yaml no longer does fails (deleted or moved), and so does a module with no
+  self-test in the script. Each self-test deletes a field from a copy of the tree and
+  requires buf to report it, by the same comparison the real check makes: against the
+  base's copy of the module when it has one, and under the base's rules too when
+  buf.yaml changed. A module the base doesn't have is accepted only if it never existed
+  in its history. A shallow clone is refused, since the history may be missing.
+- `tools/check-generated.sh` takes the modules from buf.yaml too, requires each (but the
+  vendored one) to be the input of a `buf.gen*.yaml` template, deletes the generated
+  files, runs every template, and fails on any difference, which includes a file no
+  template makes any more, or on any file the generators change outside the modules
+  (a template whose output moved).
+- `tools/check-vendored.sh` compares the copy of `raft.proto` with the module's, after
+  checking that a changed copy is refused by the same comparison, and requires the
+  directory to hold only that file and its README.
+
+### After the first review
+
+An independent review found no blocker, three should-fix items and five nits. The
+should-fix items: the etcd Raft messages, the part that is actually on the wire, were
+left out of the breaking check while the comments said the service was safe across a
+rolling upgrade; the list of modules was written in the script, so a module dropped
+from buf.yaml or moved would never have been compared; and the self-test compared the
+tree with a copy of itself, not the way the real comparison runs against the base
+(with the base's rules), so it proved less than it claimed. All three are answered as
+described above, as are four nits (shallow clones, outputs outside the two
+directories, the vendored directory's contents, a test comment). The fifth nit, the
+date of this entry, needs no change: the work was done on 2026-12-23, UTC.
+
+### After the second review
+
+A second review found no blocker, one should-fix item and five nits. The should-fix:
+renaming a whole package, a common way to version a service (`v1` to `v2`), passed
+the breaking check, although it changes every method's path, so old and new replicas
+could no longer talk. `PACKAGE_NO_DELETE` is added to the breaking rules (it applies
+to the public API too), with a self-test that renames the internal service's package.
+The nits: check-generated now works from buf.yaml's modules and every template, and
+deletes the generated files before it regenerates them; the vendored directory's
+listing is sorted the same way in every locale; a self-test whose line the base lacks
+fails instead of quietly testing less; the base's copy is checked to hold every file
+(`git archive` obeys `export-ignore`); and four comments now say exactly what the code
+does.
+
+## 2026-12-23: a check that commits use my noreply address
+
+One commit on main (d5a3f53, a merge) was made with a private address instead of my
+GitHub noreply address. I'll deal with that commit myself; history is not rewritten
+here. This check finds a wrong address in a pull request or a push and turns CI red; it
+can't stop one. An AI tool wrote it, and I have not reviewed it.
+
+### How it works
+
+`tools/commitemails` reads the commits CI is checking and fails if one has an author or
+committer address other than my noreply address. It runs in the security job, which
+already fetches the whole history.
+
+- **Which commits.** A pull request is checked for every commit of its head that its
+  base branch, as CI fetched it, doesn't have. The base commit GitHub recorded with the
+  event can be older, and then main's own later commits would count as the pull
+  request's. A push to main is checked for the pushed commits (before..after). A push
+  to a `phase0/**` branch, the only other branches push CI runs on, is checked for
+  every commit main doesn't have, which also covers a new branch and a force-push. Any
+  other branch is checked only once a pull request is open for it. The weekly run and a manual run on main check main's
+  tip; a manual run on another branch checks what main doesn't have. So d5a3f53, which
+  is already on main, fails no run; a scan of the whole history would have failed every
+  run until that commit was gone. Any other event is refused, so a trigger added later
+  can't pass by checking the wrong commits.
+- **GitHub's merges.** When a pull request is merged with a merge commit, GitHub makes
+  the commit and records its own noreply address as the committer. Those commits
+  are accepted only if they are merges of exactly two commits and their author is my
+  address. A plain commit with GitHub as its committer is refused. Anyone could write
+  that committer address on a merge they make locally; that leaks nothing, so I accept
+  it.
+- **What it can't do.** A red pull request blocks a merge only if the check is
+  required, and GitHub's merge commit is first checked after it is on main. GitHub's
+  author address on that commit comes from my account's email settings. So my account
+  keeps "Keep my email addresses private" and "Block command line pushes that expose my
+  email" on, and the check is what catches a mistake that gets past them. A branch
+  pushed without a pull request (other than `phase0/**`) is never checked: my flow
+  pushes a branch before opening its pull request, so that first push is checked only
+  when the pull request opens. If I rewrite main to remove d5a3f53, the push that does
+  it usually fails the check with status 2, because the commit main pointed to before
+  is gone and its range can't be read; if another branch still holds that commit, the
+  rewritten commits are checked instead. Either way it fails closed, and the run after
+  it passes.
+- **Exact comparison.** Addresses are compared ignoring the case of ASCII letters only.
+  Unicode case folding would let a look-alike (a long s for an s) pass. The addresses
+  are read with git's `%ae` and `%ce`, which a `.mailmap` never changes (only `%aE` and
+  `%cE` follow it), so a `.mailmap` in a pull request can't rename an address;
+  `--no-use-mailmap` only makes that explicit. `-want` must be shaped like a noreply
+  address: digits, a plus, a name, then the domain.
+  Every commit ID must be a full ID, and the base branch a plain name, so that git can
+  never read a value as an option. Replace refs are ignored, so a replacement can't
+  stand in for a commit (CI doesn't fetch them, so this is for local runs).
+- **It checks itself.** CI runs the tool and the workflow from the commit it checks, so
+  a change that broke them would be checked by the broken version. The check guards
+  against mistakes, not against someone who can push.
+- **No address in the repo or the log.** My address contains my account name, so it is
+  not written in the repo: CI builds it from GitHub's context (`repository_owner_id` and
+  `repository_owner`). The tool never prints an address it refuses, because CI logs are
+  public. It names the commit and says which address is wrong.
+- **It fails closed.** A missing argument, an unreadable commit or a git error is exit
+  status 2, never a pass.
+
+### How it is checked
+
+The tests build throwaway repositories with planted commits made with another address,
+as the author and as the committer. They check every event, a planted commit deep in a
+range, GitHub's merges, a new branch, bad arguments, and that the refused address is not
+printed. Each rule has a planted fault in the tool; the runs are saved in the evidence
+directory for 2026-12-23 (`proofs-emails*`, the last on this pull request's final
+commit). The tool was also run on this repository's real history, built from this pull
+request's last code change, and saved in `emails-real-history-2`: as pushes to main,
+bddbf6a..dd50776 and a7bd366..dd50776 (both hold d5a3f53) are refused, and
+dd50776..787d495, the 54 commits since with GitHub's merges among them, is accepted; so
+is a weekly run on 787d495. The output holds no address. Turning off signature output has no planted fault: it
+only matters with a signing key in the user's git config.
+
 ## 2026-12-23: loopback addresses only, until TLS
 
 I accepted having no TLS in Phase 1, on the condition that `assignd` refuses any
@@ -3364,6 +3520,295 @@ cut. That is a known gap.
 in the test, runs the refusal for every one of them, and the acceptance for ext4, XFS,
 Btrfs and overlay. Nothing checks this table against the code; it was compared by hand
 on 2026-12-23 (19 file systems).
+
+## 2026-12-23: where Phase 1 stands, night
+
+An AI tool did this night's work while I was away, and I have not reviewed it.
+
+Merged into main since "where Phase 1 stands, evening", each after automated review
+without my review: three replicas as processes (#16, part 4), snapshots and compaction
+(#17, part 5), and the loopback-only rule while there is no TLS (#20).
+
+GitHub Actions has started no job since about 01:50 UTC: every run ends at once with a
+notice that recent account payments failed or the spending limit needs raising. So no
+pull request can pass the merge gate's first item, and nothing else was merged.
+
+Open, not merged:
+
+- **#18, the commit-email check.** Its fourth and last review round found one
+  should-fix item, fixed afterwards; under my rule of at most four rounds it stays open
+  with that finding listed.
+- **#19, the internal replica service as a .proto** under buf lint and breaking-change
+  checks. Its third review round found no blocker or should-fix item, and its planted
+  faults were all caught; it waits only for CI.
+- **#21, the failure test** (draft): kill the leader under load, measure write
+  unavailability, check no acknowledged assignment is lost, and check a lagging replica
+  catches up from a snapshot. In the only saved run of the test itself (not one of its
+  planted known-bad runs), writes were unavailable for 283 ms (from the kill to the end
+  of the first write started after it that was acknowledged with a result), and no
+  acknowledged assignment was lost. That is one run of three replica processes on one
+  laptop, not a distribution, and nothing of it ran on AWS.
+- **#22, the Porcupine check** (draft): contended histories from three replica
+  processes, each killed and restarted in turn, with calls sent again on purpose,
+  checked against a model of a vehicle.
+- **#23, the TLA+ model** (draft): TLC on the assign protocol. It found two rules the
+  gateway needs, which were questions for me (answered below): a ride request must not
+  end while one of its tries is still open, and must not be tried in another Raft group
+  while its try in the first group may still succeed, because a group knows only its own
+  keys.
+
+Each of #21, #22 and #23 had its four review rounds; the fourth found should-fix items
+in each, which are listed in the pull requests, so under my rule they stay open.
+
+The leak-scan exceptions I approved are in the local leak scan, not in the repo: each
+by exact fingerprint, expiring on 2027-03-23, with a test that a real secret in the
+same file is still caught.
+
+Not started: the Phase 1 measurements. They need a switch to turn batching off in the
+replica, which is a design change for me to approve first. The outline's section 2
+targets still wait for my approval.
+
+Added later on 2026-12-23, after I answered the night's questions: GitHub Actions runs
+again, because the repository is now public. #18 was merged after a fifth automated
+review of only its last fix, an exception to my four-round rule that I approved. #19 was
+brought up to date with main; it passed CI, and its planted faults were run again on
+that commit and all caught. Both were merged after automated review; I did not review
+either. I decided that the Phase 1 checks are not the hand-written simulation harness
+(recorded in lessons-learned), and I approved the switch to turn batching off. I made
+the two gateway rules TLC found Phase 2 requirements. To meet them, when a try's outcome
+is unknown, the gateway settles it in that group with a definitive step for the same
+idempotency key (for example a committed abort) before it tries another group. Later
+entries record what follows.
+
+## 2026-12-23: a write waiting on a replica that installs a snapshot
+
+An AI tool wrote this, and I have not reviewed it.
+
+The failure test (PR #21) failed in CI's race job, and in the same way on my laptop
+under `-race` with the test held to 2 CPUs: the lagging replica's write timed out again
+and again. The cause is in `internal/raftnode`. A replica answers a proposal of its own
+when it applies the proposal's entry. A follower that installs a snapshot from the
+leader never applies the entries inside the snapshot one by one, so a proposal whose
+entry is in it was never answered, and its caller waited until it gave up. Only a change
+of leader or term ended such waits before. Under `-race`, the restarted replica of the
+failure test kept falling behind the leader's compacted log and installing snapshots,
+4 within 3 s of its restart in one run, so its writes kept ending at their deadlines.
+
+### The fix
+
+When a replica installs a snapshot, every proposal it still waits on gets the new error
+`ErrCoveredBySnapshot`. (Raft hands no committed entries in the same batch as a
+snapshot, so none of them could have been answered there.) Its outcome is unknown, as
+with `ErrOutcomeUnknown`: the entry may be in the snapshot, or may come later, or never.
+The caller sends the same command again: an assign or a complete with its idempotency
+key gets the first result if there was one, and an update finds the first applied
+(STALE_SEQ) if it was. The service sends the error as UNAVAILABLE, the code that says
+to retry. It is a separate error from `ErrOutcomeUnknown` because that one means the
+leader or the term changed. Over gRPC both are UNAVAILABLE with the error's text as the
+message, so a client that counts leader changes must match the text of
+`ErrOutcomeUnknown` and not only the code. A proposal waiting through an install that also changes the term gets the new
+error; either says the outcome is unknown.
+
+### How it is checked
+
+`TestAProposalCoveredByASnapshotIsAnswered` holds back one follower: it still gets the
+leader's heartbeats, so it keeps its leader and term, but no entries and no snapshots.
+Two commands of its own, an update and an assign with an idempotency key, are forwarded
+to the leader and committed by the other two replicas. After 100 more updates the
+leader's latest snapshot is past both, and its log is compacted. Then the follower is
+let go: it must install a snapshot, and both its waiting commands must get
+`ErrCoveredBySnapshot` within 10 s. Sent again, the update must find the first applied
+(STALE_SEQ), and the assign must get its first assignment back, marked as retried, with
+the vehicle assigned once, by that key, on every replica. The test also fails if the
+follower moved, or a command was answered, while it was held back. `TestErrorsMapToCodes`
+checks the code the service sends. Known-bad inputs, each planted in a clean copy: no
+answer on an install (the test's 10 s pass), the wrong error, no mapping (the service
+sends INTERNAL), the hold that holds nothing back, an answer on every batch of a
+replica that is not the leader and not only on an install, the install not counted,
+updates that do not refuse a repeated sequence number, and an assign sent again whose
+key is not looked up.
+
+A risk the fix does not remove: a replica that keeps installing snapshots, as the
+failure test's did under `-race` with 5 entries kept, now answers each write through it
+at once as unknown, and a client that sends it again at once adds another entry to the
+log. That is a fast retry instead of a long wait; why the replica keeps falling behind is
+a matter of how many entries the leader keeps (5,000 by default).
+
+## 2026-12-23: the Porcupine check
+
+An AI tool wrote this, and I have not reviewed it.
+
+The outline's linearizability check (section 7): "Porcupine on recorded histories", with
+"a planted bug that skips the version check" as the known-bad input. It is
+`TestContendedHistoryIsLinearizable` in `cmd/assignd/linear_test.go`, with the model in
+`check/linear`. Porcupine is pinned at v1.3.1.
+
+### The run
+
+Three `assignd` processes on 127.0.0.1. Two vehicles are registered, and six riders,
+three per vehicle, compete for them for about 9 s: each assigns at the version it last
+saw, takes the version from a conflict and tries again with a new key, and completes
+what it wins. After 1.5 s each replica in turn is killed (SIGKILL), restarted 1 s later,
+and given 1.5 s before the next, so one of the kills is likely to hit the leader. Calls
+in flight at a change of leader may be committed with no answer, and their retries are
+answered as retries, which is what the model's retry rules are for. Some rounds also
+send calls again on purpose: after every fourth round's assign, the same assign again,
+which must come back marked as a retry; after every fourth round's complete, the same
+complete again, and a complete with the token just used under a new key, which must be
+refused as a stale token or a finished assignment. Every try of every call is recorded
+with its start, end and result; a try that failed without a result is recorded as having
+no result.
+
+The run fails unless all of these hold: the history is linearizable; there was real
+contention (at least 20 assignments and 20 conflicts); some try made after the first
+kill could not reach its replica (UNAVAILABLE without the replica's own message; a
+proposal the replica dropped is UNAVAILABLE too, but says so); the leader or the term
+changed, as a client sees it: some try was answered by a running replica with "the
+leader changed; the proposal's outcome is unknown" (a restarted follower that starts an
+election changes the term too, so this shows a change, not that the leader was killed); at
+least one answer was marked as a retry, and at least one complete was refused for a
+stale token or a finished assignment; no NOT_FOUND came back; no rider stopped for lack
+of an answer; and the run ended before a lease (30 s) could run out.
+
+### The model
+
+One vehicle, written from the outline's assign flow rather than from reading
+`internal/assign`'s code; the same AI tool wrote both, so it is not an independent
+reading of the outline:
+whether it is registered, its version, whether it is assigned, its latest fencing token,
+and the results of the idempotency keys that succeeded on it. An assign succeeds only on
+an available vehicle at the version it names, raising the version and the token; a
+complete succeeds only with the current token of an assigned vehicle, raising the
+version; a key that succeeded returns its first result, marked as a retry. Histories are
+split by vehicle.
+
+### Tries with no result
+
+A try with no result may have taken effect at any time after it started, or never. In
+Porcupine it ends at the end of time, and each such try multiplies the orders it must
+search. My first run had 347 of them; Porcupine did not finish in a minute, and the test
+process reached 5 GB of memory. `linear.Merge` settles the tries that a later answer to
+the same request accounts for (the same kind, vehicle, key, client, expected version and
+token; a vehicle's registration tries by one client count as one request):
+
+- The earlier tries are dropped. Dropping a try with no result can only make the check
+  stricter: a history that is linearizable without it is linearizable with it, the try
+  placed last, where it changes nothing checked.
+- If the answer is a retried success (or STALE_SEQ for a registration) and the request
+  had no success before, one of the dropped tries succeeded, between the first one's
+  start and the answer's end. That success is put back as a call of its own over that
+  time, and the answer stays as recorded, still checked as a retry.
+- For CONFLICT, STALE_TOKEN and NOT_ACTIVE nothing is put back, and that is exact: no
+  earlier try succeeded before the answer (it would have been a retried success), and
+  in the model none can succeed after it, as long as the version it names is at most
+  the vehicle's (versions only rise, and a refused token stays refused). An assign that
+  names a version the vehicle has not reached yet, or a NOT_FOUND, would allow a later
+  success, so dropping there could only cause a false failure, never hide one. The
+  riders name only versions they were told, and the test fails on any NOT_FOUND.
+
+Only tries never answered stay open. In three runs on the third review's answers
+(about 2,700 calls each, 59 to 65 tries with no result), none were left after merging,
+and 277 to 288 answers were retries, most of them the calls sent again on purpose; one
+more run also counted 153 completes refused for a stale token or a finished assignment.
+Before the calls sent again, the kills alone gave 1 to 5 retried answers a run. The
+check itself took milliseconds, and the whole test process peaked at about 214 MB
+(maximum resident set size from `/usr/bin/time -v`).
+
+### Known-bad inputs
+
+- The planted bug, run for real by the PR's fault run on its final commit (fault
+  `version-check-skipped`, in a throwaway copy, never committed): in
+  `internal/assign`, `if v.Status != Available || v.Version != c.ExpectedVersion {`
+  becomes `if v.Status != Available {`, so an assign ignores the expected version.
+  Porcupine must answer Illegal.
+- Twelve hand-built illegal histories in `check/linear`'s tests, one per rule: a stale
+  version accepted, two winners, an assigned vehicle assigned again, a token not raised,
+  a conflict with no reason, a lost write, a retry with another result, a retry not
+  marked, a key applied twice, a stale token accepted, a completed ride completed again,
+  and a result from before the call that caused it.
+- Merge must not hide a bad history: a retried success whose first try started after
+  the vehicle was taken stays illegal.
+
+### What it does not cover
+
+- Leases are not modelled: a run must end before any lease runs out (30 s), and this
+  one lasts about 9 s.
+- Offline vehicles, renew, and assignment IDs are not modelled. The fencing token names
+  an assignment of a vehicle as well.
+- The run checks that the leader or the term changed, not that a kill caused it: a restarted
+  replica can start an election and win it too. `assignd` on main logs no elections;
+  the failure test, in its own pull request, adds those log lines and kills the leader
+  on purpose.
+- The `Merge` rule for refusals relies on the model's own rules, as noted above: if the
+  real service let a refused key succeed later, the history would still be found
+  illegal, because the model would refuse it at any point too.
+- Keys are taken to belong to one vehicle, as this test uses them. The state machine
+  keeps keys for the whole shard, so a history that reuses a key on another vehicle (as
+  a gateway trying one candidate after another would) is outside this model.
+
+### After the first review
+
+The first review found that `Merge` assumed every try of a key carried the same
+request, without checking it: a try at another expected version could have been folded
+into a success it could not have made. Tries are now grouped by the whole request. The
+answer of a settled request is kept as recorded instead of being rewritten, so its own
+version and retry mark are still checked, and nothing is put back for a request that had
+already succeeded. Registration now accepts STALE_SEQ, which an earlier try with no
+result can cause. The riders are stopped in a cleanup when the test ends early, and a
+Porcupine timeout is reported as a timeout.
+
+### After the second review
+
+The second review found that the single kill, of replica 1, often missed the leader:
+the runs had no retried answers, so the retry rules were never tried on real data, and
+the planted fault that stops marking retries was not caught. Each replica is now killed
+and restarted in turn. It also asked for the planted bug to be run on the final commit
+with the exact edit recorded (above). Smaller fixes: an illegal history is reported
+before a lack of contention, and a failure to write the saved history fails the test.
+
+### After the third review
+
+The third review found the merge rules sound, and that the fault run on the second
+review's commit still missed `retry-not-marked`: the kills in turn produce a few
+retried answers, but an unmarked retry is illegal only if some rider saw the vehicle
+taken between the first try's commit and the retried answer, and during a failover no
+one gets an answer. So the riders now send some calls again on purpose (above): an
+assign sent again after its success must be marked as a retry in every run. The same
+calls give the history refusals for stale tokens and finished assignments, which before
+came only from hand-built histories, and two planted faults now break the service's
+idempotency lookup and its token check. Each planted fault now names the failure it
+must cause ("not linearizable", for the faults in the service), so that a fault caught
+for another reason is not counted. The test now fails if no try after the first kill
+found its replica down (a first version, "no call failed", passed with the kills
+removed, as the planted fault `kills-skipped` showed: tries also fail when a replica
+drops a proposal, and before the replicas listen), if the run lasted as long as a
+lease, on a NOT_FOUND, and when a rider stops early.
+
+### After the fourth review
+
+The fourth review found that nothing checked that the leader changed: the notes argued
+it. A client can see it, because a proposal waiting on a running replica when the
+leader or the term changes is answered "the leader changed; the proposal's outcome is
+unknown", and the run now fails without one such answer after the first kill. A planted
+fault in the replica, which leaves such proposals waiting until their deadline instead,
+is caught by that. It found that invariant 6 had no illegal hand-built history of its
+own: "a stale token accepted" is added, and the model fault that ignores tokens is now
+aimed at it. And it asked that the retry and stale-token counts be required above zero,
+that every planted fault name the failure it must cause, the hand-built ones and the
+model's included, and that the NOT_ACTIVE rule get faults of its own (one in the model,
+one in the service). Every planted fault now has to fail with its own message in each of
+three separate runs, and a crash no longer counts as caught.
+
+### After the fifth review
+
+The fifth review found that the count checks came before the verdict: a planted fault
+that Porcupine caught could stop the run on "0 calls answered as retries" or "no try
+found a replica down" first, and so not fail for its own reason. The fault run on the
+merge commit showed it, for four faults. The verdict now comes first, and the counts
+after it. It also found that the leader-change check claimed too much: the answer it
+counts comes when the leader or the term changes, and a restarted follower that starts
+an election changes the term. The check and these notes now say "the leader or the
+term".
 
 ## 2026-12-23: less use of Actions
 
