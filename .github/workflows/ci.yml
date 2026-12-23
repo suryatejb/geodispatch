@@ -9,7 +9,8 @@
 #   proto     lint the API, check it for breaking changes, and check that the committed
 #             Go code is what buf generates from it
 #   spec      TLC on the assign protocol's TLA+ model: no violation as built (one
-#             vehicle; two in one Raft group; two in two groups), and each known-bad
+#             vehicle; two or three in one Raft group; two in two groups, with one or
+#             two rides each), and each known-bad
 #             input found (the planted flaw, no version check; a client that gives up
 #             with a try open; a client that tries another group too soon); the TLA+
 #             tools jar is checked against its pinned SHA-256 before it runs
@@ -166,6 +167,10 @@ jobs:
         run: java -version 2>&1 | grep 'version "21'
       - name: The protocol as built, two vehicles in two Raft groups, has no violation
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroups.cfg
+      - name: The protocol as built, two vehicles in two Raft groups and two rides each, has no violation
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroupsThreeKeys.cfg
+      - name: The protocol as built, three vehicles in one Raft group, has no violation
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignThreeVehicles.cfg
       - name: The protocol as built, two vehicles in one Raft group, has no violation
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoVehicles.cfg
       - name: The protocol as built has no violation

@@ -3372,7 +3372,7 @@ An AI tool wrote this, and I have not reviewed it.
 The outline's specification check (section 7): "TLA+ model of the assign protocol,
 checked with TLC", with "a version of the protocol without the version check" as the
 known-bad input. The model is `spec/Assign.tla`; `tools/tlc.sh` runs TLC on it, and the
-CI job `spec` runs all six configurations below.
+CI job `spec` runs all eight configurations below.
 
 ### What the model says
 
@@ -3424,6 +3424,8 @@ TLC from the TLA+ tools v1.7.4 jar, SHA-256
 | `Assign.cfg` | as built, 1 vehicle, 3 keys per rider | no error: 11,432 distinct states, depth 30 |
 | `AssignTwoVehicles.cfg` | as built, 2 vehicles in one group, 2 keys per rider | no error: 8,794 distinct states, depth 23 |
 | `AssignTwoGroups.cfg` | as built, 2 vehicles in two groups, 2 keys per rider | no error: 1,731 distinct states, depth 21 |
+| `AssignTwoGroupsThreeKeys.cfg` | as built, 2 vehicles in two groups, 3 keys per rider (a second ride) | no error: 318,275 distinct states, depth 38, 19 s |
+| `AssignThreeVehicles.cfg` | as built, 3 vehicles in one group, 2 keys per rider | no error: 100,291 distinct states, depth 25, 6 s |
 | `AssignNoVersionCheck.cfg` | the planted flaw: no version check | NoOrphan violated |
 | `AssignEagerGiveUp.cfg` | a client that gives up while a try is open | NoOrphan violated |
 | `AssignTwoGroupsNoWait.cfg` | a client that tries another group while a try is open | OneVehiclePerKey violated |
@@ -3498,10 +3500,12 @@ caught too. Four are not, each for a reason the model makes plain:
 - A complete without a key: every complete here carries one. Riders abandon a request
   only when every try was refused. Keys are never reused. A rider does not retry the
   same vehicle within one ride request.
-- Only 2 riders, and with two vehicles 2 keys each (one ride and its complete): a bug
-  that needs three riders, three vehicles, or a second ride by a rider with two
-  vehicles in play is outside what the CI checks. Larger runs are reported below if they
-  finished.
+- Only 2 riders. Two vehicles in one group with 3 keys per rider did not finish: after
+  4 minutes TLC had found 3,368,492 distinct states and no violation, with 641,006
+  states still queued (its configuration and output are in the evidence folder
+  `2026-12-23/tla-larger`). So a second ride in one group with two vehicles is checked
+  only that far; with two groups it is checked in full, and three vehicles with one
+  ride each. A bug that needs three riders is outside what was checked.
 - The jar's hash was taken from the download itself: GitHub publishes no digest for
   this release's files. Its size matches the release listing.
 - The CI job could not run (GitHub Actions was not starting jobs when this was written),
