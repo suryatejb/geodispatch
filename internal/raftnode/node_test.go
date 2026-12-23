@@ -1280,7 +1280,9 @@ func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 // for 100 updates (see lagBehindASnapshot). Here the commit is held up by dropping the
 // followers' acknowledgements of appends, while their heartbeats keep the leader in
 // place, and the caller gives up only once the leader holds the try as a proposal it
-// waits on, so no timing decides the outcome; on a slow machine a log sync or the
+// waits on (a replica waits on a proposal once Raft took it, which on the leader means
+// into its log; the check that the leader and term did not change confirms it stayed
+// the leader), so no timing decides the outcome. On a slow machine a log sync or the
 // scheduler can hold the commit up past a try's time just the same.
 func TestAnUpdateSentAgainWhileInFlightIsAppliedOnce(t *testing.T) {
 	var holding atomic.Bool // while set, no acknowledgement of an append reaches anyone
@@ -1316,6 +1318,12 @@ func TestAnUpdateSentAgainWhileInFlightIsAppliedOnce(t *testing.T) {
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(testTick) {
 		if s, _ := c.nodes[lead].Status(); s.Waiting == before.Waiting+1 {
 			break
+		}
+		select {
+		case err := <-tried:
+			cancel()
+			t.Fatalf("the first try ended before the leader waited on it: %v", err)
+		default:
 		}
 		if time.Now().After(deadline) {
 			cancel()
