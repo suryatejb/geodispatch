@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -251,12 +252,14 @@ const lagWrites = 2000
 // dumpLines is how much of each replica's output a failed run prints.
 const dumpLines = 400
 
-// reported are the lines of a replica's output that every run reports, at most
-// reportLines of them: its terms and leaders, snapshots installed, and the trouble it
-// logs; and from Raft's own log, its states, elections and dropped proposals.
-var reported = regexp.MustCompile(`is at term|is the leader|no longer the leader|installed a snapshot|dropped a proposal|log write and sync took|between two ticks|became |starting a new election|dropping proposal`)
+// reported are the lines of a replica's output that every run reports, the last
+// reportLines of them (a failure is at the end): its terms and leaders, snapshots
+// installed, the trouble it logs, and its status line each second (watch.go); and from
+// Raft's own log, its states, elections, the votes it was asked for and how it answered,
+// and dropped proposals.
+var reported = regexp.MustCompile(`is at term|is the leader|no longer the leader|installed a snapshot|dropped a proposal|log write and sync took|between two ticks| status: |became |starting a new election|ignored Msg|cast Msg|rejected Msg|dropping proposal`)
 
-const reportLines = 200
+const reportLines = 400
 
 // lastLines returns the last n lines of s.
 func lastLines(s string, n int) string {
@@ -297,12 +300,14 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		// Passed or failed, each replica's own account of its leaders, elections, drops,
 		// slow log writes and late ticks, which CI's testgate prints (report lines).
 		for _, r := range rs {
-			n := 0
+			var ls []string
 			for _, l := range strings.Split(r.out.String(), "\n") {
-				if reported.MatchString(l) && n < reportLines {
-					t.Logf("report: replica %d: %s", r.id, l)
-					n++
+				if reported.MatchString(l) {
+					ls = append(ls, l)
 				}
+			}
+			for _, l := range ls[max(0, len(ls)-reportLines):] {
+				t.Logf("report: replica %d: %s", r.id, l)
 			}
 		}
 		if t.Failed() {
@@ -553,9 +558,37 @@ func TestRaftLogIsWrittenOnlyWhenAsked(t *testing.T) {
 		}
 		return false
 	})
+	// It also writes a status line each second: its state and both links. A link carries
+	// traffic both ways only if one end leads (a follower sends nothing to the other
+	// follower outside an election), so the link to the leader must be up and used both
+	// ways, and both links if this replica leads.
+	statusRe := regexp.MustCompile(fmt.Sprintf(`replica %d status: lead ([1-9][0-9]*), term [1-9][0-9]*, .*; peer ([0-9]+): received ([0-9]+), ([A-Z_]+), queued [0-9]+, lost [0-9]+, sent ([0-9]+), broken [0-9]+; peer ([0-9]+): received ([0-9]+), ([A-Z_]+), queued [0-9]+, lost [0-9]+, sent ([0-9]+), broken [0-9]+$`, rs[0].id))
+	used := func(received, conn, sent string) bool { return received != "0" && conn == "READY" && sent != "0" }
+	self := strconv.FormatUint(rs[0].id, 10)
+	var last string
+	deadline := time.Now().Add(10 * time.Second)
+	for found := false; !found; time.Sleep(20 * time.Millisecond) {
+		for _, l := range strings.Split(rs[0].out.String(), "\n") {
+			if strings.Contains(l, " status: ") {
+				last = l
+			}
+			m := statusRe.FindStringSubmatch(l)
+			if m == nil {
+				continue
+			}
+			lead, a, b := m[1], used(m[3], m[4], m[5]), used(m[7], m[8], m[9])
+			if lead == self && a && b || m[2] == lead && a || m[6] == lead && b {
+				found = true
+				break
+			}
+		}
+		if !found && time.Now().After(deadline) {
+			t.Fatalf("no status line within 10s with the link to the leader up and used both ways (both links, if it leads); the last status line: %q", last)
+		}
+	}
 	for _, r := range rs[1:] {
-		if out := r.out.String(); strings.Contains(out, fmt.Sprintf("raft %d: ", r.id)) || strings.Contains(out, "became ") {
-			t.Errorf("replica %d, started without -raft-log, wrote Raft's own log:\n%s", r.id, out)
+		if out := r.out.String(); strings.Contains(out, fmt.Sprintf("raft %d: ", r.id)) || strings.Contains(out, "became ") || strings.Contains(out, " status: ") {
+			t.Errorf("replica %d, started without -raft-log, wrote Raft's own log or status lines:\n%s", r.id, out)
 		}
 	}
 }

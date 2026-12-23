@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.etcd.io/raft/v3"
@@ -124,12 +125,13 @@ type Node struct {
 	installed           int
 	skipped             uint64 // the index of the last snapshot not taken, the state being too large
 
-	propc  chan *proposal
-	recvc  chan *pb.Message
-	statec chan chan Status
-	stopc  chan struct{}
-	donec  chan struct{}
-	stop   sync.Once
+	propc     chan *proposal
+	recvc     chan *pb.Message
+	recvcLost atomic.Int64 // messages Step dropped, finding recvc full
+	statec    chan chan Status
+	stopc     chan struct{}
+	donec     chan struct{}
+	stop      sync.Once
 
 	mu       sync.Mutex
 	err      error // why the replica stopped by itself; nil while it runs, or after Stop
@@ -154,15 +156,15 @@ type Node struct {
 }
 
 // rateLine logs one kind of event at most once a second, saying how many were left out
-// since its last line and the longest of them.
+// since its last line and, for events that take time, the longest of them.
 type rateLine struct {
 	last   time.Time
 	missed int
 	worst  time.Duration
 }
 
-// note records an event that took d, and returns the suffix of its line, or false if
-// the line is left out.
+// note records an event that took d (0 for one that takes no time, such as a dropped
+// proposal), and returns the suffix of its line, or false if the line is left out.
 func (r *rateLine) note(now time.Time, d time.Duration) (string, bool) {
 	r.worst = max(r.worst, d)
 	if !r.last.IsZero() && now.Sub(r.last) < time.Second {
@@ -170,8 +172,11 @@ func (r *rateLine) note(now time.Time, d time.Duration) (string, bool) {
 		return "", false
 	}
 	suffix := ""
-	if r.missed > 0 {
+	switch {
+	case r.missed > 0 && r.worst > 0:
 		suffix = fmt.Sprintf("; %d more since the last such line, the longest %v", r.missed, r.worst)
+	case r.missed > 0:
+		suffix = fmt.Sprintf("; %d more since the last such line", r.missed)
 	}
 	r.last, r.missed, r.worst = now, 0, 0
 	return suffix, true
@@ -435,7 +440,15 @@ func (n *Node) Step(m *pb.Message) {
 	select {
 	case n.recvc <- m:
 	default:
+		n.recvcLost.Add(1)
 	}
+}
+
+// Inbox reports how many received messages wait for the replica's loop, and how many
+// Step has dropped so far because there was no room for them. It never waits for the
+// loop: it is for telling a busy or stuck replica from an idle one.
+func (n *Node) Inbox() (waiting int, dropped int64) {
+	return len(n.recvc), n.recvcLost.Load()
 }
 
 // Propose proposes a command, dated now by this replica's clock, and waits until it is
@@ -487,6 +500,30 @@ func (n *Node) Status() (Status, bool) {
 	case n.statec <- c:
 		return <-c, true
 	case <-n.donec:
+		return Status{}, false
+	}
+}
+
+// StatusWithin is Status, giving up after d: false if the replica has stopped, or if its
+// loop did not answer within d (it is busy, or stuck). The loop's late answer is then
+// dropped.
+func (n *Node) StatusWithin(d time.Duration) (Status, bool) {
+	c := make(chan Status, 1) // the loop never blocks on it, however late it answers
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case n.statec <- c:
+	case <-n.donec:
+		return Status{}, false
+	case <-t.C:
+		return Status{}, false
+	}
+	select {
+	case s := <-c:
+		return s, true
+	case <-n.donec:
+		return Status{}, false
+	case <-t.C:
 		return Status{}, false
 	}
 }
@@ -803,7 +840,9 @@ func (n *Node) propose(p *proposal) {
 	if err := n.rn.Propose(data); err != nil {
 		if suffix, ok := n.drops.note(time.Now(), 0); ok {
 			s := n.rn.BasicStatus()
-			n.cfg.Logf("replica %d dropped a proposal: %v (as %v, leader %d, term %d)%s", n.cfg.ID, err, s.RaftState, s.Lead, s.Term, suffix)
+			// GetTerm: the hard state's fields are pointers (proto2), and s.Term would
+			// print an address.
+			n.cfg.Logf("replica %d dropped a proposal: %v (as %v, leader %d, term %d)%s", n.cfg.ID, err, s.RaftState, s.Lead, s.GetTerm(), suffix)
 		}
 		p.reply(assign.Result{}, fmt.Errorf("%w: %w", ErrDropped, err))
 		return

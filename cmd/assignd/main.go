@@ -33,6 +33,7 @@ import (
 	"syscall"
 	"time"
 
+	pb "go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/grpc"
 
 	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
@@ -66,7 +67,7 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.DurationVar(&o.expireEvery, "expire-every", time.Second, "how often the leader ends leases that were not renewed")
 	fs.Uint64Var(&o.snapshotEvery, "snapshot-every", 0, "Raft entries applied between snapshots of the state machine (0: 10,000)")
 	fs.Uint64Var(&o.keepEntries, "keep-entries", 0, "entries before a snapshot kept in memory for a follower a little behind (0: 5,000)")
-	fs.BoolVar(&o.raftLog, "raft-log", false, "write etcd Raft's own log to standard error: elections, votes, and why a proposal was dropped")
+	fs.BoolVar(&o.raftLog, "raft-log", false, "write etcd Raft's own log to standard error (elections, votes, and why a proposal was dropped), and a line a second on the replica's state and its links to the others")
 	return o
 }
 
@@ -241,7 +242,15 @@ func run(ctx context.Context, o options) int {
 		_ = raftLis.Close()
 		return stop(1)
 	}
-	raftSrv, apiSrv := raftnode.NewRaftServer(o.id, n.Step), grpc.NewServer()
+	step := n.Step
+	if o.raftLog { // count what each peer sends, for the status lines (watch.go)
+		recv := newReceived()
+		step = func(m *pb.Message) { recv.add(m.GetFrom()); n.Step(m) }
+		done := make(chan struct{})
+		defer close(done)
+		go watch(done, time.Second, func() string { return replicaStatus(o.id, n, tr, recv) }, logf)
+	}
+	raftSrv, apiSrv := raftnode.NewRaftServer(o.id, step), grpc.NewServer()
 	geov1.RegisterAssignmentServiceServer(apiSrv, &service{node: n})
 	errs := make(chan error, 2)
 	go func() { errs <- raftSrv.Serve(raftLis) }()

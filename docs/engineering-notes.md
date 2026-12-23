@@ -4168,6 +4168,54 @@ last 400 lines each replica wrote since its last start.
   proposals on it are dropped, and give one line (two at most) naming its state,
   leader 0, and its term.
 - `TestRaftLogIsWrittenOnlyWhenAsked`: the replica started with `-raft-log` writes
-  Raft's own lines, and the two without it do not.
+  Raft's own lines and status lines, and the two without it do not. A status line must
+  show the link to the leader up (READY) with messages both ways, and both links if that
+  replica leads. A follower sends nothing to the other follower outside an election, so
+  the first version, which wanted both links used whoever led, failed once in a local
+  run under the race detector. It did not print the line it saw, so the reason is
+  inferred: another replica won the election. The test now prints the last status line
+  when it fails.
 - Planted faults, each run three times from a clean clone, are in the pull request's
   description.
+
+The next CI failure, on this branch (GitHub Actions run 51401152202, under the race
+detector), printed these lines. What follows is what they show; the cause is not yet
+found.
+
+- On every replica, ticks came 200 to 680 ms apart for most of the run, against a 20 ms
+  tick, and the leader's syncs took up to 52 ms. Raft counts its election timeout and
+  heartbeats in ticks, so a starved replica's clock slows down with it.
+- The lagging replica restarted, installed a snapshot (its sync took 167 ms, and its
+  loop then had a 2.36 s gap between two ticks), and 13 s later installed a second one:
+  it had fallen behind the leader's compacted log again. In between, its write kept
+  ending with an unknown outcome, 143 times.
+- From 0.36 s after the second install until the test gave up, 7 s later, it was a
+  pre-candidate, asking for pre-votes every 360 ms, and dropped every proposal. Neither
+  other replica logged one of those pre-votes. 17 s earlier, just after its restart,
+  both had logged each pre-vote it sent ("ignored MsgPreVote ... lease is not expired"),
+  so they log one when it arrives. It heard nothing from the leader either. And neither
+  other replica logged anything at all from about a second before the second install
+  on: not even a late tick, though each had logged one about every second until then.
+- So either the links to and from the lagging replica stopped carrying messages, or the
+  other two replicas stopped, or they became idle and their ticks came on time. These
+  lines can't tell which.
+- They also showed a fault in the new lines: the dropped-proposal line printed the term
+  as an address, because the hard state's fields are pointers (proto2). It now prints
+  the term, and the test checks it against the replica's.
+
+To tell those apart, `-raft-log` now also makes each replica log a status line once a
+second: its leader, term, commit and applied index and its proposals waiting, or that
+its loop did not answer within a second; the messages waiting for its loop and those
+dropped for want of room; and, for each peer, the messages received from it, the gRPC
+connection's state, and the messages queued for it, dropped from a full queue and sent,
+with the streams that broke. The failure test reports these lines, and Raft's lines on
+the votes each replica was asked for and how it answered, and now keeps the last 400
+such lines of each replica rather than the first 200, since a failure is at the end.
+
+- `TestStatusLine`: the line's format, with and without an answer from the loop.
+- `TestGRPCTransportReportsItsLinks` and `TestGRPCTransportSendNeverBlocks`: a link up
+  and carrying what was sent, then broken once the peer is gone; a peer that can't be
+  reached, with what did not fit in the queue counted as lost.
+- `TestAStuckLoopIsReported`: a replica whose loop is held in a 2 s sync does not
+  answer a status read within 200 ms, and of 5,000 messages handed to it, what did not
+  fit counts as dropped.
