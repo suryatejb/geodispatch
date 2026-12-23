@@ -3,7 +3,7 @@ syntax = "proto3";
 package geodispatch.raftnode.v1;
 
 // etcd Raft's own messages, from the copy in third_party/etcd-raft, which
-// tools/check-vendored.sh keeps equal to the one in the Go module go.mod names.
+// tools/check-vendored.sh requires to equal the one in the Go module go.mod names.
 import "raft.proto";
 
 option go_package = "github.com/suryatejb/geodispatch/internal/raftnode/proto/geodispatch/raftnode/v1;raftnodev1";

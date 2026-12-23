@@ -21,6 +21,8 @@
 #      buf.yaml changed, with <git-ref>'s too (a change could weaken them).
 #   4. A module not in <git-ref> is accepted only when it never existed in its history
 #      (a first version has nothing to break), with a warning.
+# A self-test whose line the base's copy lacks fails, rather than test less; a further
+# self-test renames the internal service's package, which must be reported too.
 set -euo pipefail
 
 ref="${1:?usage: check-breaking.sh <git-ref>}"
@@ -71,6 +73,13 @@ if [ -n "$tree" ]; then
     [ -z "$d" ] || present+=("$m")
   done
   git archive "$ref" "${present[@]}" | tar -x -C "$tmp/old"
+  # git archive obeys the base's export-ignore attributes: every file must be there.
+  want="$(git ls-tree -r --name-only "$ref" -- "${present[@]}" | LC_ALL=C sort)"
+  got="$(cd "$tmp/old" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
+  if [ "$want" != "$got" ]; then
+    echo "the copy of $ref is missing files (export-ignore?)" >&2
+    exit 1
+  fi
   old_out="$(cd "$tmp/old" && buf config ls-modules)"
   mapfile -t old_modules <<<"$old_out"
   for om in "${old_modules[@]}"; do
@@ -116,7 +125,11 @@ selftest() {
     exit 1
   fi
   against="$PWD" label="the current tree"
-  if in_base "$m" && grep -q "${test_line[$m]}" "$tmp/old/$file" 2>/dev/null; then
+  if in_base "$m"; then
+    if ! grep -q "${test_line[$m]}" "$tmp/old/$file" 2>/dev/null; then
+      echo "self-test: $ref's $file lacks the line the self-test deletes; update the self-test" >&2
+      exit 1
+    fi
     against="$tmp/old" label="$ref"
   fi
   local configs=("")
@@ -143,6 +156,33 @@ selftest() {
 for m in "${modules[@]}"; do
   selftest "$m"
 done
+
+# A package renamed (as when a service is versioned v1 -> v2) changes every method's
+# path, so it must be reported too (PACKAGE_NO_DELETE), compared with the current tree
+# under the current rules.
+rm -rf "$tmp/bad"
+mkdir "$tmp/bad"
+cp buf.yaml "$tmp/bad/"
+for d in "${modules[@]}"; do
+  mkdir -p "$tmp/bad/$(dirname "$d")"
+  cp -r "$d" "$tmp/bad/$(dirname "$d")/"
+done
+pkgfile=internal/raftnode/proto/geodispatch/raftnode/v1/transport.proto
+sed -i 's/^package geodispatch\.raftnode\.v1;/package geodispatch.raftnode.v2;/' "$tmp/bad/$pkgfile"
+if cmp -s "$pkgfile" "$tmp/bad/$pkgfile"; then
+  echo "self-test: the package rename changed nothing in $pkgfile; update this script" >&2
+  exit 1
+fi
+if compare "$tmp/bad" "$PWD" internal/raftnode/proto >"$tmp/out" 2>&1; then
+  echo "self-test: buf accepted the package of $pkgfile renamed" >&2
+  exit 1
+fi
+grep -q 'Previously present package "geodispatch.raftnode.v1"' "$tmp/out" || {
+  echo "self-test: buf failed for another reason:" >&2
+  cat "$tmp/out" >&2
+  exit 1
+}
+echo "self-test: buf reports the package of $pkgfile renamed"
 
 for m in "${modules[@]}"; do
   if in_base "$m"; then

@@ -47,7 +47,8 @@ func (s *raftServer) Send(stream grpc.ClientStreamingServer[raftnodev1.SendReque
 	}
 }
 
-// MaxMessage is the largest Raft message the transport carries. Raft puts in one
+// MaxMessage is the largest request the transport carries: one Raft message in its
+// SendRequest. Raft puts in one
 // message the entries up to maxSizePerMsg, and always at least one: so its entries hold
 // at most one entry of the log's largest size, or maxSizePerMsg, whichever is more; the
 // rest is room for the entries' and the message's own fields, and for the few bytes

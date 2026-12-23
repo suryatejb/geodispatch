@@ -3345,9 +3345,11 @@ checks, like the public API. An AI tool made the change; I have not reviewed it.
   base's copy of the module when it has one, and under the base's rules too when
   buf.yaml changed. A module the base doesn't have is accepted only if it never existed
   in its history. A shallow clone is refused, since the history may be missing.
-- `tools/check-generated.sh` regenerates both modules' code and fails on any difference,
-  on a generated file without its `.proto`, or on any file the generators change
-  outside the two directories (a template whose output moved).
+- `tools/check-generated.sh` takes the modules from buf.yaml too, requires each (but the
+  vendored one) to be the input of a `buf.gen*.yaml` template, deletes the generated
+  files, runs every template, and fails on any difference, which includes a file no
+  template makes any more, or on any file the generators change outside the modules
+  (a template whose output moved).
 - `tools/check-vendored.sh` compares the copy of `raft.proto` with the module's, after
   checking that a changed copy is refused by the same comparison, and requires the
   directory to hold only that file and its README.
@@ -3364,3 +3366,17 @@ tree with a copy of itself, not the way the real comparison runs against the bas
 described above, as are four nits (shallow clones, outputs outside the two
 directories, the vendored directory's contents, a test comment). The fifth nit, the
 date of this entry, needs no change: the work was done on 2026-12-23, UTC.
+
+### After the second review
+
+A second review found no blocker, one should-fix item and five nits. The should-fix:
+renaming a whole package, a common way to version a service (`v1` to `v2`), passed
+the breaking check, although it changes every method's path, so old and new replicas
+could no longer talk. `PACKAGE_NO_DELETE` is added to the breaking rules (it applies
+to the public API too), with a self-test that renames the internal service's package.
+The nits: check-generated now works from buf.yaml's modules and every template, and
+deletes the generated files before it regenerates them; the vendored directory's
+listing is sorted the same way in every locale; a self-test whose line the base lacks
+fails instead of quietly testing less; the base's copy is checked to hold every file
+(`git archive` obeys `export-ignore`); and four comments now say exactly what the code
+does.

@@ -2,8 +2,8 @@
 # Checks that third_party/etcd-raft/raft.proto is an unchanged copy of the raft.proto in
 # the etcd Raft module that go.mod requires. The replicas' internal service imports it,
 # and the Go code for its messages comes from that module, so the two must agree: a copy
-# that differs would let buf's lint and breaking checks pass on messages that are not the
-# ones on the wire.
+# that differs would let buf's breaking check pass on messages that are not the ones on
+# the wire.
 #
 # It first proves that it can fail: a copy with one line changed must be refused by the
 # same comparison. The directory must hold only that file and its README, so that no
@@ -20,7 +20,7 @@ dir="$(go list -m -f '{{.Dir}}' go.etcd.io/raft/v3)"
 }
 src="$dir/raftpb/raft.proto"
 
-files="$(cd third_party/etcd-raft && find . -mindepth 1 | sort | tr '\n' ' ')"
+files="$(cd third_party/etcd-raft && find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')"
 if [ "$files" != "./README.md ./raft.proto " ]; then
   echo "third_party/etcd-raft must hold only README.md and raft.proto, not: $files" >&2
   exit 1
