@@ -40,7 +40,8 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	versions := make([]uint64, vehicles)
 	for v := range vehicles {
 		res := rec.do(0, cs, call{Call: linear.Call{Kind: linear.Register, Vehicle: fmt.Sprintf("v%d", v)}}, nil)
-		if res == nil || res.GetCode() != geov1.ResultCode_RESULT_CODE_OK {
+		// STALE_SEQ: an earlier try with no result registered it.
+		if res == nil || (res.GetCode() != geov1.ResultCode_RESULT_CODE_OK && res.GetCode() != geov1.ResultCode_RESULT_CODE_STALE_SEQ) {
 			t.Fatalf("registering vehicle %d: %v", v, res)
 		}
 		versions[v] = res.GetVehicleVersion()
@@ -48,6 +49,9 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
+	var once sync.Once
+	halt := func() { once.Do(func() { close(stop) }); wg.Wait() }
+	t.Cleanup(halt) // also when the test stops early
 	for c := 1; c <= clients; c++ {
 		wg.Add(1)
 		go func() {
@@ -62,17 +66,18 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	}
 	rs[0].wait(t, 5*time.Second)
 	time.Sleep(3 * time.Second)
-	close(stop)
-	wg.Wait()
+	halt()
 
 	history := rec.all()
-	var assigned, conflicts, unknown int
+	var assigned, conflicts, unknown, retried int
 	for _, c := range history {
 		switch {
 		case c.Unknown:
 			unknown++
 		case c.Kind == linear.Assign && c.Result.Code == "OK" && !c.Result.Retried:
 			assigned++
+		case c.Result.Retried:
+			retried++
 		case c.Kind == linear.Assign && c.Result.Code == "CONFLICT":
 			conflicts++
 		}
@@ -90,7 +95,8 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 		}
 	}
 	res, info := linear.Check(history, 20*time.Second) // a history that fails to settle in 20 s fails the test
-	t.Logf("%d calls: %d assignments, %d conflicts, %d with no result; Porcupine: %s", len(history), assigned, conflicts, unknown, res)
+	t.Logf("%d calls: %d assignments, %d conflicts, %d with no result, %d answered as retries; Porcupine: %s",
+		len(history), assigned, conflicts, unknown, retried, res)
 	if dir := os.Getenv("GEODISPATCH_LINEAR_OUT"); dir != "" {
 		if err := porcupine.VisualizePath(linear.Model, info, filepath.Join(dir, "history.html")); err != nil {
 			t.Error(err)
@@ -100,8 +106,12 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	if assigned < 20 || conflicts < 20 {
 		t.Fatalf("too little contention to check: %d assignments, %d conflicts", assigned, conflicts)
 	}
-	if res != porcupine.Ok {
-		t.Fatalf("the history is %s, not linearizable", res)
+	switch res {
+	case porcupine.Ok:
+	case porcupine.Unknown:
+		t.Fatalf("Porcupine did not finish in 20 s, with %d calls left open after merging", open)
+	default:
+		t.Fatalf("the history is %s: not linearizable", res)
 	}
 }
 

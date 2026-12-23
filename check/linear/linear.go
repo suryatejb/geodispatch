@@ -232,42 +232,54 @@ func Operations(calls []Call) []porcupine.Operation {
 	return ops
 }
 
-// Merge folds the tries of one idempotency key together, where what a later try
-// returned settles what the earlier ones did. Every try of a key carries the same
-// request. When a try with a result follows tries without one:
+// Merge settles the tries with no result that a later answer to the same request
+// accounts for. Tries are the same request when they agree on kind, vehicle, key,
+// client, expected version and token; tries that differ in any of these are never
+// folded together. When a try with a result follows tries without one:
 //
-//   - a fresh success: the earlier tries changed nothing (a refusal changes nothing; a
-//     try applied after the success is a retry), so they are dropped;
-//   - a retried success: exactly one earlier try succeeded, at some instant between
-//     the first try's start and this try's end. The tries become one call over that
-//     interval, with the result unmarked as a retry;
-//   - a refusal: no earlier try succeeded before it (that would make this try a
-//     retried success), and none can succeed after it: versions only rise, an assign
-//     succeeds only at the version it names, and a token refused stays refused. In
-//     the model, such a try changes nothing wherever it is placed, so dropping it
-//     changes no verdict; the tries are dropped.
+//   - the earlier tries are dropped. Dropping a try with no result can only make the
+//     check stricter, never more lenient: a history that is linearizable without it
+//     is linearizable with it, the try placed last, where it changes nothing checked.
+//     What a dropped try could have explained is put back by the next rule;
+//   - if the answer is a retried success (or STALE_SEQ for a registration), and the
+//     request had no success before, one of the dropped tries succeeded, at some
+//     instant between the first one's start and the answer's end. That success is
+//     added as a call of its own over that interval, and the answer stays as it was
+//     recorded, so it is still checked as a retry.
 //
-// A vehicle's registration tries are folded the same way: they carry the same request,
-// which its seq makes idempotent, and a STALE_SEQ answer plays the part of a retried
-// success (an earlier try registered the vehicle).
+// For any other answer nothing is put back. That is exact for CONFLICT, STALE_TOKEN
+// and NOT_ACTIVE: no earlier try succeeded before the answer (it would have been a
+// retried success), and in the model none can succeed after it (versions only rise,
+// an assign succeeds only at the version it names, a token refused stays refused). For
+// NOT_FOUND a later success is possible, and dropping can only cause a false failure;
+// the test never sees NOT_FOUND.
 //
-// Tries with no result and no later try with one stay open to the end of time. Each
-// of those multiplies the orders Porcupine must try, which is why the rest are folded.
+// Tries with no result and no later answer stay open to the end of time. Each of those
+// multiplies the orders Porcupine must try, which is why the rest are settled.
+//
+// Keys are taken to belong to one vehicle, as the test uses them; the state machine
+// keeps them for the whole shard, so a history that reuses a key on another vehicle
+// is outside this model.
 func Merge(calls []Call) []Call {
-	byKey := map[string][]int{}
+	byReq := map[string][]int{}
 	for i, c := range calls {
+		var k string
 		switch {
 		case c.Kind == Register:
-			byKey[c.Vehicle] = append(byKey[c.Vehicle], i)
+			k = fmt.Sprintf("register\x00%s\x00%d", c.Vehicle, c.Client)
 		case c.Key != "":
-			byKey[c.Vehicle+"\x00"+c.Key] = append(byKey[c.Vehicle+"\x00"+c.Key], i)
+			k = fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%d\x00%d", c.Kind, c.Vehicle, c.Key, c.Client, c.Expected, c.Token)
+		default:
+			continue
 		}
+		byReq[k] = append(byReq[k], i)
 	}
 	drop := make([]bool, len(calls))
-	merged := append([]Call(nil), calls...)
-	for _, idx := range byKey {
+	var added []Call
+	for _, idx := range byReq {
 		slices.SortFunc(idx, func(a, b int) int { return calls[a].Start.Compare(calls[b].Start) })
-		first := -1 // the first try with no result since the last try with one
+		first := -1        // the first try with no result since the last answer
+		succeeded := false // the request already had a success
 		for _, i := range idx {
 			c := calls[i]
 			if c.Unknown {
@@ -276,31 +288,37 @@ func Merge(calls []Call) []Call {
 				}
 				continue
 			}
+			retried := (c.Result.Code == "OK" && c.Result.Retried) || (c.Kind == Register && c.Result.Code == "STALE_SEQ")
 			if first >= 0 {
 				for _, j := range idx {
 					if calls[j].Unknown && !calls[j].Start.Before(calls[first].Start) && calls[j].Start.Before(c.Start) {
 						drop[j] = true
 					}
 				}
-				switch {
-				case c.Result.Code == "OK" && c.Result.Retried:
-					merged[i].Start = calls[first].Start
-					merged[i].Result.Retried = false
-				case c.Kind == Register && c.Result.Code == "STALE_SEQ":
-					merged[i].Start = calls[first].Start
-					merged[i].Result = Result{Code: "OK", Version: 1}
+				if retried && !succeeded {
+					f := c
+					f.Start = calls[first].Start
+					f.Result.Retried = false
+					if c.Kind == Register {
+						f.Result = Result{Code: "OK", Version: 1}
+					}
+					added = append(added, f)
 				}
+			}
+			if c.Result.Code == "OK" || retried {
+				succeeded = true
 			}
 			first = -1
 		}
 	}
-	out := make([]Call, 0, len(calls))
-	for i, c := range merged {
+	out := make([]Call, 0, len(calls)+len(added))
+	for i, c := range calls {
 		if !drop[i] {
 			out = append(out, c)
 		}
 	}
-	return out
+	slices.SortStableFunc(added, func(a, b Call) int { return a.Start.Compare(b.Start) })
+	return append(out, added...)
 }
 
 // Check checks the calls, after Merge, for at most timeout. It returns Porcupine's verdict and what

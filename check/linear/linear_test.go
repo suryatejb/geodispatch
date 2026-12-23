@@ -181,12 +181,12 @@ func TestMergeFoldsSettledTries(t *testing.T) {
 	for _, c := range m {
 		got = append(got, fmt.Sprintf("%s %d-%d %v %s", c.Key, c.Start.Sub(t0).Milliseconds(), c.End.Sub(t0).Milliseconds(), c.Unknown, c.Result.Code))
 	}
-	want := []string{" 0-1 false OK", "a 2-7 false OK", "k 8-9 false OK", "b 12-13 false CONFLICT", "c 16-17 false OK", "d 18-19 true "}
+	want := []string{" 0-1 false OK", "a 6-7 false OK", "k 8-9 false OK", "b 12-13 false CONFLICT", "c 16-17 false OK", "d 18-19 true ", "a 2-7 false OK"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("merged:\n%q\nwant\n%q", got, want)
 	}
-	if m[1].Result.Retried {
-		t.Fatal("the folded call is still marked as a retry")
+	if !m[1].Result.Retried || m[len(m)-1].Result.Retried {
+		t.Fatal("the answer must stay a retry, and the success put back must not be one")
 	}
 	if res := check(t, calls); res != porcupine.Ok {
 		t.Fatalf("the history is %s", res)
@@ -201,7 +201,7 @@ func TestMergeFoldsRegistrationTries(t *testing.T) {
 		assign(1, "a", 1, 6, 7, ok(2, 1)),
 	}
 	m := Merge(calls)
-	if len(m) != 2 || m[0].Unknown || m[0].Start != ms(0) || m[0].End != ms(5) || m[0].Result != (Result{Code: "OK", Version: 1}) {
+	if len(m) != 3 || m[0].Result.Code != "STALE_SEQ" || m[2].Unknown || m[2].Start != ms(0) || m[2].End != ms(5) || m[2].Result != (Result{Code: "OK", Version: 1}) {
 		t.Fatalf("merged %+v", m)
 	}
 	if res := check(t, calls); res != porcupine.Ok {
@@ -225,5 +225,38 @@ func TestMergeKeepsIllegalHistoriesIllegal(t *testing.T) {
 	}
 	if res := check(t, calls); res != porcupine.Illegal {
 		t.Fatalf("the history is %s, want Illegal", res)
+	}
+	for _, c := range []struct {
+		name  string
+		calls []Call
+	}{
+		// A try of the key at another version cannot account for the success.
+		{"a retried success after a try of another request", []Call{
+			reg(0, 1),
+			unknown(assign(1, "a", 5, 2, 3, Result{})),
+			assign(1, "a", 1, 4, 5, Result{Code: "OK", Version: 2, Token: 1, Retried: true}),
+		}},
+		// The answer is still checked: STALE_SEQ must carry the vehicle's version.
+		{"a STALE_SEQ with a wrong version", []Call{
+			unknown(reg(0, 1)),
+			{Kind: Register, Vehicle: "v", Start: ms(2), End: ms(3), Result: Result{Code: "STALE_SEQ", Version: 7}},
+		}},
+	} {
+		if res := check(t, c.calls); res != porcupine.Illegal {
+			t.Errorf("%s: %s, want Illegal", c.name, res)
+		}
+	}
+}
+
+// Nothing is put back for a request that already succeeded.
+func TestMergeAfterASuccess(t *testing.T) {
+	calls := []Call{
+		reg(0, 1),
+		assign(1, "a", 1, 2, 3, ok(2, 1)),
+		unknown(assign(1, "a", 1, 4, 5, Result{})),
+		assign(1, "a", 1, 6, 7, Result{Code: "OK", Version: 2, Token: 1, Retried: true}),
+	}
+	if res := check(t, calls); res != porcupine.Ok {
+		t.Fatalf("the history is %s, want Ok", res)
 	}
 }

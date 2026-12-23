@@ -3398,20 +3398,27 @@ split by vehicle.
 
 A try with no result may have taken effect at any time after it started, or never. In
 Porcupine it ends at the end of time, and each such try multiplies the orders it must
-search. My first run had 347 of them; Porcupine did not finish in a minute and reached
-5 GB of memory. `linear.Merge` folds the tries of one key (and of one vehicle's
-registration) where a later answer settles them:
+search. My first run had 347 of them; Porcupine did not finish in a minute, and the test
+process reached 5 GB of memory. `linear.Merge` settles the tries that a later answer to
+the same request accounts for (the same kind, vehicle, key, client, expected version and
+token; a vehicle's registration tries count as one request):
 
-- a fresh success: the earlier tries changed nothing, and are dropped;
-- a retried success (or STALE_SEQ for a registration): exactly one earlier try
-  succeeded, between the first try's start and this answer; they become one call over
-  that time;
-- a refusal: no earlier try succeeded before it, and in the model none can succeed
-  after it (versions only rise, and a refused token stays refused), so they change
-  nothing wherever they are placed, and are dropped.
+- The earlier tries are dropped. Dropping a try with no result can only make the check
+  stricter: a history that is linearizable without it is linearizable with it, the try
+  placed last, where it changes nothing checked.
+- If the answer is a retried success (or STALE_SEQ for a registration) and the request
+  had no success before, one of the dropped tries succeeded, between the first one's
+  start and the answer's end. That success is put back as a call of its own over that
+  time, and the answer stays as recorded, still checked as a retry.
+- For CONFLICT, STALE_TOKEN and NOT_ACTIVE nothing is put back, and that is exact: no
+  earlier try succeeded before the answer (it would have been a retried success), and
+  in the model none can succeed after it (versions only rise, and a refused token stays
+  refused). NOT_FOUND would allow a later success, so dropping there could only cause a
+  false failure; the test never sees it.
 
-Only tries never settled stay open. In the runs so far, none were left after merging, and
-the check took milliseconds and about 220 MB.
+Only tries never answered stay open. In the runs so far, none were left after merging;
+the check itself took milliseconds, and the whole test process peaked at about 220 MB
+(maximum resident set size from `/usr/bin/time -v`).
 
 ### Known-bad inputs
 
@@ -3437,3 +3444,17 @@ the check took milliseconds and about 220 MB.
 - The `Merge` rule for refusals relies on the model's own rules, as noted above: if the
   real service let a refused key succeed later, the history would still be found
   illegal, because the model would refuse it at any point too.
+- Keys are taken to belong to one vehicle, as this test uses them. The state machine
+  keeps keys for the whole shard, so a history that reuses a key on another vehicle (as
+  a gateway trying one candidate after another would) is outside this model.
+
+### After the first review
+
+The first review found that `Merge` assumed every try of a key carried the same
+request, without checking it: a try at another expected version could have been folded
+into a success it could not have made. Tries are now grouped by the whole request. The
+answer of a settled request is kept as recorded instead of being rewritten, so its own
+version and retry mark are still checked, and nothing is put back for a request that had
+already succeeded. Registration now accepts STALE_SEQ, which an earlier try with no
+result can cause. The riders are stopped in a cleanup when the test ends early, and a
+Porcupine timeout is reported as a timeout.
