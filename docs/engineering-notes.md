@@ -3420,8 +3420,10 @@ TLC from the TLA+ tools v1.7.4 jar, SHA-256
 | `AssignNoVersionCheck.cfg` | the planted flaw: no version check | NoOrphan violated | 83 distinct, a 10-state trace |
 | `AssignEagerGiveUp.cfg` | a client that ends a ride request on any refusal | NoOrphan violated | 236 distinct, an 8-state trace |
 
-These are from runs of the uncommitted files just before this commit; the fault run on
-the PR's final commit, in `2026-12-23/proofs-tla2`, is the evidence. With 2 workers the
+These counts are from the fault runs' baselines, in `2026-12-23/proofs-tla2` and later
+folders: the last one, on the PR's final commit, is the evidence. Of the planted faults
+there, the ones in the spec's shard and client rules are caught; the four that are not
+are explained under "What the model does not cover". With 2 workers the
 "generated" count and the trace TLC prints first can differ between runs; the distinct
 count of a run that finishes does not.
 
@@ -3459,7 +3461,18 @@ behind, and is refused.
 - Raft itself: the shard is taken to be linearizable. The Porcupine check (open as PR
   #22, not yet on main) tests that claim on real histories.
 - Leases and their expiry, renew, the lease check on complete, offline vehicles, and
-  the `Current` read the failure test uses.
+  the `Current` read the failure test uses. Without expiry, **the fencing token is not
+  exercised**: the planted fault that drops the token check on complete is not caught.
+  Forgetting a key drops its requests still in flight, so no stale complete can arrive,
+  and only an expired lease would let a former holder act after the vehicle moved on.
+  For the same reason, dropping either guard on forgetting (the rider still waiting;
+  the key still assigned) breaks nothing here: the retention assumption alone covers
+  them. Modelling expiry is a follow-up; it also changes what OneHolder can promise,
+  since a former holder only learns of the expiry later.
+- Liveness. Only safety is checked. A request can always be delivered once more, so a
+  run with requests in flight never deadlocks, and the deadlock check guards only the
+  states with nothing in flight; the planted fault that removes forgetting altogether
+  is not caught.
 - A complete without a key: every complete here carries one.
 - Riders never abandon a request while waiting; only a refusal ends one.
 - Key reuse: a rider never sends a used key for a new request.
