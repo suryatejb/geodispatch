@@ -1,9 +1,17 @@
 version: v2
 modules:
   - path: api
+  # The replicas' internal service: linted and checked for breaking changes like the
+  # API, so that replicas of two versions can still talk during a rolling upgrade.
+  - path: internal/raftnode/proto
+  # etcd Raft's message definitions, an unchanged copy (third_party/etcd-raft/README.md).
+  # They are etcd's, not ours: not linted, and checked against the Go module instead.
+  - path: third_party/etcd-raft
 lint:
   use:
     - STANDARD
+  ignore:
+    - third_party/etcd-raft
 breaking:
   # WIRE_JSON: anything that stops an old and a new binary understanding each other's
   # messages fails. That is the promise rolling upgrades need (Phase 7). A field may
@@ -17,3 +25,5 @@ breaking:
     - WIRE_JSON
     - RPC_NO_DELETE
     - PACKAGE_SERVICE_NO_DELETE
+  ignore:
+    - third_party/etcd-raft

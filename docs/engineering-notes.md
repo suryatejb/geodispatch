@@ -3092,3 +3092,45 @@ not been made yet.
 - A snapshot larger than `MaxMessage` will need its own streamed transfer.
 - TLS between replicas, before any deployment off one machine.
 - The shard in the marker's ID, with sharding.
+
+## 2026-12-23: the replicas' service in a .proto file
+
+The replicas sent Raft's messages to each other through a gRPC service written by hand
+in Go (a hand-made service description, with an empty reply). I asked for it to move
+into a `.proto` file under an internal package, with buf's lint and breaking-change
+checks, like the public API. An AI tool made the change; I have not reviewed it.
+
+### What changed
+
+- `internal/raftnode/proto/geodispatch/raftnode/v1/transport.proto`: the service
+  `RaftService` with one client-streaming call, `Send(stream SendRequest) returns
+  (SendResponse)`. Each `SendRequest` holds one Raft message (`raftpb.Message`). The Go
+  code is generated beside it, from its own template (`buf.gen.raftnode.yaml`), since
+  `buf.gen.yaml` writes under `api/`.
+- **The wire changes.** The stream used to carry `raftpb.Message` itself and reply with
+  `google.protobuf.Empty`; now each message is wrapped in a `SendRequest`, and the reply
+  is `SendResponse`. buf's STANDARD lint requires a request and a response message of
+  their own for each call, which keeps room to add fields later without changing the
+  call. A replica of the old build and one of the new can't talk. Nothing is deployed,
+  so nothing breaks; from now on the breaking check guards this service too.
+- `third_party/etcd-raft/raft.proto`: an unchanged copy of etcd Raft's own message
+  definitions, which the service imports. It is etcd's, so it is not linted or checked
+  for breaking changes; `tools/check-vendored.sh` checks that it is the file in the etcd
+  Raft module go.mod requires, so the schema buf checks is the one on the wire. The Go
+  code for those messages still comes from that module.
+- The transport's Go code uses the generated service: the server embeds the generated
+  "unimplemented" server, and drops a request without a message or with a message for
+  another replica, as before. `MaxMessage` already had room for the wrapper's few bytes;
+  the largest-entry test sends through it.
+
+### The checks
+
+- `buf lint` covers both modules of our own.
+- `tools/check-breaking.sh` compares each module with the same module in the base
+  commit, since buf can't compare a workspace of three modules with one of one. Before
+  that, it proves for each module that the comparison fails when a field is deleted. A
+  module the base doesn't have is accepted only if it never existed in its history.
+- `tools/check-generated.sh` regenerates both modules' code and fails on any difference
+  or on a generated file without its `.proto`.
+- `tools/check-vendored.sh` compares the copy of `raft.proto` with the module's, after
+  checking that a changed copy is refused.

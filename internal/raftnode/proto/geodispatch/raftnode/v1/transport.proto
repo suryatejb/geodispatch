@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package geodispatch.raftnode.v1;
+
+// etcd Raft's own messages, from the copy in third_party/etcd-raft, which
+// tools/check-vendored.sh keeps equal to the one in the Go module go.mod names.
+import "raft.proto";
+
+option go_package = "github.com/suryatejb/geodispatch/internal/raftnode/proto/geodispatch/raftnode/v1;raftnodev1";
+
+// RaftService carries Raft's messages between the replicas of one group. It is
+// internal to a group and not part of the API in api/: only replicas call it.
+service RaftService {
+  // Send streams messages from one replica to another, in order. The receiver
+  // steps each message addressed to it and drops any other. It answers once, when
+  // the sender closes the stream; until then nothing comes back.
+  rpc Send(stream SendRequest) returns (SendResponse);
+}
+
+// SendRequest is one of Raft's messages.
+message SendRequest {
+  raftpb.Message message = 1;
+}
+
+// SendResponse is empty: the sender learns nothing per message, as Raft expects
+// of its transport.
+message SendResponse {}
