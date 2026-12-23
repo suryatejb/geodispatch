@@ -4131,3 +4131,43 @@ Open, not merged, when the session stopped:
 
 Not done: the Phase 1 measurements. They need batching, the metrics and the load
 generator on main first, since I measure only from main.
+
+## 2026-12-23: what a replica that loses its leader shows
+
+An AI tool wrote this, and I have not reviewed it.
+
+On CI, the failure test failed with the lagging replica's write dropped 164 times in
+20 s, "proposal dropped (no leader?)", after it had installed its snapshot. Raft drops
+a proposal on a replica that knows no leader: one that is a candidate, or a
+pre-candidate, or that has not yet heard from a leader in its term. So for 20 s the
+lagging replica did not hear from the leader, and the run printed nothing to say why. I
+decided that this is a liveness problem first, and asked for the runner to show it:
+term and leader changes, elections, dropped proposals with their reasons, and log sync
+times. Before anything else is changed, the test has to show them.
+
+The replica already logs each term, each new leader, and each leader that stops being
+one. It now also logs:
+
+- a log write and sync (one Ready's) that took longer than a tick;
+- a gap of more than two ticks between two ticks, which means Raft's clock fell behind:
+  the loop was busy, or the machine was, and the election timeout and the heartbeats
+  are counted in ticks;
+- a proposal Raft dropped, with the replica's state, the leader it knows and its term.
+
+Each kind is logged at most once a second, and a later line says how many it left out
+and the longest of them, so a replica that is starved does not also flood its output.
+`assignd -raft-log` adds etcd Raft's own log, each line prefixed `raft <id>:`, which
+names every election, vote and pre-vote, and why a proposal was dropped. It is off by
+default. The failure test starts its replicas with it, and when it fails it prints the
+last 400 lines each replica wrote since its last start.
+
+- `TestSlowSyncsAndLateTicksAreLogged`: with every log sync 5 ticks slower for 2.5 s of
+  updates, each replica logs both kinds, at most once a second (the first, then one a
+  second), and some line says how many it left out.
+- `TestADroppedProposalIsLogged`: a leader left alone steps down (CheckQuorum); 20
+  proposals on it are dropped, and give one line (two at most) naming its state,
+  leader 0, and its term.
+- `TestRaftLogIsWrittenOnlyWhenAsked`: the replica started with `-raft-log` writes
+  Raft's own lines, and the two without it do not.
+- Planted faults, each run three times from a clean clone, are in the pull request's
+  description.

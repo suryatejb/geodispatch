@@ -51,6 +51,7 @@ type options struct {
 	tick, expireEvery time.Duration
 	snapshotEvery     uint64
 	keepEntries       uint64
+	raftLog           bool
 }
 
 func defineFlags(fs *flag.FlagSet) *options {
@@ -65,6 +66,7 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.DurationVar(&o.expireEvery, "expire-every", time.Second, "how often the leader ends leases that were not renewed")
 	fs.Uint64Var(&o.snapshotEvery, "snapshot-every", 0, "Raft entries applied between snapshots of the state machine (0: 10,000)")
 	fs.Uint64Var(&o.keepEntries, "keep-entries", 0, "entries before a snapshot kept in memory for a follower a little behind (0: 5,000)")
+	fs.BoolVar(&o.raftLog, "raft-log", false, "write etcd Raft's own log to standard error: elections, votes, and why a proposal was dropped")
 	return o
 }
 
@@ -208,11 +210,15 @@ func run(ctx context.Context, o options) int {
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	tr := raftnode.NewGRPCTransport(others)
 	defer tr.Close()
+	var raftLog *log.Logger // nil: raftnode discards Raft's own log
+	if o.raftLog {
+		raftLog = log.New(os.Stderr, fmt.Sprintf("raft %d: ", o.id), log.LstdFlags|log.Lmicroseconds)
+	}
 	n, err := raftnode.Start(raftnode.Config{
 		ID: o.id, Peers: ids, New: o.isNew, LogDir: logDir, StateDir: stateDir,
 		FS: logFS(wal.OS{}), Rules: assign.DefaultConfig, Transport: tr,
 		Tick: o.tick, ExpireEvery: o.expireEvery, Logf: logf,
-		SnapshotEvery: o.snapshotEvery, KeepEntries: o.keepEntries,
+		SnapshotEvery: o.snapshotEvery, KeepEntries: o.keepEntries, RaftLog: raftLog,
 	})
 	if err != nil {
 		logf("%v", err)

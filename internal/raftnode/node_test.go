@@ -59,6 +59,15 @@ type cluster struct {
 	// 0: the defaults. wrap, if set, wraps each replica's transport.
 	snapshotEvery, keepEntries uint64
 	wrap                       func(Transport) Transport
+	logf                       func(format string, args ...any) // the replicas' Logf; nil: t.Logf
+}
+
+// logfOrT is the replicas' Logf: c.logf, or the test's log.
+func (c *cluster) logfOrT() func(format string, args ...any) {
+	if c.logf != nil {
+		return c.logf
+	}
+	return c.t.Logf
 }
 
 // newCluster starts three new replicas. expire is how often the leader proposes an
@@ -105,7 +114,7 @@ func (c *cluster) config(id uint64, isNew bool) Config {
 	}
 	return Config{ID: id, Peers: c.ids, New: isNew, LogDir: filepath.Join(c.dirs[id], "wal"),
 		StateDir: filepath.Join(c.dirs[id], "state"), FS: c.fs[id], Rules: c.rules, Transport: tr,
-		Tick: testTick, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.t.Logf,
+		Tick: testTick, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.logfOrT(),
 		SnapshotEvery: c.snapshotEvery, KeepEntries: c.keepEntries}
 }
 

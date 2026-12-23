@@ -247,6 +247,18 @@ func cycle(s *shard, rec *history.Recorder, client int, vehicle string, version 
 // waiting for one.)
 const lagWrites = 2000
 
+// dumpLines is how much of each replica's output a failed run prints.
+const dumpLines = 400
+
+// lastLines returns the last n lines of s.
+func lastLines(s string, n int) string {
+	lines := strings.SplitAfter(s, "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "")
+}
+
 // answered counts the operations the shard answered.
 func answered(rec *history.Recorder) int {
 	n := 0
@@ -269,8 +281,17 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	// snapshot; it then has a little time to take the entries after it before the next
 	// one. (With 5 kept, under -race on 2 CPUs, it installed snapshot after snapshot, 52
 	// in 15 s, and never caught up.)
-	flags := []string{"-snapshot-every", snapEvery, "-keep-entries", "100"}
+	// -raft-log adds etcd Raft's own log (elections, votes, and why each proposal was
+	// dropped) to each replica's output, which a failure prints.
+	flags := []string{"-snapshot-every", snapEvery, "-keep-entries", "100", "-raft-log"}
 	rs := group(t, 3)
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, r := range rs {
+				t.Logf("replica %d's output since its last start, the last %d lines:\n%s", r.id, dumpLines, lastLines(r.out.String(), dumpLines))
+			}
+		}
+	})
 	for _, r := range rs {
 		r.start(t, append([]string{"-new"}, flags...)...)
 	}
@@ -495,6 +516,31 @@ func saveReport(t *testing.T, name string, run history.Run, rep history.Report) 
 // The failure test relies on the step-down line: a leader that loses its majority
 // (CheckQuorum) must log that it stopped leading. Both followers are killed, and the
 // leader must say so within a few election timeouts.
+// -raft-log adds etcd Raft's own log to the replica's output, each line naming the
+// replica; without it, there is none.
+func TestRaftLogIsWrittenOnlyWhenAsked(t *testing.T) {
+	rs := group(t, 3)
+	rs[0].start(t, "-new", "-raft-log")
+	for _, r := range rs[1:] {
+		r.start(t, "-new")
+	}
+	waitFor(t, "a leader", 15*time.Second, func() bool { id, _ := leaderNow(t, rs); return id != 0 })
+	asked := fmt.Sprintf("raft %d: ", rs[0].id)
+	waitFor(t, "Raft's own log in the output of the replica started with -raft-log", 10*time.Second, func() bool {
+		for _, l := range strings.Split(rs[0].out.String(), "\n") {
+			if strings.Contains(l, asked) && strings.Contains(l, "became ") {
+				return true
+			}
+		}
+		return false
+	})
+	for _, r := range rs[1:] {
+		if out := r.out.String(); strings.Contains(out, fmt.Sprintf("raft %d: ", r.id)) || strings.Contains(out, "became ") {
+			t.Errorf("replica %d, started without -raft-log, wrote Raft's own log:\n%s", r.id, out)
+		}
+	}
+}
+
 func TestStepDownIsLogged(t *testing.T) {
 	rs := group(t, 3)
 	for _, r := range rs {

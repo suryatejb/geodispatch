@@ -145,6 +145,36 @@ type Node struct {
 	maxEntry int // the largest entry proposed: wal.MaxEntryData, lowered by tests
 
 	lead, term uint64 // as of the last Ready: a change ends the waiting proposals
+
+	// What a replica that loses its leader under load needs to show: ticks that came
+	// late (the loop was busy, or the machine was), log writes slower than a tick, and
+	// proposals Raft dropped. Each is logged at most once a second.
+	lastTick                    time.Time
+	lateTicks, slowSyncs, drops rateLine
+}
+
+// rateLine logs one kind of event at most once a second, saying how many were left out
+// since its last line and the longest of them.
+type rateLine struct {
+	last   time.Time
+	missed int
+	worst  time.Duration
+}
+
+// note records an event that took d, and returns the suffix of its line, or false if
+// the line is left out.
+func (r *rateLine) note(now time.Time, d time.Duration) (string, bool) {
+	r.worst = max(r.worst, d)
+	if !r.last.IsZero() && now.Sub(r.last) < time.Second {
+		r.missed++
+		return "", false
+	}
+	suffix := ""
+	if r.missed > 0 {
+		suffix = fmt.Sprintf("; %d more since the last such line, the longest %v", r.missed, r.worst)
+	}
+	r.last, r.missed, r.worst = now, 0, 0
+	return suffix, true
 }
 
 type proposal struct {
@@ -505,7 +535,16 @@ func (n *Node) run() {
 		select {
 		case <-n.stopc:
 			return
-		case <-tick.C:
+		case now := <-tick.C:
+			// The ticker drops the ticks a busy loop misses, so a gap of more than two
+			// ticks means Raft's clock fell behind: the election timeout and the
+			// heartbeats are counted in ticks.
+			if gap := now.Sub(n.lastTick); !n.lastTick.IsZero() && gap > 2*n.cfg.Tick {
+				if suffix, ok := n.lateTicks.note(now, gap); ok {
+					n.cfg.Logf("replica %d: %v between two ticks (the tick is %v)%s", n.cfg.ID, gap.Round(time.Millisecond), n.cfg.Tick, suffix)
+				}
+			}
+			n.lastTick = now
 			n.rn.Tick()
 		case <-expire.C:
 			n.forget()
@@ -548,8 +587,14 @@ func (n *Node) ready() error {
 			return err
 		}
 	}
+	began := time.Now()
 	if err := n.st.Persist(rd); err != nil {
 		return err
+	}
+	if took := time.Since(began); took > n.cfg.Tick {
+		if suffix, ok := n.slowSyncs.note(time.Now(), took); ok {
+			n.cfg.Logf("replica %d: a log write and sync took %v (the tick is %v)%s", n.cfg.ID, took.Round(time.Millisecond), n.cfg.Tick, suffix)
+		}
 	}
 	if restored != nil {
 		md := rd.Snapshot.GetMetadata()
@@ -756,6 +801,10 @@ func (n *Node) propose(p *proposal) {
 		return
 	}
 	if err := n.rn.Propose(data); err != nil {
+		if suffix, ok := n.drops.note(time.Now(), 0); ok {
+			s := n.rn.BasicStatus()
+			n.cfg.Logf("replica %d dropped a proposal: %v (as %v, leader %d, term %d)%s", n.cfg.ID, err, s.RaftState, s.Lead, s.Term, suffix)
+		}
 		p.reply(assign.Result{}, fmt.Errorf("%w: %w", ErrDropped, err))
 		return
 	}
