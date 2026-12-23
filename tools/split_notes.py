@@ -10,15 +10,21 @@
 #   - each dated section is in a file of its own, listed in the old order: the list's
 #     n-th entry has the n-th section's date, title and file name, and that file holds
 #     exactly that section (one dated heading, every line of it, nothing else), with only
-#     the "../" added to relative link targets, none of which is inside code;
+#     the "../" added to relative link targets, none of which is inside a fenced block
+#     (``` or ~~~, indented or not) or inline code; a code block marked only by a
+#     four-space indent is not recognised;
+#   - each entry listed after the moved ones (a newer file) holds one dated heading, the
+#     one its list line names, that is not a moved section's, and holds no moved section
+#     or moved section's heading, so no old section is in two files;
 #   - every file in docs/notes/ is listed, and none twice;
 #   - and, as a last check, the old file rebuilt from the header and the moved files is
-#     the same, byte for byte.
-#   Entries listed after the moved ones (newer files) are reported, not checked.
-# The move was made from c185dd1's notes, in the commit that added docs/notes/. To check
-# it again, in a worktree at that commit (later entries and edits are not part of it):
-#   C=$(git log --diff-filter=A --format=%h -1 -- docs/notes/2026-12-20-phase-0-foundations.md)
-#   git worktree add /tmp/split-check "$C" && cd /tmp/split-check
+#     the same, byte for byte. The checks above imply this one, so no planted fault can
+#     reach it alone; it stays as a second, independent way of saying the same.
+# The move was made from c185dd1's notes, in pull request #36. To check it again, with
+# that pull request's last commit and its own copy of this script (later entries and
+# edits are not part of it):
+#   M=$(git log --merges --grep='^Merge pull request #36 ' --format=%H -1 main)
+#   git worktree add /tmp/split-check "$M^2" && cd /tmp/split-check
 #   git show c185dd1:docs/engineering-notes.md > /tmp/old-notes.md
 #   python3 tools/split_notes.py . prove /tmp/old-notes.md
 # In that commit, the list's last line (the evening entry of 2026-12-23) was added by hand.
@@ -82,7 +88,7 @@ def in_code(lines):
     """How many link rewrites fall inside a fenced block or inline code."""
     n, fence = 0, False
     for ln in lines:
-        if ln.startswith("```"):
+        if ln.lstrip().startswith(("```", "~~~")):
             fence = not fence
             continue
         for m in LINK.finditer(ln):
@@ -186,27 +192,50 @@ def prove(repo, old):
         code += in_code(body)
     if code:
         bad.append(f"{code} link rewrites fall inside code, where they are not links")
+    old_keys = {(d, t) for d, t, _ in old_secs}
+    old_heads = {b[0] for _, _, b in old_secs}
+    old_texts = {moved_text(old_secs, i) for i in range(len(old_secs))}
+    for m in items[len(old_secs):]:
+        date, title, name = m.group(1), m.group(2), m.group(3)
+        p = os.path.join(notes, name)
+        if not os.path.exists(p):
+            bad.append(f"added entry {name}: no file")
+            continue
+        c = read(p)
+        _, own = sections(c.split("\n"))
+        if len(own) != 1:
+            bad.append(f"added {name} holds {len(own)} dated headings, not 1")
+        elif own[0][:2] != (date, title):
+            bad.append(f"added {name}: its heading names {own[0][:2]}, its list line {(date, title)}")
+        if (date, title) in old_keys:
+            bad.append(f"added {name} has the date and title of a moved section")
+        if c in old_texts or any(ln in old_heads for ln in c.split("\n")):
+            bad.append(f"added {name} holds a moved section or a moved section's heading")
     unlisted = [f for f in sorted(os.listdir(notes)) if f not in names]
     if unlisted:
         bad.append(f"files in docs/notes not listed: {unlisted}")
     moved, added = names[:len(old_secs)], names[len(old_secs):]
     rebuilt = "\n".join(new[:k]) + "\n"
-    for n in moved:
-        if os.path.exists(os.path.join(notes, n)):
-            rebuilt += "\n".join(shallower(ln) for ln in read(os.path.join(notes, n)).split("\n"))
+    try:
+        for n in moved:
+            if os.path.exists(os.path.join(notes, n)):
+                rebuilt += "\n".join(shallower(ln) for ln in read(os.path.join(notes, n)).split("\n"))
+    except AssertionError as e:
+        bad.append(f"a moved file has a relative link without the added \"../\": {e}")
+        rebuilt = want  # the rebuild cannot be made; the problem is reported above
     if rebuilt != want:
         a, b = rebuilt.split("\n"), want.split("\n")
         i = next((i for i in range(min(len(a), len(b))) if a[i] != b[i]), min(len(a), len(b)))
         bad.append(f"DIFFERENT at line {i + 1}: rebuilt {a[i:i+1]} old {b[i:i+1]} (lengths {len(a)}, {len(b)})")
     print(f"old file: {len(old_secs)} sections, {len(want.split(chr(10)))} lines, {len(want.encode())} bytes; "
-          f"entries listed after them (not checked): {added}")
+          f"entries listed after them: {added}")
     for b in bad:
         print("PROBLEM:", b)
     if bad:
         sys.exit(1)
     print(f"IDENTICAL: each of the {len(old_secs)} sections is its own file, listed in order with its "
           "date and title, holding that section alone with only the links' added \"../\"; the old file "
-          "is rebuilt byte for byte")
+          "is rebuilt byte for byte; each entry after them holds one new dated entry of its own")
 
 
 if __name__ == "__main__":

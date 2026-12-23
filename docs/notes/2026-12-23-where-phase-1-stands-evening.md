@@ -1,23 +1,20 @@
 ## 2026-12-23: where Phase 1 stands, evening
 
 An AI tool did this work while I was away, and I have not reviewed it. It covers two of
-its working blocks: the first stopped early, at the tool's usage limit; the second
-followed after a pause. The AI tool wrote this entry in the second block, and adds to it
-as work merges.
+its working blocks, the second after a pause. The AI tool wrote this entry in the second
+block and added to it as work merged.
 
 ### Merged since "where Phase 1 stands, day"
 
-Each after automated review, without my review; each pull request's description records
-its reviews and planted faults:
+Each after automated review, without my review:
 
 - **#31**, replica test ports below the ephemeral range.
 - **#33**, the day's notes.
 - **#34**, the lagging-snapshot test's 101 commands: the cause and the fix are in its
   notes, "the lagging-snapshot test's 101 commands".
 - **#32**, the assignment load generator (its notes: "an assignment load generator").
-- **#35**, nits that the last allowed reviews of #32 and #34 left open.
-- **#23**, the TLA+ model of the assign protocol. Its last full review found two claims
-  in its notes that no run backed. A check of the model
+- **#35**, review follow-ups (branch `review-followups`).
+- **#23**, the TLA+ model of the assign protocol. A check of two claims in its notes
   (`evidence/2026-12-23/tla-token-1e4459e-20261223T1911Z`) showed both were false: with
   the fencing token's check removed from complete, NoLostAck breaks in
   `AssignTwoGroupsSettleOneRider.cfg` too, not only in `Assign.cfg`; and turning stale
@@ -29,8 +26,10 @@ its reviews and planted faults:
 
 - **Why the failure test (#21) failed on the CI runner in two runs** (commits 1a26494
   and a707793): the test's own one-minute limit on each replica process killed replicas
-  while the test was still running; in the second, a replica's last line came 59.9 s
-  after it started (`evidence/2026-12-23/ci-fail-logs-20261223T1853Z`). #21 raises the
+  while the test was still running. In a707793, a replica's last line came 59.9 s after
+  it started, at the limit; in 1a26494, whose run had no status lines, this is inferred
+  from the timing, which matches to the second
+  (`evidence/2026-12-23/ci-fail-logs-20261223T1853Z`). #21 raises the
   limit and makes a replica killed by it fail the test, saying so; its notes, on its
   branch until it merges, give the details and what those runs leave unexplained.
 - **A one-off failure of `TestAbandonedProposalsAreForgotten`** in #21's CI run of
@@ -39,9 +38,9 @@ its reviews and planted faults:
   be lost. The likely course, inferred and not reproduced: the follower, whose link to
   the first leader only was cut, forwarded to the new leader over a working link. 100
   runs under load on #21's commit and 100 on main all passed: the failure did not
-  reproduce on my laptop (`evidence/2026-12-23/flake-abandoned-load-*`). The fix is #37,
-  which cuts the follower's links to every other replica and adds a test that moves the
-  leadership every run.
+  reproduce on my laptop (`evidence/2026-12-23/flake-abandoned-load-*`). #37, open, is
+  meant to rule that course out: it cuts the follower's links to every other replica
+  (its description gives the details). What made the leader change is not known.
 - **The transport test that sends its largest entry once** (a suspected flake): a run of
   up to 500 repetitions under load hit the test binary's time limit with no failure, and
   how many repetitions finished was not recorded
@@ -56,6 +55,11 @@ its reviews and planted faults:
 - **#25, using less of GitHub Actions**: its last allowed review found a blocker.
 - **#30, the replica metrics**: its last allowed review found a should-fix item; the fix
   has not been reviewed.
+- **Unplanned leader changes in the `internal/raftnode` tests in CI.** On #36's first CI
+  attempt on 2457589, which changed no Go code, `TestReplicasAgree` failed on a leader
+  change and `TestAProposalCoveredByASnapshotIsAnswered` on a replica's term moving from
+  2 to 4; one rerun of the failed job, with nothing changed, passed
+  (`evidence/2026-12-23/ci-36-attempt1-2457589-20261223T2233Z`). The cause is not known.
 
 ### The notes themselves
 
