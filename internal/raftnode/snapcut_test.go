@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/suryatejb/geodispatch/internal/assign"
+	raftnodev1 "github.com/suryatejb/geodispatch/internal/raftnode/proto/geodispatch/raftnode/v1"
 )
 
 // cutEvery runs step once for each write it makes, with the power cut after that
@@ -184,7 +185,8 @@ func TestPowerCutDuringTakeSnapshot(t *testing.T) {
 }
 
 // The largest snapshot a replica takes fits in one message of the transport, with every
-// other field of the message and of its metadata at its largest.
+// other field of the message and of its metadata at its largest, in the SendRequest
+// that carries it on the wire.
 func TestLargestSnapshotFitsAMessage(t *testing.T) {
 	big := proto.Uint64(math.MaxUint64)
 	ids := make([]uint64, 9)
@@ -195,7 +197,7 @@ func TestLargestSnapshotFitsAMessage(t *testing.T) {
 		Reject: proto.Bool(true), RejectHint: big,
 		Snapshot: &pb.Snapshot{Data: make([]byte, maxSnapshot), Metadata: &pb.SnapshotMetadata{Index: big, Term: big,
 			ConfState: &pb.ConfState{Voters: ids, Learners: ids, VotersOutgoing: ids, LearnersNext: ids, AutoLeave: proto.Bool(true)}}}}
-	if n := proto.Size(m); n > MaxMessage {
-		t.Fatalf("a message with the largest snapshot has %d bytes, over MaxMessage (%d)", n, MaxMessage)
+	if n := proto.Size(&raftnodev1.SendRequest{Message: m}); n > MaxMessage {
+		t.Fatalf("a request with the largest snapshot has %d bytes, over MaxMessage (%d)", n, MaxMessage)
 	}
 }
