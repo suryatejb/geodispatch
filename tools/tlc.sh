@@ -1,12 +1,17 @@
 #!/bin/bash
 # tlc.sh <jar> <config> [expect-violation <invariant>]: check spec/Assign.tla with TLC.
 # The jar is TLA+ tools v1.7.4, checked against its SHA-256 before it runs. TLC runs
-# with at most 2 GB of heap and 2 workers, for at most 30 minutes.
+# with at most 2 GB of heap and 2 workers, for at most 10 minutes (the CI job allows 15).
 #
-# Without "expect-violation", TLC must finish with no error. With it, TLC must stop on
-# the named invariant: the run that shows a planted flaw is found.
+# Without "expect-violation", TLC must finish and report no error. With it, TLC must
+# stop on the named invariant, and on that one: the run that shows a planted flaw is
+# found for the reason it was planted.
 set -euo pipefail
-jar=$1 cfg=$2
+jar=$(realpath "$1") cfg=$2
+want=""
+if [ "${3:-}" = expect-violation ]; then
+  want=${4:?expect-violation needs the invariant TLC must report}
+fi
 want_sha=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 got_sha=$(sha256sum "$jar" | cut -d' ' -f1)
 if [ "$got_sha" != "$want_sha" ]; then
@@ -17,19 +22,19 @@ cd "$(dirname "$0")/../spec"
 meta=$(mktemp -d)
 trap 'rm -rf "$meta"' EXIT
 set +e
-timeout 1800 java -Xmx2g -XX:+UseParallelGC -jar "$jar" -workers 2 -metadir "$meta" -config "$cfg" Assign.tla
-status=$?
+timeout 600 java -Xmx2g -XX:+UseParallelGC -jar "$jar" -workers 2 -metadir "$meta/states" -config "$cfg" Assign.tla | tee "$meta/out"
+status=${PIPESTATUS[0]}
 set -e
-if [ "${3:-}" = expect-violation ]; then
-  # TLC exits with 12 when an invariant is violated.
-  if [ $status -ne 12 ]; then
-    echo "tlc.sh: TLC exited with $status; a violation of $4 was expected" >&2
+if [ -n "$want" ]; then
+  # TLC exits with 12 when an invariant is violated; the message names which.
+  if [ "$status" -ne 12 ] || ! grep -qF "Invariant $want is violated." "$meta/out"; then
+    echo "tlc.sh: TLC exited with $status, without reporting $want violated; that violation was expected" >&2
     exit 1
   fi
-  echo "tlc.sh: TLC found the planted flaw ($4 violated), as it must"
+  echo "tlc.sh: TLC found the planted flaw ($want violated), as it must"
   exit 0
 fi
-if [ $status -ne 0 ]; then
-  echo "tlc.sh: TLC exited with $status" >&2
+if [ "$status" -ne 0 ] || ! grep -qF "Model checking completed. No error has been found." "$meta/out"; then
+  echo "tlc.sh: TLC exited with $status, or did not report finishing with no error" >&2
   exit 1
 fi

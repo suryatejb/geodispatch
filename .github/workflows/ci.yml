@@ -22,7 +22,7 @@
 #
 # Actions are pinned to commit SHAs. Go comes from .github/actions/go, at the version in
 # go.mod, checked against tools/go.sha256. Other tools come from tools/install-tools.sh,
-# which pins their versions and checksums.
+# which pins their versions and checksums; the TLA+ tools jar's checksum is in tools/tlc.sh.
 name: CI
 
 # Every pull request, whatever its base: stacked pull requests don't target main.
@@ -156,13 +156,20 @@ jobs:
           persist-credentials: false
       - name: TLA+ tools
         run: |
-          curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
-          # The runner image has Java 21; tools/tlc.sh checks the jar's SHA-256.
-          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          # The runner image has Java 21 (fail if it has gone); tools/tlc.sh checks the
+          # jar's SHA-256, which is pinned there rather than in tools/install-tools.sh.
+          echo "${JAVA_HOME_21_X64:?no Java 21 on this runner}/bin" >> "$GITHUB_PATH"
+      - name: Java version
+        run: java -version 2>&1 | tee /dev/stderr | grep -q 'version "21'
+      - name: The protocol as built, two vehicles, has no violation
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoVehicles.cfg
       - name: The protocol as built has no violation
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" Assign.cfg
       - name: The planted flaw is found
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignNoVersionCheck.cfg expect-violation NoOrphan
+      - name: A client that gives up on the first refusal is found unsafe
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignEagerGiveUp.cfg expect-violation NoOrphan
 
   lint:
     name: Go lint

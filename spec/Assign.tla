@@ -20,10 +20,16 @@
 (*                                                                        *)
 (* CheckVersion = FALSE is the planted flaw: an assign that does not      *)
 (* check the expected version. TLC must find it breaking NoOrphan.        *)
+(*                                                                        *)
+(* EagerGiveUp = TRUE is a rider that ends a ride request on a refusal    *)
+(* even after trying more than one candidate. TLC found that it breaks    *)
+(* NoOrphan: an earlier candidate's try, still in the network, can commit *)
+(* after the rider has given up. As built, a rider ends a request on a    *)
+(* refusal only when it has tried one candidate.                          *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
-CONSTANTS Riders, Vehicles, MaxKeys, CheckVersion, NoRider, NoVehicle
+CONSTANTS Riders, Vehicles, MaxKeys, CheckVersion, EagerGiveUp, NoRider, NoVehicle
 
 NoKey == <<NoRider, 0>>
 
@@ -42,18 +48,30 @@ Init ==
     /\ msgs = {}
     /\ replies = {}
     /\ rider = [r \in Riders |-> [pc |-> "idle", n |-> 0, v |-> NoVehicle, akey |-> NoKey, ckey |-> NoKey,
-                                  tok |-> 0, known |-> [v \in Vehicles |-> 1]]]
+                                  tok |-> 0, known |-> [v \in Vehicles |-> 1], tried |-> {}]]
 
 -----------------------------------------------------------------------------
 (* Riders *)
 
-\* A rider asks for a vehicle at the version it last saw, with a new key.
+\* A rider starts a ride request: it asks for a vehicle at the version it last saw,
+\* with a new key. The key stays the request's while it tries one candidate after
+\* another (TryNext).
 StartAssign(r, v) ==
     /\ rider[r].pc = "idle"
     /\ rider[r].n < MaxKeys
     /\ LET k == <<r, rider[r].n + 1>>
        IN /\ msgs' = msgs \cup {[type |-> "assign", key |-> k, rider |-> r, v |-> v, exp |-> rider[r].known[v], tok |-> 0]}
-          /\ rider' = [rider EXCEPT ![r].pc = "assigning", ![r].n = @ + 1, ![r].v = v, ![r].akey = k]
+          /\ rider' = [rider EXCEPT ![r].pc = "assigning", ![r].n = @ + 1, ![r].v = v, ![r].akey = k, ![r].tried = {v}]
+    /\ UNCHANGED <<veh, remembered, replies>>
+
+\* A rider waiting on one candidate gives up on it (its call timed out, say) and asks
+\* for another vehicle with the same key, as the ride request does in the outline's
+\* flow. If the first assign did take effect, the key brings that assignment back.
+TryNext(r, v) ==
+    /\ rider[r].pc = "assigning"
+    /\ v # rider[r].v
+    /\ msgs' = msgs \cup {[type |-> "assign", key |-> rider[r].akey, rider |-> r, v |-> v, exp |-> rider[r].known[v], tok |-> 0]}
+    /\ rider' = [rider EXCEPT ![r].v = v, ![r].tried = @ \cup {v}]
     /\ UNCHANGED <<veh, remembered, replies>>
 
 \* A rider holding a vehicle ends the ride, with a new key and its token.
@@ -66,15 +84,20 @@ StartComplete(r) ==
     /\ UNCHANGED <<veh, remembered, replies>>
 
 \* A rider takes a reply to the call it is waiting on; replies to other keys are
-\* ignored.
+\* ignored. A success, for whichever vehicle it names, is the ride's vehicle. A refusal
+\* of the candidate it is trying now ends the request only if that is the one
+\* candidate it tried: with more, the key may yet succeed on another, so the rider goes
+\* on waiting or tries another. Any refusal updates the version it knows.
 Receive(r, p) ==
     /\ p \in replies
     /\ \/ /\ rider[r].pc = "assigning" /\ p.key = rider[r].akey
           /\ IF p.res.code = "ok"
-                THEN rider' = [rider EXCEPT ![r].pc = "holding", ![r].tok = p.res.tok,
-                                            ![r].known[rider[r].v] = p.res.ver]
-                ELSE rider' = [rider EXCEPT ![r].pc = "idle", ![r].v = NoVehicle,
-                                            ![r].known[rider[r].v] = p.res.ver]
+                THEN rider' = [rider EXCEPT ![r].pc = "holding", ![r].v = p.res.v, ![r].tok = p.res.tok,
+                                            ![r].known[p.res.v] = p.res.ver]
+                ELSE IF p.res.v = rider[r].v /\ (EagerGiveUp \/ rider[r].tried = {p.res.v})
+                        THEN rider' = [rider EXCEPT ![r].pc = "idle", ![r].v = NoVehicle,
+                                                    ![r].known[p.res.v] = p.res.ver]
+                        ELSE rider' = [rider EXCEPT ![r].known[p.res.v] = p.res.ver]
        \/ /\ rider[r].pc = "completing" /\ p.key = rider[r].ckey
           /\ rider' = [rider EXCEPT ![r].pc = "idle", ![r].v = NoVehicle, ![r].tok = 0,
                                     ![r].known[rider[r].v] = p.res.ver]
@@ -95,33 +118,53 @@ Deliver(m) ==
           ELSE LET w == veh[m.v] IN
                IF m.type = "assign"
                   THEN IF w.avail /\ (CheckVersion => w.ver = m.exp)
-                          THEN LET res == [code |-> "ok", ver |-> w.ver + 1, tok |-> w.tok + 1]
+                          THEN LET res == [code |-> "ok", v |-> m.v, ver |-> w.ver + 1, tok |-> w.tok + 1]
                                IN /\ veh' = [veh EXCEPT ![m.v] = [avail |-> FALSE, ver |-> w.ver + 1, tok |-> w.tok + 1,
                                                                    holder |-> m.rider, key |-> m.key]]
                                   /\ remembered' = remembered \cup {[key |-> m.key, res |-> res]}
                                   /\ Reply(m.key, res)
-                          ELSE /\ Reply(m.key, [code |-> "conflict", ver |-> w.ver, tok |-> 0])
+                          ELSE /\ Reply(m.key, [code |-> "conflict", v |-> m.v, ver |-> w.ver, tok |-> 0])
                                /\ UNCHANGED <<veh, remembered>>
                   ELSE IF ~w.avail /\ w.tok = m.tok
-                          THEN LET res == [code |-> "ok", ver |-> w.ver + 1, tok |-> m.tok]
+                          THEN LET res == [code |-> "ok", v |-> m.v, ver |-> w.ver + 1, tok |-> m.tok]
                                IN /\ veh' = [veh EXCEPT ![m.v] = [avail |-> TRUE, ver |-> w.ver + 1, tok |-> w.tok,
                                                                    holder |-> NoRider, key |-> NoKey]]
                                   /\ remembered' = remembered \cup {[key |-> m.key, res |-> res]}
                                   /\ Reply(m.key, res)
-                          ELSE /\ Reply(m.key, [code |-> "refused", ver |-> w.ver, tok |-> m.tok])
+                          ELSE /\ Reply(m.key, [code |-> "refused", v |-> m.v, ver |-> w.ver, tok |-> m.tok])
                                /\ UNCHANGED <<veh, remembered>>
     /\ UNCHANGED <<msgs, rider>>
 
-\* The shard forgets a key whose rider no longer waits on it.
+\* The shard forgets a key whose rider no longer waits on it, and never the key of an
+\* assignment that is still active (as internal/assign keeps it). This stands for the
+\* real rule, a day's retention, on two assumptions: no client retries a key for a day,
+\* and no request stays in the network (or uncommitted in a Raft log) for a day. So the
+\* requests with that key still in the network are gone when it is forgotten. (TLC
+\* showed the second assumption is needed: without it, a late try of a ride request on
+\* another candidate, arriving after the key is forgotten, assigns that candidate to a
+\* rider who has moved on.)
 Forget(x) ==
     /\ x \in remembered
     /\ LET r == x.key[1] IN
           ~(rider[r].pc = "assigning" /\ rider[r].akey = x.key) /\ ~(rider[r].pc = "completing" /\ rider[r].ckey = x.key)
+    /\ \A v \in Vehicles : veh[v].avail \/ veh[v].key # x.key
     /\ remembered' = remembered \ {x}
-    /\ UNCHANGED <<veh, msgs, replies, rider>>
+    /\ msgs' = {m \in msgs : m.key # x.key}
+    /\ UNCHANGED <<veh, replies, rider>>
+
+\* The normal end of a run: every rider has used its keys and is idle, and nothing is
+\* in flight or remembered. TLC's deadlock check stays on: only this state may stutter,
+\* so a run that stops anywhere else is still reported as a deadlock.
+Done ==
+    /\ \A r \in Riders : rider[r].pc = "idle" /\ rider[r].n = MaxKeys
+    /\ msgs = {}
+    /\ remembered = {}
+    /\ UNCHANGED vars
 
 Next ==
+    \/ Done
     \/ \E r \in Riders, v \in Vehicles : StartAssign(r, v)
+    \/ \E r \in Riders, v \in Vehicles : TryNext(r, v)
     \/ \E r \in Riders : StartComplete(r)
     \/ \E r \in Riders, p \in replies : Receive(r, p)
     \/ \E m \in msgs : Deliver(m)
@@ -136,14 +179,19 @@ Symmetry == Permutations(Riders)
 -----------------------------------------------------------------------------
 (* Invariants *)
 
-\* Every assigned vehicle belongs to a rider that is waiting for that very assign,
-\* or holds it: no vehicle is given to a rider who has moved on.
+\* Every assigned vehicle belongs to a rider that is still waiting on the request
+\* that assigned it, or holds it: no vehicle is given to a rider who has moved on.
+\* (Model riders never abandon a request; a real one may, and its vehicle then waits
+\* for its lease to run out, which is not modelled.)
 NoOrphan ==
     \A v \in Vehicles : ~veh[v].avail =>
         LET r == veh[v].holder IN
-            /\ rider[r].v = v
-            /\ \/ rider[r].pc = "assigning" /\ rider[r].akey = veh[v].key
-               \/ rider[r].pc \in {"holding", "completing"} /\ rider[r].tok = veh[v].tok
+            \/ rider[r].pc = "assigning" /\ rider[r].akey = veh[v].key
+            \/ rider[r].pc \in {"holding", "completing"} /\ rider[r].v = v /\ rider[r].tok = veh[v].tok
+
+\* One ride request, one vehicle: no two vehicles are assigned under the same key.
+OneVehiclePerKey ==
+    \A v1, v2 \in Vehicles : (v1 # v2 /\ ~veh[v1].avail /\ ~veh[v2].avail) => veh[v1].key # veh[v2].key
 
 \* At most one rider believes it holds a vehicle. (A rider that has sent its complete
 \* has given the vehicle up: once the complete is applied, another rider may hold it
