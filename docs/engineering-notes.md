@@ -3377,12 +3377,18 @@ reviewed it.
   pull request runs everything anyway. The manual trigger is gone too: a run can still
   be repeated from its page.
 - **Superseded runs:** a newer push to a pull request cancels the run of the older one
-  (the concurrency group was already there). Runs on `main` are not cancelled, so that
-  every commit on `main` keeps a complete run; an earlier review found that cancelling
-  them there left commits without one.
+  (the concurrency group was already there). Runs on `main` are not cancelled: each push
+  to `main` has a concurrency group of its own commit. In a shared group, even without
+  cancelling, GitHub keeps only the newest waiting run and cancels the others, so a
+  commit on `main` could end up without a run, and the next commit, compared only with
+  its own parent, could then skip the long jobs. This is a deviation from "cancel
+  superseded runs" for `main`, for that reason; an earlier review had already found that
+  cancelling there left commits without a complete run.
 - **Documentation-only changes:** a first job, `changes`, decides whether the three long
   jobs (tests, long tests, fuzzing) are needed. They are skipped only when every changed
-  file is Markdown ([ci_changes.py](../tools/ci_changes.py)). A pull request is compared
+  file is documentation: a Markdown file outside any `testdata` directory and outside
+  every directory that holds Go files ([ci_changes.py](../tools/ci_changes.py)). They
+  are skipped only on an explicit "false", so an empty or garbled answer runs them. A pull request is compared
   with the base it is merged into (the first parent of GitHub's merge commit), a push to
   `main` with the commit before it. In every case it can't be sure of, the jobs run: a
   push with no earlier commit, an earlier commit it doesn't have, a pull request without
@@ -3390,9 +3396,16 @@ reviewed it.
   deletion and an addition, so moving a Go file to a Markdown name still runs them. The
   other jobs (API, Go lint, secrets and vulnerabilities, docs links and workflow lint,
   baseline summary rules) always run: they are short, and the secret scan and link check
-  apply to documentation too. No test, fuzz target or build reads a Markdown file; the
-  baseline job, which checks a generated Markdown summary, is one of those that always
-  run.
+  apply to documentation too. The skip is sound only while no Go test can read a
+  Markdown file, so the tests check that on every run: no Go file may have a `go:embed`
+  directive (any embedded file could be Markdown) or a string literal naming `.md` (a
+  file, a glob or a suffix). A line that is only a comment is skipped. The baseline job,
+  which checks a generated Markdown summary, is one of those that always run.
+- **What this gives up**, and the owner's answer that allows it: the weekly schedule
+  used to rerun the fuzzers with new random inputs and the race tests with new
+  interleavings; that is gone with the schedule (only govulncheck runs weekly now).
+  And a red `main` turns green after a documentation-only push, because the long jobs
+  are skipped for it while the code is unchanged.
 - **The weekly vulnerability check** moved to its own workflow, `weekly.yml`, which runs
   only govulncheck on Mondays (and by hand). Before, the schedule ran every job. The same
   govulncheck step still runs on every pull request and push.
@@ -3409,8 +3422,17 @@ the run rather than skipping jobs:
   unknown earlier commit; a pull request of Markdown only, of code, one whose base moved
   on with code after it branched, and one checked out without its merge commit; other
   events; git failing;
+- the script run as CI runs it, which must print exactly `code=true` or `code=false`;
+  Markdown beside Go files or under `testdata`, which runs; file names that are not
+  UTF-8, read without an error;
+- the Markdown check: eight known-bad Go lines (embed directives, a file name, a suffix,
+  a glob, a raw string, a literal before a comment) are found, comments and other names
+  are not, and no Go file in the repository has one;
 - the workflow itself, read as text: the triggers are exactly pull requests and pushes to
-  `main`; superseded pull-request runs are cancelled; the three long jobs wait for
-  `changes` and run only on its "true"; every other job has no condition; the `changes`
-  job runs these tests and publishes the decision; the weekly check is still there, and
-  the same govulncheck step still runs in `ci.yml`.
+  `main`; the concurrency group is per pull request and per pushed commit, and only
+  pull-request runs are cancelled; the jobs are exactly the known nine, so a new one must
+  be decided here; the three long jobs wait for `changes` and are skipped only on its
+  "false"; every other job has no condition and no `needs:`; the `changes` job runs
+  these tests, has the step id its output names, and publishes the decision; the weekly
+  check is still there with all its steps, and the same govulncheck step still runs in
+  `ci.yml`.

@@ -5,8 +5,10 @@
 #             Vulnerabilities are published without any change to the code, so this runs
 #             every Monday even when nothing was pushed.
 #
-# Only this check runs on the schedule, to keep the use of Actions down: every other job
-# depends only on the code, and runs on each pull request and each push to main (ci.yml).
+# Only this check runs on the schedule, to keep the use of Actions down (the owner's
+# choice): the other jobs run on each pull request and each push to main (ci.yml). That
+# gives up the weekly rerun of the fuzzers with new random inputs and of the race tests
+# with new interleavings.
 name: Weekly
 
 on:

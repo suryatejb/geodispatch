@@ -1,9 +1,9 @@
 # GeoDispatch CI: no AWS access and no secrets. The jobs run in parallel, except that
 # test, long and fuzz wait for changes.
 #
-#   changes   decides whether test, long and fuzz are needed: they are skipped when every
-#             changed file is Markdown (tools/ci_changes.py, and its tests); when in doubt
-#             they run
+#   changes   decides whether test, long and fuzz are needed: they are skipped only when
+#             every changed file is documentation (tools/ci_changes.py, and its tests,
+#             which also check that no Go file can read Markdown); when in doubt they run
 #   test      every test without a build tag, with the race detector, then the tests that
 #             need the faultinject tag; a failed or skipped test fails the job
 #   long      tests built with the "long" tag (slow on small machines), and the assignment
@@ -39,9 +39,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  # A newer push to a pull request makes its older run pointless. On main, every commit
-  # keeps its own complete run.
+  # A pull request's runs share a group, so a newer push cancels the older run. A push to
+  # main gets a group of its own commit: in a shared group GitHub keeps only the newest
+  # waiting run and cancels the others, so a commit on main could end up without a run
+  # (and the next one, compared only with its own parent, could skip the long jobs).
+  group: >-
+    ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -75,7 +78,8 @@ jobs:
   test:
     name: Tests (race detector)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # Skipped only on an explicit "false": an empty or garbled answer runs the job.
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -100,7 +104,8 @@ jobs:
   long:
     name: Long tests (race detector)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # Skipped only on an explicit "false": an empty or garbled answer runs the job.
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-24.04
     # Locally, on 2 cores, the concurrency test had done 45,710 of its 48,000 writes when
     # it was stopped at 5 minutes, so it needs a little more than that (an estimate). CI
@@ -125,7 +130,8 @@ jobs:
   fuzz:
     name: Fuzzing (30 s per target)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # Skipped only on an explicit "false": an empty or garbled answer runs the job.
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

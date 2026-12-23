@@ -19,7 +19,8 @@ import ci_changes  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 LONG_JOBS = {"test", "long", "fuzz"}
-SKIP_IF = "if: needs.changes.outputs.code == 'true'"
+SKIP_IF = "if: needs.changes.outputs.code != 'false'"
+ALL_JOBS = {"changes", "test", "long", "fuzz", "proto", "lint", "security", "docs", "bench"}
 
 
 class RuleTest(unittest.TestCase):
@@ -43,6 +44,45 @@ class RuleTest(unittest.TestCase):
     def test_no_change_runs(self):
         self.assertTrue(ci_changes.needs_code_jobs([]))
 
+    def test_markdown_beside_go_or_in_testdata_runs(self):
+        dirs = {"internal/assign", "cmd/assignd"}
+        for paths in (["internal/assign/README.md"], ["cmd/assignd/notes.md"],
+                      ["internal/x/testdata/case.md"], ["testdata/a.md"], ["docs/testdata/b.md"]):
+            with self.subTest(paths=paths):
+                self.assertTrue(ci_changes.needs_code_jobs(paths, dirs))
+        self.assertFalse(ci_changes.needs_code_jobs(["internal/README.md", "docs/a.md"], dirs))
+
+
+class GoReadsMarkdownTest(unittest.TestCase):
+    """No Go file can make a Go test read a Markdown file, so skipping on Markdown is safe."""
+
+    def test_known_bad_lines_are_found(self):
+        for src in ('//go:embed README.md\nvar s string\n',
+                    '//go:embed testdata\nvar fs embed.FS\n',
+                    '\t//go:embed *\n',
+                    'b, _ := os.ReadFile("../../docs/outline.md")\n',
+                    'ok := strings.HasSuffix(name, ".md")\n',
+                    'm, _ := filepath.Glob("testdata/*.MD")\n',
+                    'p := `docs/notes.md`\n',
+                    'f("x.md") // a comment\n'):
+            with self.subTest(src=src):
+                self.assertEqual(ci_changes.go_reads_markdown(src), [1])
+
+    def test_comments_and_other_names_are_not_found(self):
+        src = ('// see docs/engineering-notes.md\n'
+               '\t// "README.md" in a comment\n'
+               'x := "a.mdx"\n'
+               'y := "cmd.go"\n')
+        self.assertEqual(ci_changes.go_reads_markdown(src), [])
+
+    def test_no_go_file_in_the_repository_reads_markdown(self):
+        files = subprocess.run(["git", "ls-files", "-z", "*.go"], cwd=ROOT, capture_output=True,
+                               text=True, check=True, timeout=60).stdout.split("\0")
+        files = [f for f in files if f]
+        self.assertGreater(len(files), 10)
+        found = {f: ci_changes.go_reads_markdown((ROOT / f).read_text(encoding="utf-8")) for f in files}
+        self.assertEqual({f: n for f, n in found.items() if n}, {})
+
 
 class GitTest(unittest.TestCase):
     """The decision on a real repository, for both events."""
@@ -58,7 +98,8 @@ class GitTest(unittest.TestCase):
             GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
         )
         self.git("init", "-q", "-b", "main")
-        self.write("main.go", "package main\n")
+        # Go in a directory of its own, as in this repository: the root holds none.
+        self.write("app/main.go", "package main\n")
         self.write("README.md", "# x\n")
         self.commit("base")
 
@@ -84,6 +125,44 @@ class GitTest(unittest.TestCase):
     def decide(self, event: str, before: str = "") -> bool:
         return ci_changes.decide(event, before, cwd=self.dir)[0]
 
+    def script(self, *args: str) -> str:
+        """Run the script as CI does and return its standard output."""
+        p = subprocess.run([sys.executable, str(ROOT / "tools" / "ci_changes.py"), *args],
+                           cwd=self.dir, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_the_script_prints_exactly_one_answer(self):
+        before = self.git("rev-parse", "HEAD")
+        self.write("README.md", "# y\n")
+        self.commit("docs")
+        self.assertEqual(self.script("push", before), "code=false\n")
+        self.write("app/main.go", "package main // changed\n")
+        self.commit("code")
+        self.assertEqual(self.script("push", before), "code=true\n")
+        self.assertEqual(self.script("workflow_dispatch"), "code=true\n")
+
+    def test_markdown_next_to_go_runs(self):
+        before = self.git("rev-parse", "HEAD")
+        self.write("pkg/a.go", "package pkg\n")
+        self.commit("pkg")
+        before = self.git("rev-parse", "HEAD")
+        self.write("pkg/notes.md", "z\n")
+        self.commit("notes beside Go")
+        self.assertTrue(self.decide("push", before))
+
+    def test_a_file_name_that_is_not_utf8_is_read(self):
+        # Read without an error: Markdown is still documentation, Go still runs the jobs.
+        for suffix, want in ((b".md", False), (b".go", True)):
+            with self.subTest(suffix=suffix):
+                before = self.git("rev-parse", "HEAD")
+                with open(os.fsencode(self.dir) + b"/odd-\xff" + suffix, "wb") as f:
+                    f.write(b"x\n")
+                self.commit("odd name")
+                code, why = ci_changes.decide("push", before, cwd=self.dir)
+                self.assertEqual(code, want, why)
+                self.assertNotIn("git failed", why)
+
     def pull_request(self) -> None:
         """Make HEAD the merge of the branch into main, as GitHub's merge ref is."""
         self.git("checkout", "-q", "main")
@@ -98,7 +177,7 @@ class GitTest(unittest.TestCase):
 
     def test_push_over_several_commits_sees_all_of_them(self):
         before = self.git("rev-parse", "HEAD")
-        self.write("main.go", "package main // changed\n")
+        self.write("app/main.go", "package main // changed\n")
         self.commit("code")
         self.write("README.md", "# y\n")
         self.commit("docs")
@@ -106,19 +185,19 @@ class GitTest(unittest.TestCase):
 
     def test_push_of_code_runs(self):
         before = self.git("rev-parse", "HEAD")
-        self.write("main.go", "package main // changed\n")
+        self.write("app/main.go", "package main // changed\n")
         self.commit("code")
         self.assertTrue(self.decide("push", before))
 
     def test_rename_of_code_to_markdown_runs(self):
         before = self.git("rev-parse", "HEAD")
-        self.git("mv", "main.go", "main.md")
+        self.git("mv", "app/main.go", "app/main.md")
         self.commit("rename")
         self.assertTrue(self.decide("push", before))
 
     def test_deleted_code_runs(self):
         before = self.git("rev-parse", "HEAD")
-        self.git("rm", "-q", "main.go")
+        self.git("rm", "-q", "app/main.go")
         self.commit("delete")
         self.assertTrue(self.decide("push", before))
 
@@ -155,7 +234,7 @@ class GitTest(unittest.TestCase):
         self.write("docs/new.md", "z\n")
         self.commit("docs")
         self.git("checkout", "-q", "main")
-        self.write("main.go", "package main // on main\n")
+        self.write("app/main.go", "package main // on main\n")
         self.commit("main moves")
         self.git("checkout", "-q", "topic")
         self.pull_request()
@@ -178,7 +257,7 @@ class GitTest(unittest.TestCase):
 def jobs(text: str) -> dict[str, str]:
     """The workflow's jobs, by name, each as its block of text."""
     body = text.split("\njobs:\n", 1)[1]
-    parts = re.split(r"^  ([A-Za-z0-9_-]+):\n", body, flags=re.M)
+    parts = re.split(r"^  ([A-Za-z0-9_-]+):[ \t]*(?:#.*)?\n", body, flags=re.M)
     return {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}
 
 
@@ -206,8 +285,16 @@ class WorkflowTest(unittest.TestCase):
 
     def test_superseded_pull_request_runs_are_cancelled(self):
         block = top_block(self.text, "concurrency")
-        self.assertIn("group: ci-${{ github.event_name }}-${{ github.ref }}", block)
+        # A pull request's runs share its ref's group; a push's group is its own commit.
+        self.assertIn(
+            "ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}",
+            block,
+        )
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", block)
+
+    def test_the_jobs_are_the_known_ones(self):
+        # A new job must be added here, and so decided: wait for changes or always run.
+        self.assertEqual(set(self.jobs), ALL_JOBS)
 
     def test_the_long_jobs_wait_for_the_decision(self):
         for name in LONG_JOBS:
@@ -222,11 +309,13 @@ class WorkflowTest(unittest.TestCase):
         for name in others:
             with self.subTest(job=name):
                 self.assertNotRegex(self.jobs[name], r"(?m)^    if:")
+                self.assertNotRegex(self.jobs[name], r"(?m)^    needs:")
                 self.assertNotIn("needs.changes", self.jobs[name])
 
     def test_the_decision_job_tests_itself_and_publishes_its_output(self):
         block = self.jobs["changes"]
         self.assertIn("code: ${{ steps.classify.outputs.code }}", block)
+        self.assertRegex(block, r"(?m)^        id: classify$")
         self.assertIn("fetch-depth: 0", block)
         self.assertIn("python3 -m unittest -v tools/test_ci_changes.py", block)
         self.assertIn('python3 tools/ci_changes.py "$EVENT" "$BEFORE" >> "$GITHUB_OUTPUT"', block)
@@ -236,10 +325,11 @@ class WorkflowTest(unittest.TestCase):
     def test_the_weekly_vulnerability_check_stays(self):
         weekly = (WORKFLOW.parent / "weekly.yml").read_text(encoding="utf-8")
         self.assertIn('  schedule:\n    - cron: "0 6 * * 1"', top_block(weekly, "on"))
-        self.assertIn(
-            "govulncheck -format json ./... | go run ./tools/vulngate .vulnaccept",
-            jobs(weekly)["vulns"],
-        )
+        vulns = jobs(weekly)["vulns"]
+        for step in ("uses: actions/checkout@", "uses: ./.github/actions/go",
+                     "bash tools/install-tools.sh govulncheck", 'echo "$PWD/.tools/bin" >> "$GITHUB_PATH"',
+                     "govulncheck -format json ./... | go run ./tools/vulngate .vulnaccept"):
+            self.assertIn(step, vulns)
         # and the same check still runs on every pull request and push
         self.assertIn(
             "govulncheck -format json ./... | go run ./tools/vulngate .vulnaccept",
