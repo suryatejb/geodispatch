@@ -3364,3 +3364,67 @@ cut. That is a known gap.
 in the test, runs the refusal for every one of them, and the acceptance for ext4, XFS,
 Btrfs and overlay. Nothing checks this table against the code; it was compared by hand
 on 2026-12-23 (19 file systems).
+
+## 2026-12-23: the Phase 1 failure test
+
+An AI tool wrote this, and I have not reviewed it.
+
+The outline's Phase 1 failure test: "kill the leader under load; measure write
+unavailability; check no acknowledged assignment is lost; a lagging replica catches up
+from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
+`cmd/assignd/failure_test.go`, with the checks in `check/history`.
+
+### What one run does
+
+1. Three `assignd` processes on 127.0.0.1, with `-snapshot-every 20 -keep-entries 5`, so
+   the log is compacted often.
+2. The leader is found from the replicas' own log lines ("replica N is the leader at
+   term T"; the highest term wins). One follower is stopped: it will lag behind.
+3. Four clients run assign and complete cycles, each on its own vehicle, and every call
+   is recorded with its start, end and outcome. A call whose outcome is not known
+   (UNAVAILABLE, DEADLINE_EXCEEDED, CANCELED, UNKNOWN) is sent again with the same
+   idempotency key until it has a result; each try is a recorded operation.
+4. After 1.5 s of load, the leader is killed with SIGKILL. The load goes on for 2 s.
+5. The stopped follower restarts. It is behind a compacted log, so it must install a
+   snapshot: the test waits for its "installed a snapshot" line.
+6. The load stops, and every acknowledged assign is sent again, exactly as it was. It
+   must come back as a retry of the same assignment, with the same fencing token. There
+   is no read API yet; the idempotency key is how the test reads an assignment back.
+
+`check/history.Check` then reports a problem for each of these: no replica killed; the
+replica killed was not the leader; no new leader at a higher term; no replica left
+behind; the lagging replica caught up without a snapshot; an acknowledged assign not
+read back, or read back different; no write answered after the kill; nothing
+acknowledged at all (a run that checked nothing).
+
+Write unavailability is the time from the kill to the end of the first write started
+after the kill that got a result. The longest gap between two answered writes over the
+whole run is reported beside it.
+
+### Known-bad runs, run for real
+
+The test also runs two real runs that must fail the checks, and passes only if each is
+flagged with the right problem:
+
+- the kill hits the other follower, so the leader is never killed;
+- `-snapshot-every 1000000`, so the lagging replica catches up from the log.
+
+`check/history` has its own unit tests: a good run, and one known-bad run for each
+check.
+
+### For this, the replica gained
+
+- two log lines in `internal/raftnode`: when a replica becomes the leader, and when it
+  installs a snapshot;
+- two `assignd` flags, `-snapshot-every` and `-keep-entries`, passed to the replica's
+  config (0 keeps the defaults).
+
+### What it does not cover
+
+- One kill per run, of one process. No partitions, delays or message loss here: those
+  are in the fault-injecting transport's tests.
+- Unknown outcomes include calls refused because the replica was down, which certainly
+  did nothing. The test does not tell those apart; it only needs every acknowledged
+  assign to survive.
+- The numbers come from a laptop under WSL, with a 20 ms tick: they show the test works,
+  not what the service would do in production.

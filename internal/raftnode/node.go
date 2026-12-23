@@ -548,6 +548,7 @@ func (n *Node) ready() error {
 		n.sm, n.applied, n.cs = restored, restored.AppliedIndex(), md.GetConfState()
 		n.appliedIdx, n.snapIdx = md.GetIndex(), md.GetIndex()
 		n.installed++
+		n.cfg.Logf("replica %d installed a snapshot at index %d", n.cfg.ID, md.GetIndex())
 	}
 	n.cfg.Transport.Send(rd.Messages)
 	for _, e := range rd.CommittedEntries {
@@ -573,6 +574,9 @@ func (n *Node) ready() error {
 		term = hs.GetTerm()
 	}
 	if lead != n.lead || term != n.term {
+		if lead == n.cfg.ID && lead != n.lead {
+			n.cfg.Logf("replica %d is the leader at term %d", n.cfg.ID, term)
+		}
 		n.lead, n.term = lead, term
 		for seq, p := range n.waiting {
 			delete(n.waiting, seq)

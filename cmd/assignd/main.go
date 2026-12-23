@@ -49,6 +49,8 @@ type options struct {
 	data, tmpfs       string
 	isNew             bool
 	tick, expireEvery time.Duration
+	snapshotEvery     uint64
+	keepEntries       uint64
 }
 
 func defineFlags(fs *flag.FlagSet) *options {
@@ -61,6 +63,8 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.BoolVar(&o.isNew, "new", false, "create the group: only at the replica's first start")
 	fs.DurationVar(&o.tick, "tick", 100*time.Millisecond, "Raft's tick; an election takes 10 to 20 ticks")
 	fs.DurationVar(&o.expireEvery, "expire-every", time.Second, "how often the leader ends leases that were not renewed")
+	fs.Uint64Var(&o.snapshotEvery, "snapshot-every", 0, "Raft entries applied between snapshots of the state machine (0: 10,000)")
+	fs.Uint64Var(&o.keepEntries, "keep-entries", 0, "entries before a snapshot kept in memory for a follower a little behind (0: 5,000)")
 	return o
 }
 
@@ -208,6 +212,7 @@ func run(ctx context.Context, o options) int {
 		ID: o.id, Peers: ids, New: o.isNew, LogDir: logDir, StateDir: stateDir,
 		FS: logFS(wal.OS{}), Rules: assign.DefaultConfig, Transport: tr,
 		Tick: o.tick, ExpireEvery: o.expireEvery, Logf: logf,
+		SnapshotEvery: o.snapshotEvery, KeepEntries: o.keepEntries,
 	})
 	if err != nil {
 		logf("%v", err)

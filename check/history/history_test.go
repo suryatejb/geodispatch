@@ -1,0 +1,108 @@
+package history
+
+import (
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+
+func at(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+
+// good is a run that passes: replica 1 led at term 2 and was killed at 1,000 ms;
+// replica 2 leads at term 3; replica 3 installed a snapshot; two assignments were
+// acknowledged and read back; writes stopped from 900 ms to 1,400 ms.
+func good() Run {
+	ops := []Op{
+		{Kind: "assign", Key: "a", Start: at(0), End: at(10), Outcome: OK, Code: "OK", AssignmentID: "x1", Token: 1},
+		{Kind: "complete", Key: "c", Start: at(20), End: at(900), Outcome: OK, Code: "OK", AssignmentID: "x1", Token: 1},
+		{Kind: "assign", Key: "b", Start: at(950), End: at(1200), Outcome: Unknown},
+		{Kind: "update", Start: at(1100), End: at(1400), Outcome: OK, Code: "OK"},
+		{Kind: "assign", Key: "d", Start: at(1300), End: at(1500), Outcome: OK, Code: "OK", AssignmentID: "x2", Token: 2},
+		{Kind: "assign", Key: "e", Start: at(1600), End: at(1610), Outcome: OK, Code: "CONFLICT"},
+	}
+	return Run{
+		Ops: ops, Killed: 1, KilledAt: at(1000), LeaderAtKill: 1, TermAtKill: 2, LeaderAfter: 2, TermAfter: 3,
+		Lagging: 3, LaggingInstalls: 1,
+		ReadBack: map[string]Op{
+			"a": {Outcome: OK, Code: "OK", AssignmentID: "x1", Token: 1, Retried: true},
+			"d": {Outcome: OK, Code: "OK", AssignmentID: "x2", Token: 2, Retried: true},
+		},
+	}
+}
+
+func TestAGoodRunPasses(t *testing.T) {
+	r := Check(good())
+	if len(r.Problems) != 0 {
+		t.Fatalf("problems: %v", r.Problems)
+	}
+	if r.Acknowledged != 2 || r.Unknown != 1 || r.Total != 6 {
+		t.Errorf("counted %+v", r)
+	}
+	if r.Unavailable != 400*time.Millisecond { // the update started at 1,100 and ended at 1,400
+		t.Errorf("unavailable %v, want 400ms", r.Unavailable)
+	}
+	if r.LongestGap != 890*time.Millisecond { // from the assign at 10 to the complete at 900
+		t.Errorf("longest gap %v, want 890ms", r.LongestGap)
+	}
+}
+
+// Each known-bad run is flagged, with the reason.
+func TestKnownBadRunsAreFlagged(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(*Run)
+		says string
+	}{
+		{"the leader is never killed", func(r *Run) { r.Killed = 3 }, "the leader was not killed"},
+		{"nothing is killed", func(r *Run) { r.Killed = 0 }, "no replica was killed"},
+		{"no new leader", func(r *Run) { r.TermAfter, r.LeaderAfter = 2, 1 }, "no new leader after the kill"},
+		{"a new leader at the same term", func(r *Run) { r.TermAfter = 2 }, "no new leader after the kill"},
+		{"the replica catches up from the log", func(r *Run) { r.LaggingInstalls = 0 }, "caught up without installing a snapshot"},
+		{"no replica left behind", func(r *Run) { r.Lagging = 0 }, "no replica was left behind"},
+		{"an acknowledgement not read back", func(r *Run) { delete(r.ReadBack, "d") }, "the acknowledged assign d was not read back"},
+		{"an acknowledgement applied afresh", func(r *Run) { r.ReadBack["d"] = Op{Outcome: OK, Code: "OK", AssignmentID: "x3", Token: 3} }, "the acknowledged assign d"},
+		{"the same assignment, not retried", func(r *Run) { rb := r.ReadBack["d"]; rb.Retried = false; r.ReadBack["d"] = rb }, "was lost"},
+		{"another fencing token", func(r *Run) { rb := r.ReadBack["a"]; rb.Token = 9; r.ReadBack["a"] = rb }, "the acknowledged assign a"},
+		{"the read-back's outcome unknown", func(r *Run) { rb := r.ReadBack["a"]; rb.Outcome = Unknown; r.ReadBack["a"] = rb }, "was lost"},
+		{"no write after the kill", func(r *Run) { r.Ops = r.Ops[:3] }, "no write was answered after the kill"},
+		{"nothing acknowledged", func(r *Run) { r.Ops = r.Ops[1:4] }, "no assignment was acknowledged"},
+	} {
+		run := good()
+		c.edit(&run)
+		r := Check(run)
+		if !strings.Contains(strings.Join(r.Problems, "\n"), c.says) {
+			t.Errorf("%s: problems %q, want one saying %q", c.name, r.Problems, c.says)
+		}
+	}
+}
+
+// A write started before the kill but answered after it doesn't end the outage.
+func TestOnlyAWriteStartedAfterTheKillEndsTheOutage(t *testing.T) {
+	run := good()
+	run.Ops = append(run.Ops[:2:2], Op{Kind: "update", Start: at(990), End: at(1050), Outcome: OK, Code: "OK"}, run.Ops[3], run.Ops[4])
+	if r := Check(run); r.Unavailable != 400*time.Millisecond {
+		t.Errorf("unavailable %v, want 400ms (the update started before the kill does not count)", r.Unavailable)
+	}
+}
+
+func TestRecorderSortsByEnd(t *testing.T) {
+	var rec Recorder
+	var wg sync.WaitGroup
+	for i := range 50 {
+		wg.Add(1)
+		go func() { defer wg.Done(); rec.Add(Op{Client: i, End: at(50 - i)}) }()
+	}
+	wg.Wait()
+	ops := rec.Ops()
+	if len(ops) != 50 {
+		t.Fatalf("%d ops", len(ops))
+	}
+	for i := 1; i < len(ops); i++ {
+		if ops[i].End.Before(ops[i-1].End) {
+			t.Fatalf("op %d ends before op %d", i, i-1)
+		}
+	}
+}
