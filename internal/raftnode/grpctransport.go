@@ -13,59 +13,48 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/emptypb"
 
+	raftnodev1 "github.com/suryatejb/geodispatch/internal/raftnode/proto/geodispatch/raftnode/v1"
 	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
 )
 
 // The replicas of a group send each other Raft's messages over one gRPC stream per
 // pair, from sender to receiver. The service is internal to a group, not part of the
-// public API in api/, so it is declared here by hand, with etcd Raft's own message type.
-const (
-	raftService = "geodispatch.raftnode.v1.Raft"
-	raftSend    = "/" + raftService + "/Send"
-)
-
-var raftServiceDesc = grpc.ServiceDesc{
-	ServiceName: raftService,
-	HandlerType: (*any)(nil),
-	Streams: []grpc.StreamDesc{{
-		StreamName:    "Send",
-		ClientStreams: true,
-		Handler: func(srv any, stream grpc.ServerStream) error {
-			return srv.(*raftServer).receive(stream)
-		},
-	}},
-	Metadata: "internal/raftnode/grpctransport.go",
-}
+// public API in api/. It is declared in internal/raftnode/proto, with etcd Raft's own
+// message type, and checked by buf like the API.
 
 type raftServer struct {
+	raftnodev1.UnimplementedRaftServiceServer
 	self uint64
 	step func(*pb.Message)
 }
 
-func (s *raftServer) receive(stream grpc.ServerStream) error {
+// Send steps each message addressed to this replica, and drops any other.
+func (s *raftServer) Send(stream grpc.ClientStreamingServer[raftnodev1.SendRequest, raftnodev1.SendResponse]) error {
 	for {
-		m := new(pb.Message)
-		err := stream.RecvMsg(m)
+		req, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
-			return stream.SendMsg(&emptypb.Empty{})
+			return stream.SendAndClose(&raftnodev1.SendResponse{})
 		}
 		if err != nil {
 			return err
 		}
-		if m.GetTo() != s.self {
-			continue // for another replica: a misrouted message is dropped
+		m := req.GetMessage()
+		if m == nil || m.GetTo() != s.self {
+			continue // empty, or for another replica: a misrouted message is dropped
 		}
 		s.step(m)
 	}
 }
 
-// MaxMessage is the largest Raft message the transport carries. Raft puts in one
+// MaxMessage is the largest request the transport carries: one Raft message in its
+// SendRequest. Raft puts in one
 // message the entries up to maxSizePerMsg, and always at least one: so its entries hold
 // at most one entry of the log's largest size, or maxSizePerMsg, whichever is more; the
-// rest is room for the entries' and the message's own fields. A server that receives
-// Raft's messages must accept messages this large (grpc.MaxRecvMsgSize).
+// rest is room for the entries' and the message's own fields, and for the few bytes
+// (a tag and a length, at most 11) of the SendRequest that wraps each message on the
+// wire (transport.proto). A server that receives Raft's messages must accept messages
+// this large (grpc.MaxRecvMsgSize).
 const MaxMessage = max(wal.MaxEntryData, maxSizePerMsg) + 1<<20
 
 // NewRaftServer returns a gRPC server for Raft's messages to replica self, handing
@@ -76,7 +65,7 @@ func NewRaftServer(self uint64, step func(*pb.Message)) *grpc.Server {
 	s := grpc.NewServer(grpc.MaxRecvMsgSize(MaxMessage),
 		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 10 * time.Second, Timeout: 5 * time.Second}),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second, PermitWithoutStream: true}))
-	s.RegisterService(&raftServiceDesc, &raftServer{self: self, step: step})
+	raftnodev1.RegisterRaftServiceServer(s, &raftServer{self: self, step: step})
 	return s
 }
 
@@ -160,7 +149,7 @@ func (p *peer) run(ctx context.Context) {
 func (p *peer) stream(ctx context.Context, conn *grpc.ClientConn) {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s, err := conn.NewStream(sctx, &raftServiceDesc.Streams[0], raftSend)
+	s, err := raftnodev1.NewRaftServiceClient(conn).Send(sctx)
 	if err != nil {
 		return
 	}
@@ -169,7 +158,7 @@ func (p *peer) stream(ctx context.Context, conn *grpc.ClientConn) {
 		case <-ctx.Done():
 			return
 		case m := <-p.ch:
-			if err := s.SendMsg(m); err != nil {
+			if err := s.Send(&raftnodev1.SendRequest{Message: m}); err != nil {
 				return // the message is lost with the stream; Raft sends again
 			}
 		}

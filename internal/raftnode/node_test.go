@@ -962,6 +962,16 @@ func TestCutOffLeaderStepsDown(t *testing.T) {
 
 // A follower cut off for many election timeouts, then back, does not unseat the leader
 // or raise the term (PreVote): it never won a pre-vote, so it never raised its own.
+//
+// The update after the heal goes to the leader at once, as the replica that was cut off
+// comes back. It is sent again with the same command (the same vehicle and seq) only
+// when its outcome is unknown, or when Raft dropped it (which proposes nothing); any
+// other error fails the test, as before. An unknown outcome means the leader or the
+// term changed, so such a run still fails below, on the term itself and with every
+// replica's state in the message, not on the proposal; and an unknown outcome with
+// neither changed fails it too. The update must take effect exactly once: sent once
+// more on purpose it is refused, and every replica holds the vehicle as one update
+// leaves it.
 func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 	c := newCluster(t, 15, assign.DefaultConfig, never)
 	lead := c.leader()
@@ -971,14 +981,60 @@ func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 	f := follower(c, lead)
 	c.faults.Isolate(f, c.ids)
 	time.Sleep(100 * testTick) // five to ten election timeouts
+	cut, _ := c.nodes[f].Status()
 	c.faults.Heal()
-	c.propose(lead, update("second"))
+	if cut.Term != before.Term {
+		t.Fatalf("replica %d was at term %d after the cut; before it: term %d", f, cut.Term, before.Term)
+	}
+	cmd := update("second")
+	tries, unknown, via := 0, 0, lead
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		tries++
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		res, err := c.nodes[via].Propose(ctx, cmd)
+		cancel()
+		if err == nil && (res.Code == assign.OK || unknown > 0 && res.Code == assign.StaleSeq) {
+			c.checkResult(cmd, res)
+			break
+		}
+		switch {
+		case err == nil:
+			t.Fatalf("the update after the heal, try %d: %+v", tries, res)
+		case errors.Is(err, ErrDropped) && time.Now().Before(deadline):
+			time.Sleep(testTick) // nothing was proposed
+		case errors.Is(err, ErrOutcomeUnknown) && time.Now().Before(deadline):
+			unknown++
+			via = c.leader()
+		default:
+			t.Fatalf("replica %d: the update after the heal, try %d: %v", via, tries, err)
+		}
+	}
 	c.settle(2)
 	time.Sleep(30 * testTick)
+	var all []string
+	changed := false
 	for _, id := range c.ids {
 		s, _ := c.nodes[id].Status()
-		if s.Term != before.Term || s.Lead != lead {
-			t.Fatalf("replica %d: term %d, leader %d; before the cut: term %d, leader %d", id, s.Term, s.Lead, before.Term, lead)
+		all = append(all, fmt.Sprintf("replica %d: term %d, leader %d", id, s.Term, s.Lead))
+		changed = changed || s.Term != before.Term || s.Lead != lead
+	}
+	if changed {
+		t.Fatalf("the term or the leader changed; before the cut: term %d, leader %d; replica %d was cut off; the update after the heal took %d tries, %d with an unknown outcome; now: %s",
+			before.Term, lead, f, tries, unknown, strings.Join(all, "; "))
+	}
+	if unknown > 0 {
+		t.Fatalf("%d of %d tries of the update after the heal had an unknown outcome, but the term and the leader did not change", unknown, tries)
+	}
+	if res := c.propose(c.leader(), cmd); res.Code != assign.StaleSeq {
+		t.Fatalf("the update sent again on purpose gave %v, want STALE_SEQ: %+v", res.Code, res)
+	}
+	c.settle(3)
+	for _, m := range c.stopAndCompare() {
+		for _, id := range []string{"first", "second"} {
+			want := assign.Vehicle{ID: id, Status: assign.Available, Version: 1, LastSeq: 1, Reported: assign.Available}
+			if v, ok := m.Vehicle(id); !ok || v != want {
+				t.Fatalf("after %d tries vehicle %s is held as %+v (present: %v), want %+v", tries, id, v, ok, want)
+			}
 		}
 	}
 }
@@ -1205,6 +1261,125 @@ func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 	c.proposeRetrying(update("after"))
 	c.settle(101)
 	c.stopAndCompare()
+}
+
+// A follower that installs a snapshot answers the proposals it still waits on. Their
+// entries may be in the snapshot, which it never applies one by one, so it would not
+// learn their results, and each caller would wait until it gave up. The outcome is
+// unknown (ErrCoveredBySnapshot): an assign sent again with its key gets its first
+// assignment back, and an update sent again finds the first applied.
+func TestAProposalCoveredByASnapshotIsAnswered(t *testing.T) {
+	var held atomic.Uint64 // while set, that replica gets no entries and no snapshots
+	hold := func(next Transport) Transport {
+		return transportFunc(func(msgs []*pb.Message) {
+			kept := msgs[:0:0]
+			for _, m := range msgs {
+				if h := held.Load(); h != 0 && m.GetTo() == h &&
+					(m.GetType() == pb.MessageType_MsgApp || m.GetType() == pb.MessageType_MsgSnap) {
+					continue
+				}
+				kept = append(kept, m)
+			}
+			next.Send(kept)
+		})
+	}
+	c := newClusterOn(t, 23, assign.DefaultConfig, never, func(uint64) wal.FS { return wal.OS{} }, snapshotted,
+		func(c *cluster) { c.wrap = hold })
+	lead := c.leader()
+	lag := follower(c, lead)
+	c.propose(lead, update("car"))
+	c.settle(1)
+	before, _ := c.nodes[lag].Status()
+	held.Store(lag)
+
+	// The follower's own commands, an update and an assign: forwarded to the leader and
+	// committed by the other two replicas, while the follower, still hearing the
+	// leader's heartbeats, gets none of the entries.
+	own := update("own")
+	ride := assign.Command{Kind: assign.Assign, VehicleID: "car", RiderID: "r", ExpectedVersion: 1, IdempotencyKey: "ride"}
+	type answer struct {
+		res assign.Result
+		err error
+	}
+	answered := map[string]chan answer{"own": make(chan answer, 1), "ride": make(chan answer, 1)}
+	for name, cmd := range map[string]assign.Command{"own": own, "ride": ride} {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			res, err := c.nodes[lag].Propose(ctx, cmd)
+			answered[name] <- answer{res, err}
+		}()
+	}
+	var committed uint64 // the leader's commit index once both are applied there
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(testTick) {
+		s, _ := c.nodes[lead].Status()
+		if s.Applied >= before.Applied+2 {
+			committed = s.Commit
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the leader did not apply the follower's two commands within 10 s: %+v", s)
+		}
+	}
+	for i := range 100 {
+		c.proposeRetrying(update(fmt.Sprint("v", i)))
+	}
+	ls, _ := c.nodes[lead].Status()
+	if ls.Snapshot <= committed || ls.Snapshot < 80 {
+		t.Fatalf("after 100 commands the leader's latest snapshot is at %d; the follower's commands were committed by %d", ls.Snapshot, committed)
+	}
+	// Storage reads the leader's log through raft's MemoryStorage, which has a lock of
+	// its own.
+	if fi, _ := c.nodes[lead].st.FirstIndex(); fi < 50 {
+		t.Fatalf("the leader's log still starts at %d: it was not compacted", fi)
+	}
+	still, _ := c.nodes[lag].Status()
+	if still.Applied != before.Applied || still.Lead != lead || still.Term != before.Term {
+		t.Fatalf("while held back, replica %d moved: %+v, before: %+v; the leader is %d", lag, still, before, lead)
+	}
+	for name, ch := range answered {
+		select {
+		case a := <-ch:
+			t.Fatalf("the follower's %s was answered (%+v, %v) while it got no entries", name, a.res, a.err)
+		default:
+		}
+	}
+
+	held.Store(0)
+	for name, ch := range answered {
+		select {
+		case a := <-ch:
+			if !errors.Is(a.err, ErrCoveredBySnapshot) {
+				t.Fatalf("the %s waiting on replica %d when it installed a snapshot gave %+v, %v; want ErrCoveredBySnapshot",
+					name, lag, a.res, a.err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the %s waiting on replica %d when it caught up was not answered within 10 s", name, lag)
+		}
+	}
+	if s, _ := c.nodes[lag].Status(); s.Installed == 0 {
+		t.Fatalf("replica %d caught up without a snapshot: %+v", lag, s)
+	}
+	// Sent again: the update finds the first applied, and the assign, with its key, gets
+	// the first assignment back.
+	if res := c.propose(lag, own); res.Code != assign.StaleSeq {
+		t.Fatalf("the update sent again gave %+v, want STALE_SEQ", res)
+	}
+	again := c.propose(lag, ride)
+	if again.Code != assign.OK || !again.Retried || again.Assignment == nil || again.Assignment.FencingToken != 1 {
+		t.Fatalf("the assign sent again with its key gave %+v, want its first assignment (token 1), marked retried", again)
+	}
+	c.settle(before.Applied + 104)
+	for _, m := range c.stopAndCompare() {
+		car, _ := m.Vehicle("car")
+		got, ok := m.Assignment(again.Assignment.ID)
+		if car.FencingToken != 1 || !ok || got.IdempotencyKey != "ride" || got.FencingToken != 1 {
+			t.Fatalf("vehicle car is held as %+v, assignment %s as %+v (%v): want one assignment, by the key ride", car, again.Assignment.ID, got, ok)
+		}
+		if v, ok := m.Vehicle("own"); !ok || v.LastSeq != 1 {
+			t.Fatalf("vehicle own is held as %+v, %v", v, ok)
+		}
+	}
 }
 
 // A snapshot lost on its way to the follower is sent again: the leader learns that

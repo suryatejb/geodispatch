@@ -3300,6 +3300,162 @@ Open, not merged:
 Not started: the failure test, the Porcupine check, the TLA+ model and the Phase 1
 measurements. The outline's section 2 targets still wait for my approval.
 
+## 2026-12-23: the replicas' service in a .proto file
+
+The replicas sent Raft's messages to each other through a gRPC service written by hand
+in Go (a hand-made service description, with an empty reply). I asked for it to move
+into a `.proto` file under an internal package, with buf's lint and breaking-change
+checks, like the public API. An AI tool made the change; I have not reviewed it.
+
+### What changed
+
+- `internal/raftnode/proto/geodispatch/raftnode/v1/transport.proto`: the service
+  `RaftService` with one client-streaming call, `Send(stream SendRequest) returns
+  (SendResponse)`. Each `SendRequest` holds one Raft message (`raftpb.Message`). The Go
+  code is generated beside it, from its own template (`buf.gen.raftnode.yaml`), since
+  `buf.gen.yaml` writes under `api/`.
+- **The wire changes.** The stream used to carry `raftpb.Message` itself and reply with
+  `google.protobuf.Empty`; now each message is wrapped in a `SendRequest`, and the reply
+  is `SendResponse`. buf's STANDARD lint requires a request and a response message of
+  their own for each call, which keeps room to add fields later without changing the
+  call. A replica of the old build and one of the new can't talk. Nothing is deployed,
+  so nothing breaks; from now on the breaking check guards this service too.
+- `third_party/etcd-raft/raft.proto`: an unchanged copy of etcd Raft's own message
+  definitions, which the service imports. It is etcd's, so it is not linted; but it is
+  what is inside each `SendRequest` on the wire, so it is checked for breaking changes
+  like our own modules. `tools/check-vendored.sh` checks that it is the file in the
+  etcd Raft module go.mod requires: when go.mod moves to a new etcd Raft version, the
+  copy must follow, and the breaking check then fails if the new messages break the
+  old ones. The Go code for those messages still comes from that module.
+- The transport's Go code uses the generated service: the server embeds the generated
+  "unimplemented" server, and drops a request without a message or with a message for
+  another replica, as before. `MaxMessage` already had room for the wrapper's few bytes;
+  the largest-entry test sends through it, and the largest-snapshot test (from part 5)
+  now measures the message inside its `SendRequest`.
+
+### The checks
+
+- `buf lint` covers both modules of our own.
+- `tools/check-breaking.sh` takes the modules from buf.yaml (`buf config ls-modules`)
+  and compares each with the same module in the base commit, since buf can't compare a
+  workspace of three modules with one of one. A module the base's buf.yaml lists that
+  buf.yaml no longer does fails (deleted or moved), and so does a module with no
+  self-test in the script. Each self-test deletes a field from a copy of the tree and
+  requires buf to report it, by the same comparison the real check makes: against the
+  base's copy of the module when it has one, and under the base's rules too when
+  buf.yaml changed. A module the base doesn't have is accepted only if it never existed
+  in its history. A shallow clone is refused, since the history may be missing.
+- `tools/check-generated.sh` takes the modules from buf.yaml too, requires each (but the
+  vendored one) to be the input of a `buf.gen*.yaml` template, deletes the generated
+  files, runs every template, and fails on any difference, which includes a file no
+  template makes any more, or on any file the generators change outside the modules
+  (a template whose output moved).
+- `tools/check-vendored.sh` compares the copy of `raft.proto` with the module's, after
+  checking that a changed copy is refused by the same comparison, and requires the
+  directory to hold only that file and its README.
+
+### After the first review
+
+An independent review found no blocker, three should-fix items and five nits. The
+should-fix items: the etcd Raft messages, the part that is actually on the wire, were
+left out of the breaking check while the comments said the service was safe across a
+rolling upgrade; the list of modules was written in the script, so a module dropped
+from buf.yaml or moved would never have been compared; and the self-test compared the
+tree with a copy of itself, not the way the real comparison runs against the base
+(with the base's rules), so it proved less than it claimed. All three are answered as
+described above, as are four nits (shallow clones, outputs outside the two
+directories, the vendored directory's contents, a test comment). The fifth nit, the
+date of this entry, needs no change: the work was done on 2026-12-23, UTC.
+
+### After the second review
+
+A second review found no blocker, one should-fix item and five nits. The should-fix:
+renaming a whole package, a common way to version a service (`v1` to `v2`), passed
+the breaking check, although it changes every method's path, so old and new replicas
+could no longer talk. `PACKAGE_NO_DELETE` is added to the breaking rules (it applies
+to the public API too), with a self-test that renames the internal service's package.
+The nits: check-generated now works from buf.yaml's modules and every template, and
+deletes the generated files before it regenerates them; the vendored directory's
+listing is sorted the same way in every locale; a self-test whose line the base lacks
+fails instead of quietly testing less; the base's copy is checked to hold every file
+(`git archive` obeys `export-ignore`); and four comments now say exactly what the code
+does.
+
+## 2026-12-23: a check that commits use my noreply address
+
+One commit on main (d5a3f53, a merge) was made with a private address instead of my
+GitHub noreply address. I'll deal with that commit myself; history is not rewritten
+here. This check finds a wrong address in a pull request or a push and turns CI red; it
+can't stop one. An AI tool wrote it, and I have not reviewed it.
+
+### How it works
+
+`tools/commitemails` reads the commits CI is checking and fails if one has an author or
+committer address other than my noreply address. It runs in the security job, which
+already fetches the whole history.
+
+- **Which commits.** A pull request is checked for every commit of its head that its
+  base branch, as CI fetched it, doesn't have. The base commit GitHub recorded with the
+  event can be older, and then main's own later commits would count as the pull
+  request's. A push to main is checked for the pushed commits (before..after). A push
+  to a `phase0/**` branch, the only other branches push CI runs on, is checked for
+  every commit main doesn't have, which also covers a new branch and a force-push. Any
+  other branch is checked only once a pull request is open for it. The weekly run and a manual run on main check main's
+  tip; a manual run on another branch checks what main doesn't have. So d5a3f53, which
+  is already on main, fails no run; a scan of the whole history would have failed every
+  run until that commit was gone. Any other event is refused, so a trigger added later
+  can't pass by checking the wrong commits.
+- **GitHub's merges.** When a pull request is merged with a merge commit, GitHub makes
+  the commit and records its own noreply address as the committer. Those commits
+  are accepted only if they are merges of exactly two commits and their author is my
+  address. A plain commit with GitHub as its committer is refused. Anyone could write
+  that committer address on a merge they make locally; that leaks nothing, so I accept
+  it.
+- **What it can't do.** A red pull request blocks a merge only if the check is
+  required, and GitHub's merge commit is first checked after it is on main. GitHub's
+  author address on that commit comes from my account's email settings. So my account
+  keeps "Keep my email addresses private" and "Block command line pushes that expose my
+  email" on, and the check is what catches a mistake that gets past them. A branch
+  pushed without a pull request (other than `phase0/**`) is never checked: my flow
+  pushes a branch before opening its pull request, so that first push is checked only
+  when the pull request opens. If I rewrite main to remove d5a3f53, the push that does
+  it usually fails the check with status 2, because the commit main pointed to before
+  is gone and its range can't be read; if another branch still holds that commit, the
+  rewritten commits are checked instead. Either way it fails closed, and the run after
+  it passes.
+- **Exact comparison.** Addresses are compared ignoring the case of ASCII letters only.
+  Unicode case folding would let a look-alike (a long s for an s) pass. The addresses
+  are read with git's `%ae` and `%ce`, which a `.mailmap` never changes (only `%aE` and
+  `%cE` follow it), so a `.mailmap` in a pull request can't rename an address;
+  `--no-use-mailmap` only makes that explicit. `-want` must be shaped like a noreply
+  address: digits, a plus, a name, then the domain.
+  Every commit ID must be a full ID, and the base branch a plain name, so that git can
+  never read a value as an option. Replace refs are ignored, so a replacement can't
+  stand in for a commit (CI doesn't fetch them, so this is for local runs).
+- **It checks itself.** CI runs the tool and the workflow from the commit it checks, so
+  a change that broke them would be checked by the broken version. The check guards
+  against mistakes, not against someone who can push.
+- **No address in the repo or the log.** My address contains my account name, so it is
+  not written in the repo: CI builds it from GitHub's context (`repository_owner_id` and
+  `repository_owner`). The tool never prints an address it refuses, because CI logs are
+  public. It names the commit and says which address is wrong.
+- **It fails closed.** A missing argument, an unreadable commit or a git error is exit
+  status 2, never a pass.
+
+### How it is checked
+
+The tests build throwaway repositories with planted commits made with another address,
+as the author and as the committer. They check every event, a planted commit deep in a
+range, GitHub's merges, a new branch, bad arguments, and that the refused address is not
+printed. Each rule has a planted fault in the tool; the runs are saved in the evidence
+directory for 2026-12-23 (`proofs-emails*`, the last on this pull request's final
+commit). The tool was also run on this repository's real history, built from this pull
+request's last code change, and saved in `emails-real-history-2`: as pushes to main,
+bddbf6a..dd50776 and a7bd366..dd50776 (both hold d5a3f53) are refused, and
+dd50776..787d495, the 54 commits since with GitHub's merges among them, is accepted; so
+is a weekly run on 787d495. The output holds no address. Turning off signature output has no planted fault: it
+only matters with a signing key in the user's git config.
+
 ## 2026-12-23: loopback addresses only, until TLS
 
 I accepted having no TLS in Phase 1, on the condition that `assignd` refuses any
@@ -3364,6 +3520,119 @@ cut. That is a known gap.
 in the test, runs the refusal for every one of them, and the acceptance for ext4, XFS,
 Btrfs and overlay. Nothing checks this table against the code; it was compared by hand
 on 2026-12-23 (19 file systems).
+
+## 2026-12-23: where Phase 1 stands, night
+
+An AI tool did this night's work while I was away, and I have not reviewed it.
+
+Merged into main since "where Phase 1 stands, evening", each after automated review
+without my review: three replicas as processes (#16, part 4), snapshots and compaction
+(#17, part 5), and the loopback-only rule while there is no TLS (#20).
+
+GitHub Actions has started no job since about 01:50 UTC: every run ends at once with a
+notice that recent account payments failed or the spending limit needs raising. So no
+pull request can pass the merge gate's first item, and nothing else was merged.
+
+Open, not merged:
+
+- **#18, the commit-email check.** Its fourth and last review round found one
+  should-fix item, fixed afterwards; under my rule of at most four rounds it stays open
+  with that finding listed.
+- **#19, the internal replica service as a .proto** under buf lint and breaking-change
+  checks. Its third review round found no blocker or should-fix item, and its planted
+  faults were all caught; it waits only for CI.
+- **#21, the failure test** (draft): kill the leader under load, measure write
+  unavailability, check no acknowledged assignment is lost, and check a lagging replica
+  catches up from a snapshot. In the only saved run of the test itself (not one of its
+  planted known-bad runs), writes were unavailable for 283 ms (from the kill to the end
+  of the first write started after it that was acknowledged with a result), and no
+  acknowledged assignment was lost. That is one run of three replica processes on one
+  laptop, not a distribution, and nothing of it ran on AWS.
+- **#22, the Porcupine check** (draft): contended histories from three replica
+  processes, each killed and restarted in turn, with calls sent again on purpose,
+  checked against a model of a vehicle.
+- **#23, the TLA+ model** (draft): TLC on the assign protocol. It found two rules the
+  gateway needs, which were questions for me (answered below): a ride request must not
+  end while one of its tries is still open, and must not be tried in another Raft group
+  while its try in the first group may still succeed, because a group knows only its own
+  keys.
+
+Each of #21, #22 and #23 had its four review rounds; the fourth found should-fix items
+in each, which are listed in the pull requests, so under my rule they stay open.
+
+The leak-scan exceptions I approved are in the local leak scan, not in the repo: each
+by exact fingerprint, expiring on 2027-03-23, with a test that a real secret in the
+same file is still caught.
+
+Not started: the Phase 1 measurements. They need a switch to turn batching off in the
+replica, which is a design change for me to approve first. The outline's section 2
+targets still wait for my approval.
+
+Added later on 2026-12-23, after I answered the night's questions: GitHub Actions runs
+again, because the repository is now public. #18 was merged after a fifth automated
+review of only its last fix, an exception to my four-round rule that I approved. #19 was
+brought up to date with main; it passed CI, and its planted faults were run again on
+that commit and all caught. Both were merged after automated review; I did not review
+either. I decided that the Phase 1 checks are not the hand-written simulation harness
+(recorded in lessons-learned), and I approved the switch to turn batching off. I made
+the two gateway rules TLC found Phase 2 requirements. To meet them, when a try's outcome
+is unknown, the gateway settles it in that group with a definitive step for the same
+idempotency key (for example a committed abort) before it tries another group. Later
+entries record what follows.
+
+## 2026-12-23: a write waiting on a replica that installs a snapshot
+
+An AI tool wrote this, and I have not reviewed it.
+
+The failure test (PR #21) failed in CI's race job, and in the same way on my laptop
+under `-race` with the test held to 2 CPUs: the lagging replica's write timed out again
+and again. The cause is in `internal/raftnode`. A replica answers a proposal of its own
+when it applies the proposal's entry. A follower that installs a snapshot from the
+leader never applies the entries inside the snapshot one by one, so a proposal whose
+entry is in it was never answered, and its caller waited until it gave up. Only a change
+of leader or term ended such waits before. Under `-race`, the restarted replica of the
+failure test kept falling behind the leader's compacted log and installing snapshots,
+4 within 3 s of its restart in one run, so its writes kept ending at their deadlines.
+
+### The fix
+
+When a replica installs a snapshot, every proposal it still waits on gets the new error
+`ErrCoveredBySnapshot`. (Raft hands no committed entries in the same batch as a
+snapshot, so none of them could have been answered there.) Its outcome is unknown, as
+with `ErrOutcomeUnknown`: the entry may be in the snapshot, or may come later, or never.
+The caller sends the same command again: an assign or a complete with its idempotency
+key gets the first result if there was one, and an update finds the first applied
+(STALE_SEQ) if it was. The service sends the error as UNAVAILABLE, the code that says
+to retry. It is a separate error from `ErrOutcomeUnknown` because that one means the
+leader or the term changed. Over gRPC both are UNAVAILABLE with the error's text as the
+message, so a client that counts leader changes must match the text of
+`ErrOutcomeUnknown` and not only the code. A proposal waiting through an install that also changes the term gets the new
+error; either says the outcome is unknown.
+
+### How it is checked
+
+`TestAProposalCoveredByASnapshotIsAnswered` holds back one follower: it still gets the
+leader's heartbeats, so it keeps its leader and term, but no entries and no snapshots.
+Two commands of its own, an update and an assign with an idempotency key, are forwarded
+to the leader and committed by the other two replicas. After 100 more updates the
+leader's latest snapshot is past both, and its log is compacted. Then the follower is
+let go: it must install a snapshot, and both its waiting commands must get
+`ErrCoveredBySnapshot` within 10 s. Sent again, the update must find the first applied
+(STALE_SEQ), and the assign must get its first assignment back, marked as retried, with
+the vehicle assigned once, by that key, on every replica. The test also fails if the
+follower moved, or a command was answered, while it was held back. `TestErrorsMapToCodes`
+checks the code the service sends. Known-bad inputs, each planted in a clean copy: no
+answer on an install (the test's 10 s pass), the wrong error, no mapping (the service
+sends INTERNAL), the hold that holds nothing back, an answer on every batch of a
+replica that is not the leader and not only on an install, the install not counted,
+updates that do not refuse a repeated sequence number, and an assign sent again whose
+key is not looked up.
+
+A risk the fix does not remove: a replica that keeps installing snapshots, as the
+failure test's did under `-race` with 5 entries kept, now answers each write through it
+at once as unknown, and a client that sends it again at once adds another entry to the
+log. That is a fast retry instead of a long wait; why the replica keeps falling behind is
+a matter of how many entries the leader keeps (5,000 by default).
 
 ## 2026-12-23: the TLA+ model of the assign protocol
 
