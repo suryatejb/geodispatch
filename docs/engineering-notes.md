@@ -3907,3 +3907,62 @@ Open, not merged, when the session stopped:
 
 Not done: the Phase 1 measurements. They need batching, the metrics and the load
 generator on main first, since I measure only from main.
+
+## 2026-12-23: the lagging-snapshot test's 101 commands
+
+An AI tool wrote this, and I have not reviewed it.
+
+On 2026-12-23 at 06:30 UTC, CI's race job failed
+`TestLaggingReplicaCatchesUpFromASnapshot` on a change to the notes alone: "a replica
+applied 101 commands, want 100" (`2026-12-23/flake-lagging`). The test stops a follower,
+sends 100 updates, and checks that every replica ends having applied exactly 100
+commands. I asked for one thing to be ruled out before anything else: a command applied
+twice.
+
+No entry was applied twice. The state machine refuses an index at or below the last it
+applied (`ErrAlreadyApplied`), and the replica stops on that error. The 101st command is
+a second entry in the log, holding the same update, which the machine refused. The test
+sent it itself. Its updates went through `proposeRetrying`, which gives each try 500 ms
+(50 ticks) and sends the same update again when a try's outcome is unknown. A try whose
+time runs out after the replica's loop has taken it is already in the leader's log, and
+is still committed. The try sent after it is a second entry. The first is applied and
+updates the vehicle; the second finds the seq already applied and is refused
+(`STALE_SEQ`), which `proposeRetrying` accepts after an unknown outcome. The vehicle is
+right, and the log holds 101 commands. From outside, the test cannot tell this case
+from a try whose time ran out before the loop took it, which never reaches the log:
+both end with the same error.
+
+The AI tool showed this on my laptop, on main with a diagnostic patch that was never
+committed (`2026-12-23/flake101-mechanism-20261223T1740Z`). The patch made one log sync,
+before the 51st update, take 700 ms longer. In 10 runs, the 51st update's first try ran
+out of time in every run. In 2, the try sent again was refused as `STALE_SEQ` and both
+running replicas applied 101 commands. In the other 8, it was answered `OK` and they
+applied 100. On CI the stall would have come from a slow sync or a busy machine. That
+part is inferred, not shown: the failed run printed nothing else. Reproducing the failure
+itself, without the stall, failed. The test passed 100 times under the race detector on
+two CPUs shared with four busy loops (`flake101-load1-20261223T1731Z`), and 200 times on
+one CPU shared with six (`flake101-load2-20261223T1733Z`).
+
+The fix is in the test, and the check stays as it is. `lagBehindASnapshot`, which both
+lagging-snapshot tests use, now sends each update once through `c.propose`, as
+`TestReplicasAgree` does for its exact count. That helper sends again only an update
+Raft dropped, which leaves no entry. Any other error, an unknown outcome included, fails
+the test there with its reason. So the count of 100 is exact, and a stall long enough
+to lose a try's outcome is reported as itself, not as a 101st command.
+
+- `TestAnUpdateSentAgainWhileInFlightIsAppliedOnce` pins the mechanism without timing.
+  While it drops the followers' acknowledgements of appends (their heartbeats keep the
+  leader in place), an update's first try runs out of time. It checks that the term,
+  the leader and the applied count did not move. Then the acknowledgements flow again
+  and the same update is sent again. It must be refused as `STALE_SEQ`, the replicas
+  must apply exactly two commands more, and the vehicle must be held as updated once.
+- Planted faults, each run three times from a clean clone, each run having to fail
+  with the fault's message: the machine taking an update whose seq is not above the
+  last (the update sent again applied twice); one command more in the lagging
+  replica's log than the 100 updates; and raftnode applying each committed entry a
+  second time, as the next command. Their results are in the pull request's
+  description.
+- The same retry can make other tests' exact checks wrong. Only these two used
+  `proposeRetrying` before an exact count; `TestReplicasAgree` already used
+  `c.propose`. `proposeRetrying` stays for the tests that lose messages or kill the
+  leader on purpose, where an unknown outcome is expected.
