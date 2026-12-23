@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -71,15 +73,71 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 }
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
-// freeAddr returns a 127.0.0.1 address that was free a moment ago.
+// freeAddr returns a loopback address that was free a moment ago, with a port below the
+// machine's ephemeral range. The kernel hands out a port for ":0" from that range, and
+// outgoing connections take their source ports from it too: after the test closes its
+// listener, any connection on the machine (the tests' own gRPC clients among them) can
+// take the port before the replica binds it, and the replica then cannot listen and
+// exits at once. Below the range, only another listener can take it. A port is not
+// handed out again while the test that asked for it runs (the replicas of a group bind
+// theirs only once all are chosen); it is taken back when that test ends. So t must be
+// the test whose replicas use the address, not a subtest that ends before them.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	low := ephemeralLow(t)
+	handedOut.mu.Lock()
+	defer handedOut.mu.Unlock()
+	for range 100 {
+		port := lowestTestPort + rand.IntN(low-lowestTestPort)
+		if handedOut.ports[port] {
+			continue
+		}
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			continue // taken
+		}
+		addr := l.Addr().String()
+		_ = l.Close()
+		handedOut.ports[port] = true
+		// Taken back when the test ends, after the cleanups registered later, which stop
+		// its replicas, so that repeated runs in one process (-count) don't use them up.
+		t.Cleanup(func() {
+			handedOut.mu.Lock()
+			defer handedOut.mu.Unlock()
+			delete(handedOut.ports, port)
+		})
+		return addr
+	}
+	t.Fatalf("no free port found below %d in 100 tries", low)
+	return ""
+}
+
+// handedOut are the ports freeAddr has returned in this process and not yet taken back.
+var handedOut = struct {
+	mu    sync.Mutex
+	ports map[int]bool
+}{ports: map[int]bool{}}
+
+// lowestTestPort is the lowest port freeAddr uses: below it are the ports of common
+// services.
+const lowestTestPort = 10000
+
+// ephemeralLow returns the first port of the machine's ephemeral range.
+func ephemeralLow(t *testing.T) int {
+	t.Helper()
+	data, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().String()
+	fields := strings.Fields(string(data))
+	if len(fields) != 2 {
+		t.Fatalf("ip_local_port_range is %q, want two ports", data)
+	}
+	low, err := strconv.Atoi(fields[0])
+	if err != nil || low < lowestTestPort+1000 {
+		t.Fatalf("the ephemeral range starts at %q: the tests need it to start at %d or above, so that they have ports below it", fields[0], lowestTestPort+1000)
+	}
+	return low
 }
 
 // tmpfsDir is a directory for the boot-ID marker on /dev/shm, a tmpfs on Linux.
@@ -124,6 +182,19 @@ func (r *replica) start(t *testing.T, extra ...string) {
 		_ = cmd.Process.Kill()
 		<-exited
 	})
+}
+
+// failedKill fails the test for a kill that failed with err (most likely because the
+// replica had already exited), with how the replica exited and all it printed: the
+// output is read once the process's end is recorded, so that none is cut off.
+func (r *replica) failedKill(t *testing.T, err error) {
+	t.Helper()
+	select {
+	case <-r.exited:
+		t.Fatalf("killing replica %d: %v; it had exited (%v); its output:\n%s", r.id, err, r.exitErr, r.out)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("killing replica %d: %v; its end not recorded within 5 s; its output:\n%s", r.id, err, r.out)
+	}
 }
 
 // wait waits for the process to exit, and returns its exit status.
@@ -210,7 +281,7 @@ func TestThreeReplicas(t *testing.T) {
 		t.Fatalf("assign: %v", first)
 	}
 	if err := rs[0].cmd.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatal(err)
+		rs[0].failedKill(t, err)
 	}
 	rs[0].wait(t, 5*time.Second)
 	again := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
@@ -223,7 +294,7 @@ func TestThreeReplicas(t *testing.T) {
 	// all three restart from their logs.
 	for _, r := range rs[1:] {
 		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
-			t.Fatal(err)
+			r.failedKill(t, err)
 		}
 		r.wait(t, 5*time.Second)
 	}
@@ -536,5 +607,59 @@ func TestStopRoutesUnsafeThroughTheMarker(t *testing.T) {
 		if got != c.want || called != c.marker {
 			t.Errorf("%s: status %d, marker %v; want %d, %v", c.name, got, called, c.want, c.marker)
 		}
+	}
+}
+
+// The replicas' ports are below the machine's ephemeral range, where no outgoing
+// connection takes one, and at or above lowestTestPort. The range is read here on its
+// own, not through ephemeralLow, so that a wrong reading there is caught.
+func TestReplicaPortsAreBelowTheEphemeralRange(t *testing.T) {
+	data, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var low, high int
+	if n, err := fmt.Sscan(string(data), &low, &high); n != 2 || err != nil {
+		t.Fatalf("ip_local_port_range is %q: %v", data, err)
+	}
+	// 1,000 ports out of about 22,000: chosen at random with no check, two would be the
+	// same in all but fewer than one run in a billion (e^-21).
+	seen := map[int]bool{}
+	for range 1000 {
+		addr := freeAddr(t)
+		_, p, err := net.SplitHostPort(addr)
+		port, _ := strconv.Atoi(p)
+		if err != nil || port < lowestTestPort || port >= low {
+			t.Fatalf("freeAddr gave %s: want a port from %d to %d, below the ephemeral range", addr, lowestTestPort, low-1)
+		}
+		if seen[port] {
+			t.Fatalf("freeAddr gave port %d twice", port)
+		}
+		seen[port] = true
+	}
+}
+
+// A port is held while the test that asked for it runs, and taken back when it ends.
+func TestReplicaPortsAreTakenBackWhenTheTestEnds(t *testing.T) {
+	var port int
+	held := func() bool {
+		handedOut.mu.Lock()
+		defer handedOut.mu.Unlock()
+		return handedOut.ports[port]
+	}
+	t.Run("asks", func(t *testing.T) {
+		_, p, err := net.SplitHostPort(freeAddr(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if port, err = strconv.Atoi(p); err != nil {
+			t.Fatal(err)
+		}
+		if !held() {
+			t.Fatalf("port %d is not held while its test runs", port)
+		}
+	})
+	if held() {
+		t.Fatalf("port %d is still held after its test ended", port)
 	}
 }
