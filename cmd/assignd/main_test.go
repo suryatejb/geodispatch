@@ -59,8 +59,11 @@ type replica struct {
 	out                *syncBuffer
 	exited             chan struct{}
 	exitErr            error
-	started            time.Time
-	limitHit           bool // the process was killed by its replicaLimit (read after exited)
+	started, ended     time.Time
+	limitHit           bool          // the process was killed by its replicaLimit (read after exited)
+	past               []*syncBuffer // the output of each earlier start, oldest first
+	limit              time.Duration // the limit the current process runs under
+	limitWanted        bool          // set by a test that kills a replica with its limit on purpose
 }
 
 // replicaLimit is how long a replica process may run before it is killed. It must
@@ -165,7 +168,8 @@ func tmpfsDir(t *testing.T) string {
 // first, so a replica gone silent is never left unexplained).
 func (r *replica) start(t *testing.T, extra ...string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), replicaLimit)
+	limit := replicaLimit
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	args := append([]string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
 		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}, extra...)
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
@@ -175,6 +179,9 @@ func (r *replica) start(t *testing.T, extra ...string) {
 	cmd.Dir = r.cwd
 	cmd.Env = append(os.Environ(), asMain+"=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL} // gone with the test binary
+	if r.out != nil {
+		r.past = append(r.past, r.out)
+	}
 	r.out = &syncBuffer{}
 	cmd.Stdout, cmd.Stderr = r.out, r.out
 	if err := cmd.Start(); err != nil {
@@ -182,32 +189,37 @@ func (r *replica) start(t *testing.T, extra ...string) {
 		t.Fatal(err)
 	}
 	exited := make(chan struct{})
-	r.cmd, r.exited, r.started, r.limitHit = cmd, exited, time.Now(), false
+	started := time.Now()
+	r.cmd, r.exited, r.started, r.limitHit, r.limit = cmd, exited, started, false, limit
+	// This process's own end, for its cleanup, which runs after the replica may have
+	// been started again.
+	var hit bool
+	var ended time.Time
 	go func() {
-		r.exitErr = cmd.Wait()
-		r.limitHit = ctx.Err() == context.DeadlineExceeded
+		err := cmd.Wait()
+		hit, ended = ctx.Err() == context.DeadlineExceeded, time.Now()
+		r.exitErr, r.limitHit, r.ended = err, hit, ended
 		cancel()
 		close(exited)
 	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		<-exited
-		if r.cmd == cmd && r.limitHit {
-			t.Errorf("replica %d %s", r.id, r.limitNote())
+		if hit && !r.limitWanted {
+			t.Errorf("replica %d %s", r.id, limitNote(limit, ended.Sub(started)))
 		}
 	})
 }
 
-// limitNote says that the replica was killed by its limit, and when; call it only once
-// the process's end is recorded (after exited).
-func (r *replica) limitNote() string {
-	return fmt.Sprintf("was killed by its limit of %v, %v after it started: the test ran longer than a replica may", replicaLimit, time.Since(r.started).Round(time.Second))
+// limitNote says that a replica's process was killed by its limit, and how long it ran.
+func limitNote(limit, lived time.Duration) string {
+	return fmt.Sprintf("was killed by its limit of %v, %v after it started: the test ran longer than a replica may", limit, lived.Round(100*time.Millisecond))
 }
 
 // endNote says how the replica's process ended, once that is recorded (after exited).
 func (r *replica) endNote() string {
 	if r.limitHit {
-		return r.limitNote()
+		return limitNote(r.limit, r.ended.Sub(r.started))
 	}
 	return fmt.Sprintf("had exited (%v)", r.exitErr)
 }
@@ -696,6 +708,7 @@ func TestAReplicaPastItsLimitIsRecorded(t *testing.T) {
 	defer func(d time.Duration) { replicaLimit = d }(replicaLimit)
 	replicaLimit = 2 * time.Second
 	r := group(t, 1)[0]
+	r.limitWanted = true // this test wants the kill: the cleanup is not to fail it
 	r.start(t, "-new")
 	select {
 	case <-r.exited:
@@ -708,5 +721,7 @@ func TestAReplicaPastItsLimitIsRecorded(t *testing.T) {
 	if note := r.endNote(); !strings.Contains(note, "was killed by its limit of 2s") {
 		t.Fatalf("how it ended, as a failed kill would say: %q", note)
 	}
-	r.limitHit = false // this test wanted the kill: the cleanup is not to fail it
+	if lived := r.ended.Sub(r.started); lived < 2*time.Second || lived > 10*time.Second {
+		t.Fatalf("recorded as running %v under a 2 s limit", lived)
+	}
 }

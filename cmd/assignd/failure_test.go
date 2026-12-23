@@ -262,6 +262,28 @@ var reported = regexp.MustCompile(`is at term|is the leader|no longer the leader
 const reportLines = 400
 
 // lastLines returns the last n lines of s.
+// report is the replica's reported lines, from each of its starts (the killed leader's
+// account before the kill is in an earlier start's output), the last reportLines of each,
+// each line after "start <n>: ".
+func (r *replica) report() []string {
+	var out []string
+	for i, b := range append(slices.Clone(r.past), r.out) {
+		if b == nil {
+			continue
+		}
+		var ls []string
+		for _, l := range strings.Split(b.String(), "\n") {
+			if reported.MatchString(l) {
+				ls = append(ls, l)
+			}
+		}
+		for _, l := range ls[max(0, len(ls)-reportLines):] {
+			out = append(out, fmt.Sprintf("start %d: %s", i+1, l))
+		}
+	}
+	return out
+}
+
 func lastLines(s string, n int) string {
 	lines := strings.SplitAfter(s, "\n")
 	if len(lines) > n {
@@ -300,14 +322,8 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		// Passed or failed, each replica's own account of its leaders, elections, drops,
 		// slow log writes and late ticks, which CI's testgate prints (report lines).
 		for _, r := range rs {
-			var ls []string
-			for _, l := range strings.Split(r.out.String(), "\n") {
-				if reported.MatchString(l) {
-					ls = append(ls, l)
-				}
-			}
-			for _, l := range ls[max(0, len(ls)-reportLines):] {
-				t.Logf("report: replica %d: %s", r.id, l)
+			for _, l := range r.report() {
+				t.Logf("report: replica %d, %s", r.id, l)
 			}
 		}
 		if t.Failed() {
@@ -537,9 +553,6 @@ func saveReport(t *testing.T, name string, run history.Run, rep history.Report) 
 	}
 }
 
-// The failure test relies on the step-down line: a leader that loses its majority
-// (CheckQuorum) must log that it stopped leading. Both followers are killed, and the
-// leader must say so within a few election timeouts.
 // -raft-log adds etcd Raft's own log to the replica's output, each line naming the
 // replica; without it, there is none.
 func TestRaftLogIsWrittenOnlyWhenAsked(t *testing.T) {
@@ -593,6 +606,9 @@ func TestRaftLogIsWrittenOnlyWhenAsked(t *testing.T) {
 	}
 }
 
+// The failure test relies on the step-down line: a leader that loses its majority
+// (CheckQuorum) must log that it stopped leading. Both followers are killed, and the
+// leader must say so within a few election timeouts.
 func TestStepDownIsLogged(t *testing.T) {
 	rs := group(t, 3)
 	for _, r := range rs {
@@ -617,4 +633,25 @@ func TestStepDownIsLogged(t *testing.T) {
 		}
 		return false
 	})
+}
+
+// The report covers every start of a replica, so a passing run still shows the killed
+// leader's account before the kill: only reported lines, the last reportLines of each
+// start, in order.
+func TestTheReportCoversEveryStart(t *testing.T) {
+	buf := func(s string) *syncBuffer { b := &syncBuffer{}; _, _ = b.Write([]byte(s)); return b }
+	var many strings.Builder
+	for i := range reportLines + 5 {
+		fmt.Fprintf(&many, "assignd 1: replica 1 is at term %d\n", i)
+	}
+	r := &replica{id: 1, past: []*syncBuffer{buf("assignd 1: replica 1 is at term 2\nassignd 1: noise\n"), buf(many.String())},
+		out: buf("assignd 1: replica 1 is at term 9\n")}
+	got := r.report()
+	if len(got) != 1+reportLines+1 {
+		t.Fatalf("%d lines, want %d", len(got), 1+reportLines+1)
+	}
+	if got[0] != "start 1: assignd 1: replica 1 is at term 2" || got[1] != "start 2: assignd 1: replica 1 is at term 5" ||
+		got[len(got)-1] != "start 3: assignd 1: replica 1 is at term 9" {
+		t.Fatalf("first %q, second %q, last %q", got[0], got[1], got[len(got)-1])
+	}
 }

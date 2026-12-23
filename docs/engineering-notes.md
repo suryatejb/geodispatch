@@ -4279,8 +4279,9 @@ The next CI failure, on this branch (GitHub Actions run 51401152202, under the r
 detector), printed these lines. What follows is what they show; the cause, found with
 the status lines of the run after it, is in "The cause" below.
 
-- On every replica, ticks came 200 to 680 ms apart for most of the run, against a 20 ms
-  tick, and the leader's syncs took up to 52 ms. Raft counts its election timeout and
+- On every replica, the late-tick lines gave gaps of 200 to 680 ms between ticks
+  through most of the run, against a 20 ms tick (each line is one gap, with the longest
+  of those it left out, so they show that such gaps kept coming, not every gap), and the leader's syncs took up to 52 ms. Raft counts its election timeout and
   heartbeats in ticks, so a starved replica's clock slows down with it.
 - The lagging replica restarted, installed a snapshot (its sync took 167 ms, and its
   loop then had a 2.36 s gap between two ticks), and 13 s later installed a second one:
@@ -4330,23 +4331,43 @@ and this run took 62 s under the race detector, 40 s of it waiting with the lagg
 replica stopped until 2,004 writes were answered.
 
 The failure before (run 51401152202) fits the same cause. The two replicas that never
-restarted started at the same moment; their last lines came 0.9 s and 0.1 s before the minute
-was up, and nothing after. The lagging replica had restarted later, so it outlived them. Everything listed
-above follows: alone, it was a pre-candidate for good, its pre-votes reached no one, and
+restarted started at the same moment; their last lines came 0.9 s and 0.1 s before the
+minute was up, and nothing after. The lagging replica had restarted later, so it
+outlived them. Everything listed above follows: alone, it was a pre-candidate for good, its pre-votes reached no one, and
 it dropped every proposal. This is inferred from the timing, which matches to the
 second; that run had no status lines.
 
-So it was not a liveness problem in the replicas. In run 51410154257 the term stayed 2
-and the leader stayed 2 until the kill. Neither run shows a leader change caused by slow
-syncs, so I changed no Raft timeout and added no retry. Not the cause, but worth
-recording: in that run the leader's link to the lagging replica broke 807 times and
-dropped 183 messages from a full queue, and the leader's inbox held up to 1,475
-messages, while the lagging replica caught up from its snapshot.
+So these two failures were not a liveness failure of the replicas. In run 51410154257
+the term stayed 2 and the leader stayed 2 until the kill. Neither run shows a leader
+change caused by slow syncs, so I changed no Raft timeout and added no retry. The AI tool
+read both CI logs and took the timings above from them.
+
+What stays open: the counts in a status line are totals since the process started. The
+leader's 807 broken streams to the lagging replica fit the 40 s it was down, with a new
+try every 50 ms, and the 183 messages dropped from that link's full queue fit the same
+time. But every replica's loop fell behind its 20 ms tick by hundreds of milliseconds
+again and again, the lagging replica's loop stopped for 2.36 s after an install, and the
+leader's inbox held up to 1,475 of its 4,096 places. If an inbox fills, `Step` drops
+messages, heartbeat answers among them, and with CheckQuorum a leader that hears from
+no majority steps down. Neither run shows that happening, and I have not explained the
+stalls. They are the next thing to look at if the failure test fails on the runner
+again, and the status lines now give each replica's inbox each second to see it.
 
 The fix is in the test helper. A replica may now run for 5 minutes, longer than any
-test takes. A replica killed by that limit fails the test in its cleanup, saying so,
-whatever else failed first, and a kill that finds it already gone says so too. Every
-kill in the replica tests now says how the replica had ended, if it had.
+test takes. A replica process killed by that limit fails the test in its cleanup,
+saying so and how long it ran, whatever else failed first and even if the replica was
+started again since; and a kill that finds it already gone says so too. Every kill in
+the replica tests now says how the replica had ended, if it had.
+
+The review of these changes found that the report lost the killed leader's account
+before the kill: each start of a replica began a new output, and the report read only
+the last. It now covers every start, each line labelled with its start. A status read
+of a replica whose loop is stuck gives up while handing the request over; the second
+wait, for the answer, could never time out, since a loop that takes the request answers
+at once, so it is gone.
 
 - `TestAReplicaPastItsLimitIsRecorded`: a replica given a 2 s limit is killed within
-  15 s, the kill is recorded as the limit's, and a failed kill would say so.
+  15 s, the kill is recorded as the limit's with how long the process ran, and a failed
+  kill would say so.
+- `TestTheReportCoversEveryStart`: the report has the reported lines of each start, the
+  last 400 of each, in order.

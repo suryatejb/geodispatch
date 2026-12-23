@@ -505,22 +505,15 @@ func (n *Node) Status() (Status, bool) {
 }
 
 // StatusWithin is Status, giving up after d: false if the replica has stopped, or if its
-// loop did not answer within d (it is busy, or stuck). The loop's late answer is then
-// dropped.
+// loop did not take the request within d (it is busy, or stuck). A loop that takes the
+// request answers at once, into a channel with room, so only the handing over can wait.
 func (n *Node) StatusWithin(d time.Duration) (Status, bool) {
-	c := make(chan Status, 1) // the loop never blocks on it, however late it answers
+	c := make(chan Status, 1)
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case n.statec <- c:
-	case <-n.donec:
-		return Status{}, false
-	case <-t.C:
-		return Status{}, false
-	}
-	select {
-	case s := <-c:
-		return s, true
+		return <-c, true
 	case <-n.donec:
 		return Status{}, false
 	case <-t.C:
