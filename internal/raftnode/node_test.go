@@ -856,15 +856,16 @@ func TestTooBigIsRefused(t *testing.T) {
 }
 
 // A proposal whose caller stopped waiting is forgotten. The proposals are a follower's,
-// forwarded to the leader over a link that loses them: the leader does not change, so
-// only the expire tick's sweep can forget them.
+// forwarded over links that lose them (to every other replica, so that a leader change
+// cannot carry them): the leader does not change, so only the expire tick's sweep can
+// forget them.
 func TestAbandonedProposalsAreForgotten(t *testing.T) {
 	c := newCluster(t, 12, assign.DefaultConfig, 20*testTick)
 	lead := c.leader()
 	c.propose(lead, update("first"))
 	c.settle(1)
 	f := follower(c, lead)
-	c.faults.Cut(f, lead)
+	c.cutOff(f)
 	for i := range 5 {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*testTick)
 		if _, err := c.nodes[f].Propose(ctx, update(fmt.Sprint("lost", i))); !errors.Is(err, context.DeadlineExceeded) {
@@ -881,6 +882,48 @@ func TestAbandonedProposalsAreForgotten(t *testing.T) {
 	}
 }
 
+// A follower cut off from every other replica loses the proposals it forwards whichever
+// replica leads. Here the leadership moves to the third replica first (as etcd Raft's
+// leadership transfer does it, with MsgTimeoutNow), so the follower forwards to a replica
+// other than the leader it had when it was cut off; its proposals still end at their
+// deadline. (That they are then forgotten is the test above's.)
+func TestForwardsAreLostWhicheverReplicaLeads(t *testing.T) {
+	c := newCluster(t, 14, assign.DefaultConfig, never)
+	lead := c.leader()
+	c.propose(lead, update("first"))
+	c.settle(1) // the same log everywhere, so the third replica can win the election
+	f := follower(c, lead)
+	var other uint64
+	for _, id := range c.ids {
+		if id != lead && id != f {
+			other = id
+		}
+	}
+	c.cutOff(f)
+	s, _ := c.nodes[other].Status()
+	c.nodes[other].Step(&pb.Message{Type: pb.MessageType_MsgTimeoutNow.Enum(), From: proto.Uint64(lead),
+		To: proto.Uint64(other), Term: proto.Uint64(s.Term)})
+	moved := func() bool { s, _ := c.nodes[other].Status(); return s.IsLeader }
+	for deadline := time.Now().Add(10 * time.Second); !moved(); time.Sleep(testTick) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the leadership did not move to replica %d within 10 s", other)
+		}
+	}
+	if got := c.leader(); got != other { // every replica, the cut one too, names the new leader
+		t.Fatalf("replica %d leads after the move, not %d", got, other)
+	}
+	for i := range 5 {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*testTick)
+		if _, err := c.nodes[f].Propose(ctx, update(fmt.Sprint("lost", i))); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a proposal forwarded to the new leader over a cut link: %v, want the deadline", err)
+		}
+		cancel()
+	}
+	if s, _ := c.nodes[f].Status(); s.Lead != other {
+		t.Fatalf("the leader changed again (to %d) while the proposals waited", s.Lead)
+	}
+}
+
 // follower returns a running replica other than lead.
 func follower(c *cluster, lead uint64) uint64 {
 	for _, id := range c.running() {
@@ -890,6 +933,18 @@ func follower(c *cluster, lead uint64) uint64 {
 	}
 	c.t.Fatal("no follower")
 	return 0
+}
+
+// cutOff loses everything f sends to every other replica, whichever of them leads, so
+// that a proposal f forwards is lost even if the leader changes. f still hears the
+// others, so it knows who leads. Cutting only the link to the leader of the moment is not
+// enough: after a leader change, f forwards to the new leader over a link that works.
+func (c *cluster) cutOff(f uint64) {
+	for _, id := range c.ids {
+		if id != f {
+			c.faults.Cut(f, id)
+		}
+	}
 }
 
 // A proposal with no deadline of its own ends after ProposeTimeout: here a follower's,
@@ -904,7 +959,7 @@ func TestProposeTimeoutBoundsAWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.leader()
-	c.faults.Cut(f, lead)
+	c.cutOff(f)
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() {
