@@ -80,7 +80,7 @@ func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return 
 // take the port before the replica binds it, and the replica then cannot listen and
 // exits at once. Below the range, only another listener can take it. A port is never
 // handed out twice by one test process: the replicas of a group bind theirs only once
-// all are chosen.
+// all are chosen. A port is taken back when the test that asked for it ends.
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	low := ephemeralLow(t)
@@ -98,6 +98,13 @@ func freeAddr(t *testing.T) string {
 		addr := l.Addr().String()
 		_ = l.Close()
 		handedOut.ports[port] = true
+		// Taken back when the test ends, after the cleanups registered later, which stop
+		// its replicas, so that repeated runs in one process (-count) don't use them up.
+		t.Cleanup(func() {
+			handedOut.mu.Lock()
+			defer handedOut.mu.Unlock()
+			delete(handedOut.ports, port)
+		})
 		return addr
 	}
 	t.Fatalf("no free port found below %d in 100 tries", low)
@@ -176,7 +183,6 @@ func (r *replica) start(t *testing.T, extra ...string) {
 	})
 }
 
-// wait waits for the process to exit, and returns its exit status.
 // failedKill fails the test for a kill that failed with err (most likely because the
 // replica had already exited), with how the replica exited and all it printed: the
 // output is read once the process's end is recorded, so that none is cut off.
@@ -190,6 +196,7 @@ func (r *replica) failedKill(t *testing.T, err error) {
 	}
 }
 
+// wait waits for the process to exit, and returns its exit status.
 func (r *replica) wait(t *testing.T, within time.Duration) int {
 	t.Helper()
 	select {
