@@ -3880,10 +3880,11 @@ a proposal through a follower, the forwarding to the leader is inside the commit
 They don't include the client's own wait, which the load generator measures.
 
 The commit times leave out every proposal that ended without a result: one that timed
-out or was cancelled, was dropped (no leader), lost track of its outcome when the
-leader changed, was too big, or met the replica stopping. A drop or a stop can end at
-once, but a timeout lasts as long as its caller's deadline and a lost outcome about as
-long, so under load the commit histogram's tail reads too low, and more so the more of
+out or was cancelled, was dropped (no leader), lost track of its outcome (the leader
+changed, or a snapshot was installed while it waited), was too big, or met the replica
+stopping. A drop, a stop or one too big can end at once, but a timeout lasts as long as
+its caller's deadline, and a lost outcome can last long too (how long is not measured
+here), so under load the commit histogram's tail reads too low, and more so the more of
 them there are. The call times do include them, by status code: the `code` label is
 `DeadlineExceeded`, `Canceled`, `Unavailable`, `InvalidArgument` or `Internal`, as the
 service maps the replica's errors. So a measurement reads the commit times next to the

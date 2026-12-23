@@ -44,6 +44,15 @@ func scrape(t *testing.T, addr string) map[string]*dto.MetricFamily {
 // histogram returns the histogram of fams' family name whose labels include want.
 func histogram(t *testing.T, fams map[string]*dto.MetricFamily, name string, want map[string]string) *dto.Histogram {
 	t.Helper()
+	h := findHistogram(fams, name, want)
+	if h == nil {
+		t.Fatalf("no %s with labels %v in the metrics", name, want)
+	}
+	return h
+}
+
+// findHistogram is histogram, with nil for none.
+func findHistogram(fams map[string]*dto.MetricFamily, name string, want map[string]string) *dto.Histogram {
 	for _, m := range fams[name].GetMetric() {
 		ok := true
 		for k, v := range want {
@@ -57,7 +66,6 @@ func histogram(t *testing.T, fams map[string]*dto.MetricFamily, name string, wan
 			return m.GetHistogram()
 		}
 	}
-	t.Fatalf("no %s with labels %v in the metrics", name, want)
 	return nil
 }
 
@@ -70,10 +78,45 @@ type counts struct {
 	okSum, allSum, commitSum float64
 }
 
+var updateOK = map[string]string{"method": geov1.AssignmentService_UpdateVehicle_FullMethodName, "code": "OK"}
+
 func updateCounts(t *testing.T, fams map[string]*dto.MetricFamily) counts {
 	t.Helper()
-	calls := histogram(t, fams, "geodispatch_rpc_duration_seconds", map[string]string{"method": geov1.AssignmentService_UpdateVehicle_FullMethodName, "code": "OK"})
-	commits := histogram(t, fams, "geodispatch_commit_duration_seconds", nil)
+	histogram(t, fams, "geodispatch_rpc_duration_seconds", updateOK)
+	histogram(t, fams, "geodispatch_commit_duration_seconds", nil)
+	c, _ := countsOf(fams)
+	return c
+}
+
+// settledCounts reads addr's metrics until an UpdateVehicle call answered OK is counted
+// and two reads 50 ms apart agree, for up to 5 s. gRPC records a call's end after it
+// has sent the response, so a client can have its answer before the replica counts the
+// call.
+func settledCounts(t *testing.T, addr string) counts {
+	t.Helper()
+	var last *counts
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		fams := scrape(t, addr)
+		c, ok := countsOf(fams)
+		if (ok && last != nil && *last == c) || time.Now().After(deadline) {
+			return updateCounts(t, fams)
+		}
+		if ok {
+			last = &c
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// countsOf is updateCounts, with false if fams has no UpdateVehicle call answered OK
+// or no commit histogram.
+func countsOf(fams map[string]*dto.MetricFamily) (counts, bool) {
+	calls := findHistogram(fams, "geodispatch_rpc_duration_seconds", updateOK)
+	commits := findHistogram(fams, "geodispatch_commit_duration_seconds", nil)
+	if calls == nil || commits == nil {
+		return counts{}, false
+	}
 	c := counts{ok: calls.GetSampleCount(), okSum: calls.GetSampleSum(), commits: commits.GetSampleCount(), commitSum: commits.GetSampleSum()}
 	for _, m := range fams["geodispatch_rpc_duration_seconds"].GetMetric() {
 		for _, l := range m.GetLabel() {
@@ -83,7 +126,7 @@ func updateCounts(t *testing.T, fams map[string]*dto.MetricFamily) counts {
 			}
 		}
 	}
-	return c
+	return c, true
 }
 
 func (c counts) minus(b counts) counts {
@@ -124,7 +167,7 @@ func TestMetricsCountTheReplicasOwnWork(t *testing.T) {
 	// fail without reaching replica 1's handler, and the tries sent would say little.)
 	update(c1, "warm-up")
 	sent = 0
-	start := updateCounts(t, scrape(t, metricsAddr))
+	start := settledCounts(t, metricsAddr)
 	for i := range 30 {
 		update(c1, fmt.Sprintf("v%d", i))
 	}
