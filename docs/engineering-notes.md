@@ -3817,10 +3817,11 @@ reviewed it.
 
 ### What changed
 
-- **Triggers:** CI runs on every pull request and on every push to `main`, and on
-  nothing else. Pushes to `phase0/**` branches no longer start a run of their own; their
-  pull request runs every check they need. The manual trigger is gone too: a run can still
-  be repeated from its page.
+- **Triggers:** CI runs on every pull request and on every push to `main` or to a
+  `phase0/**` branch, and on nothing else. The `phase0/**` pushes keep their runs
+  because the commit-email check checks such a push for every commit `main` lacks;
+  dropping them would have stopped a check in a case it covers. The manual trigger is
+  gone: a run can still be repeated from its page.
 - **Superseded runs:** a newer push to a pull request cancels the run of the older one
   (the concurrency group was already there). Runs on `main` are not cancelled: each push
   to `main` has a concurrency group of its own commit. In a shared group, even without
@@ -3848,9 +3849,17 @@ reviewed it.
   `.md` (a file, a glob or a suffix), and nor may `tools/fuzz.sh`; a line that is only a
   comment is skipped. The long jobs may run only `go test` (piped only into `go run
   ./tools/testgate`) and `tools/fuzz.sh`, with no other command chained (no `&`, `;`,
-  redirection, substitution or `${{ }}`), no run line naming `.md`, no step with its own
-  `shell:` and no run value continued on another line, and use only the pinned checkout,
-  the repository's Go setup and the pinned artifact upload. These are guards, not a
+  redirection or substitution), no `${{ }}` anywhere in a run line (Actions expands it
+  inside quotes too), no run line naming `.md`, and use only the pinned checkout, the
+  repository's Go setup and the pinned artifact upload. Every line of those jobs must
+  have a shape the test knows: the job's own keys; a step that starts with `name`, `uses`
+  or `run`; a step's `name`, `id`, `if`, `uses`, `with` or `run`; and deeper lines only
+  under `with`, with no anchor, alias, tag, flow collection or block scalar as a value.
+  That refuses a step's own `shell:` or `env:` (`BASH_ENV`, for one), a job's `env:`, a
+  quoted or spaced key, a flow-mapping step, an aliased step and a run value continued
+  on another line; it replaces the separate checks for the first, the flow mapping and
+  the continued line, which it covers. The workflow's top-level `env` and `defaults`,
+  which apply to the long jobs too, are compared exactly. These are guards, not a
   proof: they don't catch a directory walk that reads every file, a name built in
   pieces, a raw string spanning lines, or a script that a Go test starts. The baseline
   job, which checks a generated Markdown summary, is one of those that always run.
@@ -3888,13 +3897,14 @@ the run red (the three long jobs then show as skipped, not passed):
   a glob, a raw string, a literal before a comment) are found, comments and other names
   are not, and no Go file in the repository has one;
 - the workflow itself, read as text: the triggers are exactly pull requests and pushes to
-  `main`; the concurrency group is per pull request and per pushed commit, and only
+  `main` and `phase0/**`; the concurrency group is per pull request and per pushed commit, and only
   pull-request runs are cancelled; the jobs are exactly the known nine, so a new one must
   be decided here; the three long jobs wait for `changes` and are skipped only on its
   "false"; every other job has no condition and no `needs:`; the `changes` job runs
   these tests, has the step id its output names, and publishes the decision; neither
   the `changes` job nor the weekly one has `continue-on-error` or a condition on a
-  step; the long jobs run only Go, chain no other command and use only the listed
-  actions; the weekly check is still there with all its steps, and the same govulncheck
+  step; the long jobs run only Go, chain no other command, name no `.md` and hold no
+  `${{ }}` in a run line, have only lines of a known shape, and use only the listed
+  actions; the top-level `env` and `defaults` are exactly as they are; the weekly check is still there with all its steps, and the same govulncheck
   step still runs in `ci.yml`;
 - a failing listing of the Go directories, which runs the jobs.

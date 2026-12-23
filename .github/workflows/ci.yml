@@ -33,12 +33,14 @@
 # The weekly check for newly published vulnerabilities is in weekly.yml.
 name: CI
 
-# Every pull request, whatever its base, and every push to main; nothing else, to keep
-# the use of Actions down. A push to any other branch is checked by its pull request.
+# Every pull request, whatever its base, and every push to main or to a phase0/** branch;
+# nothing else, to keep the use of Actions down. phase0/** pushes keep their runs, so that
+# the commit-email check still checks them as it did. A push to any other branch is
+# checked by its pull request.
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "phase0/**"]
 
 permissions:
   contents: read
@@ -232,10 +234,10 @@ jobs:
         if: ${{ !cancelled() }}
         # The address is built from GitHub's default variables, so no account name is
         # written here or echoed in the step's log. A pull request is checked for the
-        # commits its base branch lacks, and a push to main for the pushed ones; CI runs
-        # on no other push, so another branch is checked once a pull request is open. It
-        # finds a wrong address but can't stop one: GitHub's own merge commit is checked
-        # once it is on main.
+        # commits its base branch lacks, a push to main for the pushed ones, and a push
+        # to a phase0/** branch for every commit main lacks; other branches only once a
+        # pull request is open. It finds a wrong address but can't stop one: GitHub's own
+        # merge commit is checked once it is on main.
         env:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.pull_request.head.sha || github.sha }}
