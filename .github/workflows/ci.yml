@@ -153,7 +153,7 @@ jobs:
   spec:
     name: TLA+ model (TLC)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,22 +173,40 @@ jobs:
           if bash tools/tlc.sh "$RUNNER_TEMP/other.jar" Assign.cfg > "$RUNNER_TEMP/other.txt" 2>&1; then exit 1; fi
           grep 'not the pinned' "$RUNNER_TEMP/other.txt"
       - name: The protocol as built, three vehicles in two Raft groups (two and one), has no violation
+        timeout-minutes: 12
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignMixedGroups.cfg
       - name: The protocol as built, two vehicles in two Raft groups, has no violation
+        timeout-minutes: 12
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroups.cfg
       - name: The protocol as built, two vehicles in two Raft groups and two rides each, has no violation
+        timeout-minutes: 12
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroupsThreeKeys.cfg
       - name: The protocol as built, three vehicles in one Raft group, has no violation
+        timeout-minutes: 12
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignThreeVehicles.cfg
       - name: The protocol as built, two vehicles in one Raft group, has no violation
+        timeout-minutes: 12
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoVehicles.cfg
       - name: The protocol as built has no violation
+        timeout-minutes: 12
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" Assign.cfg
+      - name: The settling step Phase 2 requires, two vehicles in two Raft groups, has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroupsSettle.cfg
+      - name: The settling step, three vehicles in two Raft groups (two and one), has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignMixedGroupsSettle.cfg
+      - name: The settling step over whole rides, one rider, has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroupsSettleOneRider.cfg
       - name: The planted flaw is found
+        timeout-minutes: 12
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignNoVersionCheck.cfg expect-violation NoOrphan
       - name: A client that gives up with a try open is found unsafe
+        timeout-minutes: 12
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignEagerGiveUp.cfg expect-violation NoOrphan
       - name: A client that tries another Raft group with a try open is found unsafe
+        timeout-minutes: 12
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroupsNoWait.cfg expect-violation OneVehiclePerKey
 
   lint:

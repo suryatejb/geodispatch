@@ -14,8 +14,9 @@
 (* the protocol's side: a request sent to a leader that died may still be *)
 (* committed by the next one, and a retry is the same request again.      *)
 (*                                                                        *)
-(* Each group remembers the result of each key that succeeded in it. A    *)
-(* group knows nothing of another group's keys.                           *)
+(* Each group remembers the result of each key that succeeded in it, and *)
+(* (with Settle) each key it aborted. A group knows nothing of another    *)
+(* group's keys.                                                          *)
 (*                                                                        *)
 (* Configurations:                                                        *)
 (* - SplitGroups: the vehicles of GroupA share one group, and every other *)
@@ -31,11 +32,16 @@
 (* - EagerGiveUp = TRUE is a known-bad client that ends a ride request    *)
 (*   when its current candidate refuses, though an earlier try may still  *)
 (*   commit. TLC finds it breaking NoOrphan.                              *)
+(* - Settle: the gateway's settling step, a requirement for Phase 2. A    *)
+(*   try with no answer yet is settled in its group by a definitive abort *)
+(*   for the same key, which the group remembers: a late try then never  *)
+(*   commits there. A settled try counts as refused, so the rider may go  *)
+(*   on to another group (CrossGroupWait) or end the request.             *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS Riders, Vehicles, MaxKeys, CheckVersion, EagerGiveUp, SplitGroups, GroupA, CrossGroupWait,
-          StaleClients, NoRider, NoVehicle
+          StaleClients, Settle, NoRider, NoVehicle
 
 NoKey == <<NoRider, 0>>
 
@@ -48,7 +54,7 @@ VARIABLES
     msgs,       \* requests ever sent: each may be delivered again, at any time
     replies,    \* replies ever sent: each may be received again, at any time
     rider,      \* each rider's state
-    assignedBy  \* history, for OneVehiclePerKey: every <<key, vehicle>> an assign gave
+    assignedBy  \* history, for OneVehiclePerKey: every <<key, vehicle, version>> an assign gave
 
 vars == <<veh, remembered, msgs, replies, rider, assignedBy>>
 
@@ -107,8 +113,7 @@ GiveUp(r) ==
 
 \* A rider holding a vehicle ends the ride, with a new key and its token. (The complete
 \* takes a key from MaxKeys too, so a ride started with the last key is never ended:
-\* letting it end grew AssignTwoGroupsThreeKeys.cfg past what TLC finished in 5
-\* minutes.)
+\* with it, AssignTwoGroupsThreeKeys.cfg did not finish when tried.)
 StartComplete(r) ==
     /\ rider[r].pc = "holding"
     /\ rider[r].n < MaxKeys
@@ -130,6 +135,16 @@ StaleComplete(r) ==
     /\ rider' = [rider EXCEPT ![r].n = @ + 1, ![r].lastV = NoVehicle]
     /\ UNCHANGED <<veh, remembered, replies, assignedBy>>
 
+\* The settling step (Settle): a rider waiting on a ride request sends a definitive
+\* abort, with the request's key, to the group of a try that has no refusal yet. It is
+\* a request like any other: it may be lost, repeated or delayed.
+SendAbort(r, v) ==
+    /\ Settle
+    /\ rider[r].pc = "assigning"
+    /\ \E t \in rider[r].tried : t.v = v /\ t \notin rider[r].refused
+    /\ msgs' = msgs \cup {[type |-> "abort", key |-> rider[r].akey, rider |-> r, v |-> v, exp |-> 0, tok |-> 0]}
+    /\ UNCHANGED <<veh, remembered, replies, rider, assignedBy>>
+
 \* A rider takes a reply to the call it is waiting on; replies to other keys are
 \* ignored. A success, for whichever vehicle it names, is the ride's vehicle. A refusal
 \* marks the try it answers (the vehicle and the version it named) as refused, and
@@ -137,10 +152,14 @@ StaleComplete(r) ==
 Receive(r, p) ==
     /\ p \in replies
     /\ \/ /\ rider[r].pc = "assigning" /\ p.key = rider[r].akey
-          /\ IF p.res.code = "ok"
-                THEN rider' = [rider EXCEPT ![r].pc = "holding", ![r].v = p.res.v, ![r].tok = p.res.tok,
+          /\ CASE p.res.code = "ok" ->
+                     rider' = [rider EXCEPT ![r].pc = "holding", ![r].v = p.res.v, ![r].tok = p.res.tok,
                                             ![r].known[p.res.v] = p.res.ver]
-                ELSE rider' = [rider EXCEPT ![r].refused = @ \cup {[v |-> p.res.v, exp |-> p.exp]},
+                \* An abort acknowledged: no try of the key in that group can commit now.
+                [] p.res.code = "aborted" ->
+                     rider' = [rider EXCEPT ![r].refused = @ \cup {t \in rider[r].tried : Group(t.v) = Group(p.res.v)}]
+                [] OTHER ->
+                     rider' = [rider EXCEPT ![r].refused = @ \cup {[v |-> p.res.v, exp |-> p.exp]},
                                             ![r].known[p.res.v] = p.res.ver]
        \/ /\ rider[r].pc = "completing" /\ p.key = rider[r].ckey /\ p.res.code = "ok"
           /\ rider' = [rider EXCEPT ![r].pc = "idle", ![r].v = NoVehicle, ![r].tok = 0,
@@ -160,17 +179,23 @@ Known(m) == {x \in remembered : x.key = m.key /\ x.g = Group(m.v)}
 Deliver(m) ==
     /\ m \in msgs
     /\ IF Known(m) # {}
-          THEN \* a key that succeeded in this group: its first result again
+          THEN \* a key that succeeded or was aborted in this group: its first result again
                /\ Reply(m, (CHOOSE x \in Known(m) : TRUE).res)
                /\ UNCHANGED <<veh, remembered, assignedBy>>
           ELSE LET w == veh[m.v] IN
-               IF m.type = "assign"
+               IF m.type = "abort"
+                  THEN \* the key has not succeeded here: it never will
+                       LET res == [code |-> "aborted", v |-> m.v, ver |-> 0, tok |-> 0]
+                       IN /\ remembered' = remembered \cup {[key |-> m.key, g |-> Group(m.v), res |-> res]}
+                          /\ Reply(m, res)
+                          /\ UNCHANGED <<veh, assignedBy>>
+               ELSE IF m.type = "assign"
                   THEN IF w.avail /\ (CheckVersion => w.ver = m.exp)
                           THEN LET res == [code |-> "ok", v |-> m.v, ver |-> w.ver + 1, tok |-> w.tok + 1]
                                IN /\ veh' = [veh EXCEPT ![m.v] = [avail |-> FALSE, ver |-> w.ver + 1, tok |-> w.tok + 1,
                                                                    holder |-> m.rider, key |-> m.key]]
                                   /\ remembered' = remembered \cup {[key |-> m.key, g |-> Group(m.v), res |-> res]}
-                                  /\ assignedBy' = assignedBy \cup {<<m.key, m.v>>}
+                                  /\ assignedBy' = assignedBy \cup {<<m.key, m.v, w.ver + 1>>}
                                   /\ Reply(m, res)
                           ELSE /\ Reply(m, [code |-> "conflict", v |-> m.v, ver |-> w.ver, tok |-> 0])
                                /\ UNCHANGED <<veh, remembered, assignedBy>>
@@ -218,6 +243,7 @@ Next ==
     \/ \E r \in Riders : GiveUp(r)
     \/ \E r \in Riders : StartComplete(r)
     \/ \E r \in Riders : StaleComplete(r)
+    \/ \E r \in Riders, v \in Vehicles : SendAbort(r, v)
     \/ \E r \in Riders, p \in replies : Receive(r, p)
     \/ \E m \in msgs : Deliver(m)
     \/ \E x \in remembered : Forget(x)
@@ -242,10 +268,11 @@ NoOrphan ==
             \/ rider[r].pc = "assigning" /\ rider[r].akey = veh[v].key
             \/ rider[r].pc \in {"holding", "completing"} /\ rider[r].v = v /\ rider[r].tok = veh[v].tok
 
-\* One ride request, one vehicle: no key has ever assigned two vehicles (the outline's
-\* "never creates a second assignment" for a retried key).
+\* One ride request, one assignment: no key has ever assigned twice, whether two vehicles
+\* or the same vehicle at two versions (the outline's "never creates a second
+\* assignment" for a retried key).
 OneVehiclePerKey ==
-    \A a, b \in assignedBy : a[1] = b[1] => a[2] = b[2]
+    \A a, b \in assignedBy : a[1] = b[1] => a = b
 
 \* At most one rider believes it holds a vehicle. (A rider that has sent its complete
 \* has given the vehicle up: once the complete is applied, another rider may hold it

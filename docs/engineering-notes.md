@@ -3371,9 +3371,10 @@ An AI tool wrote this, and I have not reviewed it.
 
 The outline's specification check (section 7): "TLA+ model of the assign protocol,
 checked with TLC", with "a version of the protocol without the version check" as the
-known-bad input. The model is `spec/Assign.tla`; `tools/tlc.sh` runs TLC on it, and the
-CI job `spec` runs all nine configurations below, and checks that `tools/tlc.sh`
-refuses a jar that is not the pinned one.
+known-bad input. The model is `spec/Assign.tla`; `tools/tlc.sh` runs TLC on it (it takes
+a configuration's file name, found in `spec/`), and the CI job `spec` runs every
+configuration below, and checks that `tools/tlc.sh` refuses a jar that is not the
+pinned one.
 
 ### What the model says
 
@@ -3389,7 +3390,9 @@ leader that died may still be committed by the next one, and a retry is the same
 request again.
 
 Each group remembers the result of each key that succeeded in it, and knows nothing of
-another group's keys. A rider ends a ride request with no vehicle once every try of it
+another group's keys. That is what `internal/assign` does: its state machine, one per
+shard, keeps a key only when the command succeeded (`Apply` in
+`internal/assign/machine.go`: "Only a success is remembered"). A rider ends a ride request with no vehicle once every try of it
 was refused: with the version check, a refused try can never succeed later, as versions
 only rise. A reply names the version its request expected, so a rider can tell which
 try it answers.
@@ -3417,9 +3420,31 @@ Invariants:
 - **OneHolder:** at most one rider believes it holds a given vehicle.
 - **NoLostAck:** while a rider holds an acknowledged assignment, its group has that
   vehicle assigned to that rider with that token.
-- **OneVehiclePerKey:** no key has ever assigned two vehicles: a history variable
-  records every key and vehicle an assign gave, so this is the outline's "never creates
-  a second assignment" over the whole run, not only the current state.
+- **OneVehiclePerKey:** no key has ever assigned twice: a history variable records the
+  key, the vehicle and the new version of every assign that succeeded, and no two
+  records may share a key. So one key assigning two vehicles breaks it, and so does one
+  key assigning the same vehicle twice, at two versions. This is the outline's "never
+  creates a second assignment" over the whole run, not only the current state.
+
+### The settling step
+
+The two gateway rules TLC found (below) are Phase 2 requirements: I decided on
+2026-12-23 that when a try's outcome is unknown, the gateway settles it in that try's
+group with a definitive step for the same idempotency key, for example a committed
+abort, before it tries another group. The model has that step behind the constant
+`Settle`. A rider waiting on a ride request may send an abort, with the request's key,
+to the group of any try that has no refusal yet. The abort is a request like any other:
+it can be lost, repeated or delayed. A group that has not seen the key succeed records
+the key as aborted and answers "aborted"; from then on every try of that key in the
+group gets "aborted" back, so a late try can never commit there. A group that has seen
+the key succeed answers with that success, and the rider takes the vehicle. A rider that
+hears "aborted" counts every try of the key in that group as refused, so it may try
+another group, or end the request.
+
+`internal/assign` has no abort yet, and remembers only successes: the step is what
+Phase 2 must build, and the model checks that it is enough. The model also needs the
+abort to be remembered, and the rider to wait for its answer: the planted faults below
+remove each.
 
 ### Results
 
@@ -3431,10 +3456,13 @@ TLC from the TLA+ tools v1.7.4 jar, SHA-256
 |---|---|---|
 | `Assign.cfg` | as built, 1 vehicle, 3 keys per rider (a ride, its complete, a stale complete or a second ride) | no error: 14,400 distinct states, depth 30 |
 | `AssignTwoVehicles.cfg` | as built, 2 vehicles in one group, 2 keys per rider | no error: 8,794 distinct states, depth 23 |
-| `AssignThreeVehicles.cfg` | as built, 3 vehicles in one group, 2 keys per rider | no error: 100,291 distinct states, depth 25, 4 s |
+| `AssignThreeVehicles.cfg` | as built, 3 vehicles in one group, 2 keys per rider | no error: 100,291 distinct states, depth 25 |
 | `AssignTwoGroups.cfg` | as built, 2 vehicles in two groups, 2 keys per rider | no error: 1,731 distinct states, depth 21 |
 | `AssignMixedGroups.cfg` | as built, v1 and v2 in one group, v3 in another, 2 keys per rider | no error: 13,799 distinct states, depth 23 |
-| `AssignTwoGroupsThreeKeys.cfg` | as built, 2 vehicles in two groups, 3 keys per rider, no stale clients | no error: 318,275 distinct states, depth 38, 17 s |
+| `AssignTwoGroupsThreeKeys.cfg` | as built, 2 vehicles in two groups, 3 keys per rider, no stale clients | no error: 318,275 distinct states, depth 38 |
+| `AssignTwoGroupsSettle.cfg` | the settling step, 2 vehicles in two groups, 1 key per rider | no error: 13,267 distinct states, depth 27 |
+| `AssignMixedGroupsSettle.cfg` | the settling step, v1 and v2 in one group, v3 in another, 1 key per rider | no error: 502,843 distinct states, depth 30 |
+| `AssignTwoGroupsSettleOneRider.cfg` | the settling step, 2 vehicles in two groups, 1 rider with 4 keys | no error: 2,249,481 distinct states, depth 53 |
 | `AssignNoVersionCheck.cfg` | the planted flaw: no version check | NoOrphan violated |
 | `AssignEagerGiveUp.cfg` | a client that gives up while a try is open | NoOrphan violated |
 | `AssignTwoGroupsNoWait.cfg` | a client that tries another group while a try is open | OneVehiclePerKey violated |
@@ -3442,7 +3470,13 @@ TLC from the TLA+ tools v1.7.4 jar, SHA-256
 The distinct counts of a run that finishes are the same in every run; for a run that
 stops on a violation, the count and the trace TLC prints first can differ with 2
 workers. The evidence is the fault run on the PR's final commit, in the latest
-`2026-12-23/proofs-tla*` folder, with every run's output.
+`2026-12-23/proofs-tla*` folder, with every run's output and how long each took.
+
+The settling step with 2 riders and 2 keys each (a ride and its complete) did not
+finish: after 10 minutes TLC had found 10,057,395 distinct states and no violation,
+with 2,009,485 still queued (evidence `2026-12-23/tla-settle-larger`). So the settling
+step is checked in full with two riders contending for one ride request each, and over
+whole rides with one rider; two riders over whole rides only that far.
 
 The planted flaw: both riders ask for the vehicle at the same version; one gets it, the
 other is refused and gives up. The first completes, and the vehicle is free again. Then
@@ -3457,9 +3491,8 @@ names a version the vehicle has left behind, and is refused again.
   group timed out, and which then tries a candidate in another group with the same key,
   can get both vehicles assigned to one ride (`AssignTwoGroupsNoWait.cfg`). The model's
   client therefore tries a candidate in another group only once its tries in other
-  groups were refused (`CrossGroupWait`), and TLC finds no violation with that rule. The
-  gateway, when it is built, must follow it, or settle the first try's outcome some
-  other way; I have to decide which. `AssignMixedGroups.cfg` checks the rule with two
+  groups were refused (`CrossGroupWait`), and TLC finds no violation with that rule. A
+  try with no answer is then settled by the step above. `AssignMixedGroups.cfg` checks the rule with two
   vehicles in one group beside a third in another. (A reviewer found this; the first models had one
   key memory for every vehicle, which hid it.)
 - **Giving up.** A rider that ends a ride request when its current candidate refuses,
@@ -3472,33 +3505,39 @@ names a version the vehicle has left behind, and is refused again.
 - **The first OneHolder was wrong.** The AI tool's first OneHolder counted a rider that
   had sent its complete as still holding; once the complete is applied another rider
   may get the vehicle before the first hears back. OneHolder counts holding riders only.
-- **State space.** With 4 keys per rider and no symmetry, TLC had found 23 million
-  distinct states after 7 minutes with its queue still growing; the AI tool stopped it.
-  Letting a rider try the same vehicle again at a newer version, within one ride
-  request, did not finish in 5 minutes either; that retry is not modelled (a rider can
-  make it as a new ride request).
+- **State space.** With 4 keys per rider and no symmetry, TLC did not finish, and the
+  AI tool stopped it. Letting a rider try the same vehicle again at a newer version,
+  within one ride request, did not finish either; that retry is not modelled (a rider
+  can make it as a new ride request). Neither run's output was saved.
 
 ### Planted faults
 
 Each invariant has a fault that trips it, with that invariant alone in the
-configuration: the group forgetting nothing (NoOrphan), an assign that skips the status
+configuration: the group remembering no key (NoOrphan), an assign that skips the status
 check (NoLostAck), a rider that stays holding after its complete (OneHolder), and the
-cross-group rule removed (OneVehiclePerKey). The other faults in the protocol and the
-client run against all six as-built configurations. The token check removed from
-complete is caught through the stale clients (a stale complete ends another rider's
-ride). Not caught, each for a reason the model makes plain:
+cross-group rule removed (OneVehiclePerKey). With no key memory and no version check, a
+duplicate of a ride's assign commits again after its complete, the same vehicle under
+the same key at a later version: OneVehiclePerKey catches that only because its records
+hold the version (the same fault with records of key and vehicle only is not caught).
+The other faults in the protocol and the client run against all six as-built
+configurations: the token not raised (in both the reply and the vehicle), forgetting
+that keeps the key's requests, both guards on forgetting removed, a fresh key for each
+candidate, giving up with a try open, a success taken as the requested vehicle, and the
+token check removed from complete (caught through the stale clients: a stale complete
+ends another rider's ride). Against the three settling configurations: the abort not
+remembered, the abort taken as a refusal without waiting for its answer, an abort that
+overrides an earlier success, and an "aborted" answer that marks every try of the key
+refused, not only those in that group. A deadlock is never counted as a catch.
 
-- Either guard on forgetting, removed alone, breaks no invariant. Each lets TLC reach
-  new states (a complete key forgotten while its rider still waits on it, say), but
-  forgetting also drops the key's requests still in flight, so nothing can come back to
-  use what was forgotten, and the rider still gets its reply. Both removed together is
-  caught: a key forgotten while its ride request still tries candidates is then run
-  again, and assigns a second vehicle. (The guard for an assigned key, removed alone,
-  does make TLC report a deadlock, but from a limit of the model, not of the protocol:
-  riders hold vehicles from rides started with their last key, which are never ended,
-  and once those keys are forgotten nothing is left in flight.)
-- Forgetting removed altogether: that breaks no safety property, and the deadlock
-  check cannot see it (above).
+Expected not caught, and not counted:
+
+- Either guard on forgetting, removed alone. Neither is needed for safety in the model:
+  forgetting also drops the key's requests still in the network, so nothing can come
+  back to use what was forgotten, and a rider waiting on the key still gets its reply.
+  They stand for the real rule, a day's retention, and are kept because the real system
+  cannot drop requests in flight; both removed together is caught (above).
+- Forgetting removed altogether: that breaks no safety property, and the deadlock check
+  cannot see it.
 
 ### What the model does not cover
 
@@ -3520,8 +3559,9 @@ ride). Not caught, each for a reason the model makes plain:
   message is one never delivered, and a refused one stays in flight.
 - The complete of a ride started with a rider's last key: the complete takes a key too,
   so that ride is never ended. Letting it end made `AssignTwoGroupsThreeKeys.cfg` grow
-  past 4.5 million distinct states without finishing in 5 minutes.
-- Only 2 riders. Two vehicles in one group with 3 keys per rider did not finish: after
+  without finishing; that run was not saved.
+- Only 2 riders. Two vehicles in one group with 3 keys per rider did not finish (that
+  run, of an earlier version of the model, had no stale clients): after
   4 minutes TLC had found 3,368,492 distinct states and no violation, with 641,006
   states still queued (its configuration and output are in the evidence folder
   `2026-12-23/tla-larger`, run on 652c657). So a second ride in one group with two
@@ -3529,5 +3569,3 @@ ride). Not caught, each for a reason the model makes plain:
   stale clients, and three vehicles with one ride each. A bug that needs three riders is outside what was checked.
 - The jar's hash was taken from the download itself: GitHub publishes no digest for
   this release's files. Its size matches the release listing.
-- The CI job could not run (GitHub Actions was not starting jobs when this was written),
-  so that it works on GitHub's runners is anticipated, not yet seen.
