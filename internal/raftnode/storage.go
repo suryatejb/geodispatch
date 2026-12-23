@@ -120,8 +120,10 @@ func load(l *wal.Log, st wal.State, isNew bool) (*Storage, error) {
 }
 
 // Persist makes what a Ready asks to be durable durable, before the replica sends the
-// Ready's messages: the leader's snapshot first, then the hard state and the entries.
-// Only once the log has them does it update the memory Raft reads. Entries that one
+// Ready's messages: the leader's snapshot first, then the hard state and the entries;
+// a snapshot installed then compacts the log, as one taken does (TakeSnapshot), so that
+// the entries it replaces leave the disk. Only once the log has them does it update the
+// memory Raft reads. Entries that one
 // write can't hold are saved in several (wal.SaveAll), with the hard state in the last;
 // Raft's messages wait for all of them. Any error means the
 // replica must stop (and, for wal.ErrUnsafe, not reopen the log before the machine
@@ -150,6 +152,9 @@ func (s *Storage) Persist(rd raft.Ready) error {
 		}
 	}
 	if snap {
+		if err := s.log.Compact(); err != nil {
+			return err
+		}
 		if err := s.mem.ApplySnapshot(rd.Snapshot); err != nil {
 			return err
 		}

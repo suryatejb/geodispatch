@@ -579,6 +579,70 @@ func TestPersistSplitsWhatOneWriteCannotHold(t *testing.T) {
 	}
 }
 
+// segmentBytes is the size of the log's segment files in dir.
+func segmentBytes(t *testing.T, dir string) int64 {
+	t.Helper()
+	names, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	for _, e := range names {
+		if strings.HasSuffix(e.Name(), ".wal") {
+			info, err := e.Info()
+			if err != nil {
+				t.Fatal(err)
+			}
+			n += info.Size()
+		}
+	}
+	return n
+}
+
+// A snapshot installed from a leader compacts the log as one taken does: the entries it
+// replaces leave the disk, and a restart starts from it.
+func TestInstalledSnapshotCompactsTheLog(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "wal")
+	st, err := OpenStorage(wal.OS{}, dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("x", 1024)
+	var ents []*pb.Entry
+	for i := uint64(1); i <= 50; i++ {
+		ents = append(ents, entry(i, 1, big))
+	}
+	if err := st.Persist(raft.Ready{HardState: &pb.HardState{Term: proto.Uint64(1), Commit: proto.Uint64(40)}, Entries: ents}); err != nil {
+		t.Fatal(err)
+	}
+	before := segmentBytes(t, dir)
+	snap := &pb.Snapshot{Data: []byte("state at 60"), Metadata: &pb.SnapshotMetadata{Index: proto.Uint64(60), Term: proto.Uint64(2),
+		ConfState: &pb.ConfState{Voters: []uint64{1, 2, 3}}}}
+	if err := st.Persist(raft.Ready{Snapshot: snap, HardState: &pb.HardState{Term: proto.Uint64(2), Commit: proto.Uint64(60)}}); err != nil {
+		t.Fatal(err)
+	}
+	if after := segmentBytes(t, dir); before < 50*1024 || after > 4*1024 {
+		t.Errorf("the log's segments hold %d bytes before the install and %d after it", before, after)
+	}
+	if _, err := os.Stat(filepath.Join(dir, fmt.Sprintf("%016x.wal", 1))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the first segment is still on disk after the install (%v)", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = OpenStorage(wal.OS{}, dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	got, _ := st.Snapshot()
+	first, _ := st.FirstIndex()
+	last, _ := st.LastIndex()
+	if got.GetMetadata().GetIndex() != 60 || first != 61 || last != 60 {
+		t.Errorf("reopened with snapshot %d and entries %d to %d", got.GetMetadata().GetIndex(), first, last)
+	}
+}
+
 // TakeSnapshot saves the snapshot, removes the entries up to it from the log's files,
 // and keeps the last ones before it in memory; a restart starts from the snapshot.
 func TestTakeSnapshotCompactsTheLog(t *testing.T) {

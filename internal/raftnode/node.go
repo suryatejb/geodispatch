@@ -163,6 +163,9 @@ type Status struct {
 	Snapshot uint64 // the Raft index of the latest snapshot, taken or installed
 	// Installed counts the snapshots installed from a leader since the replica started.
 	Installed int
+	// Refused is the index of the last snapshot not taken because the state was over the
+	// limit a message can carry (0 if none).
+	Refused uint64
 }
 
 // rulesFile is where StateDir keeps the timing rules.
@@ -508,7 +511,7 @@ func (n *Node) run() {
 		case c := <-n.statec:
 			s := n.rn.BasicStatus()
 			c <- Status{Lead: s.Lead, IsLeader: s.RaftState == raft.StateLeader, Term: s.GetTerm(), Commit: s.GetCommit(), Applied: n.applied, Waiting: len(n.waiting),
-				Snapshot: n.snapIdx, Installed: n.installed}
+				Snapshot: n.snapIdx, Installed: n.installed, Refused: n.skipped}
 		}
 		for n.rn.HasReady() {
 			if err := n.ready(); err != nil {
@@ -593,6 +596,9 @@ func (n *Node) ready() error {
 // snapshotted: the log keeps growing, which the replica reports, rather than send a
 // snapshot no follower could receive.
 func (n *Node) snapshot() error {
+	if n.cs == nil { // not yet known on a restart before the configuration entries apply
+		return nil
+	}
 	data, err := encodeSnapshot(n.cs, n.sm.Snapshot())
 	if err != nil {
 		return err

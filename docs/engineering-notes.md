@@ -3145,8 +3145,8 @@ have not reviewed it.
   needs no report of its own.
 - **A state too large to send is not snapshotted**, rather than sent in parts; a
   streamed transfer can come if the state ever grows that large.
-- **The log is compacted at each snapshot**, so that the log on disk holds only what
-  follows the latest snapshot.
+- **The log is compacted at each snapshot, taken or installed from a leader**, so that
+  the log on disk holds only what follows the latest snapshot.
 
 ### How it is checked
 
@@ -3166,7 +3166,8 @@ have not reviewed it.
   checks still catch what they caught before: one saves a leader's snapshot before
   restoring it ("the refused snapshot reached the log"), and one stops the replica with
   an error that isn't `ErrBadSnapshot`. Both are in the 2026-12-23 evidence
-  (`proofs-snap2` and later). I accepted the change on 2026-12-23, on that condition.
+  (`proofs-snap2` and later). On 2026-12-23 I accepted the proposal (my answer 10) on
+  that condition; I have not reviewed the change.
 - `TestSnapshotDataFormat`: the envelope's round trip; a later or earlier format, an
   unknown field, and data that is not JSON are refused.
 - `TestTooLargeStateIsNotSnapshotted`: with the limit lowered, no replica takes a
@@ -3210,17 +3211,62 @@ Nits:
   the log was not compacted. Raising the limit mid-run to see a snapshot follow would
   race with the replicas reading it, so that part is not tested.
 - The lagging-replica test now checks that each restarted replica's log begins after
-  its snapshot. That the log on disk is compacted is `TestTakeSnapshotCompactsTheLog`'s.
+  its snapshot. That the log on disk is compacted is `TestTakeSnapshotCompactsTheLog`'s
+  (the second review found the first check could not fail; see below).
   A start that finds an undecodable snapshot in its own log is still not tested; it
   goes through the same `restore` as a leader's snapshot.
 - Snapshot data followed by anything else is refused.
 - Not changed, but written down here: proposals waiting when a snapshot is installed
   get their answer only when their time runs out, and that answer is still "outcome
   unknown". Taking a snapshot blocks the replica's loop while the state is encoded and
-  written. Around a snapshot, the memory used is a few times the state's size, up to
-  about 4 x 64 MiB at the limit. Reporting a snapshot as sent before it arrives can
+  written (the second review adds: so does installing one). Around a snapshot, the
+  memory used is a few times the state's size (the second review corrects the count
+  below). Reporting a snapshot as sent before it arrives can
   cost a second send if the transport reorders messages. The Phase 1 measurements will
   include the time a snapshot takes.
+
+### After the second review
+
+A second independent review found no blocker, two should-fix items and eight nits.
+
+- **Should-fix: an installed snapshot did not compact the log.** Only a snapshot the
+  replica took did, so after a partition a follower kept the entries the leader's
+  snapshot replaced on disk, and replayed them at every restart, until its own next
+  snapshot. Now `Persist` compacts the log after it saves an installed snapshot and the
+  hard state, before the memory Raft reads changes. `TestInstalledSnapshotCompactsTheLog`
+  checks that the first segment is gone and the segments shrink from over 50 KiB to
+  under 4 KiB; `TestPowerCutDuringASnapshotInstall` now cuts the power after each of 4
+  writes (3 before), the compaction's included, and every cut still reopens as the old
+  log or the snapshot. The lagging-replica test's check that the restarted log begins
+  after its snapshot could not fail (memory always begins there after a snapshot); it
+  now checks on disk that each replica's first segment was removed.
+- **Should-fix: the notes claimed a gate result before it existed.** A paragraph at the
+  end of the 2026-12-22 evening entry said #17 had been through its gate; it is
+  removed, and the gate's outcome goes in the 2026-12-23 entry once it is known. A line
+  that read as if I had accepted the change itself now says I accepted the proposal.
+- Nits answered: a snapshot is refused while the replica's configuration is not yet
+  known (a restart before the configuration entries apply again; unreachable today);
+  the too-large-state test now requires a refused snapshot (`Status.Refused`) rather
+  than passing if no snapshot were ever tried; a round trip with `<`, `&`, `>`, U+2028
+  and U+2029 in a vehicle ID, which the JSON envelope escapes, restores the same state.
+- Nits written down, not changed:
+  - Memory. At a snapshot the state is copied by the machine's encoder, by JSON's
+    working buffer and its result, by the Raft encoding, and by the memory storage's
+    clone, which is discarded; each send to a follower clones it again. A state over
+    the limit is still encoded in full every `SnapshotEvery` entries before it is
+    refused, so the peak follows the state's size, not the limit. Checking the
+    machine's size before building the envelope would avoid that.
+  - Installing a snapshot blocks the loop too (restoring, then writing up to 64 MiB),
+    which could start an election; CheckQuorum and PreVote limit the damage. The
+    planned measurements include the install's time.
+  - The power-cut tests start from one segment and no earlier snapshot, so some states
+    are not produced by a cut here: several old segments, an older snapshot file
+    being removed, an install over an existing snapshot. The log's own
+    `TestCompactIsAtomic` cuts at every call of a compaction, also with a base segment
+    of several frames; the rest is by reading `wal.go`.
+  - In the power test, a fresh segment's whole size counts as log records lost,
+    although it holds only a header, the hard state and the snapshot's position. With
+    64 MiB segments no test rolls a segment today.
 
 ### Not yet
 
@@ -3253,6 +3299,3 @@ Open, not merged:
 
 Not started: the failure test, the Porcupine check, the TLA+ model and the Phase 1
 measurements. The outline's section 2 targets still wait for my approval.
-
-Later, on 2026-12-23: #16 was merged once every planted fault was caught on its final
-commit, and #17 went through its own gate. The entry for 2026-12-23 has the outcome.

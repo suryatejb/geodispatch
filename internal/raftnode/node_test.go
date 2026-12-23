@@ -1072,6 +1072,39 @@ func TestBadSnapshotIsRefused(t *testing.T) {
 	}
 }
 
+// The envelope is JSON, which escapes <, >, & and U+2028 inside the machine's bytes and
+// compacts them: a state holding them still restores to the same state.
+func TestSnapshotWithCharactersJSONEscapes(t *testing.T) {
+	m, err := assign.New(assign.DefaultConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "<v&1>\u2028\u2029"
+	c := update(id)
+	c.At = 1
+	if _, err := m.Apply(1, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.Vehicle(id); !ok {
+		t.Fatal("the update was not applied")
+	}
+	cs := &pb.ConfState{Voters: []uint64{1, 2, 3}}
+	data, err := encodeSnapshot(cs, m.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := restore(assign.DefaultConfig, &pb.Snapshot{Data: data, Metadata: &pb.SnapshotMetadata{Index: proto.Uint64(1), Term: proto.Uint64(1), ConfState: cs}})
+	if err != nil {
+		t.Fatalf("restoring: %v", err)
+	}
+	if _, ok := got.Vehicle(id); !ok {
+		t.Error("the vehicle is not in the restored state")
+	}
+	if !bytes.Equal(got.Snapshot(), m.Snapshot()) {
+		t.Error("the restored state differs from the one snapshotted")
+	}
+}
+
 // A snapshot's data is versioned: a later format, or a field this version does not
 // know, is refused; the configuration and the machine's bytes come back as they went.
 func TestSnapshotDataFormat(t *testing.T) {
@@ -1163,8 +1196,10 @@ func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 		if s, _ := c.nodes[id].Status(); s.Snapshot == 0 || s.Applied < 80 {
 			t.Fatalf("replica %d restarted from snapshot %d with %d commands applied", id, s.Snapshot, s.Applied)
 		}
-		if first, _ := c.nodes[id].st.FirstIndex(); first <= 1 {
-			t.Fatalf("replica %d restarted with its log beginning at %d, not after its snapshot", id, first)
+		// On disk: the first segment, holding the log from entry 1, was compacted away,
+		// the lagging replica's by its install (or a snapshot it took after it).
+		if _, err := os.Stat(filepath.Join(c.dirs[id], "wal", fmt.Sprintf("%016x.wal", 1))); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("replica %d restarted with its first segment still on disk (%v)", id, err)
 		}
 	}
 	c.proposeRetrying(update("after"))
@@ -1269,8 +1304,12 @@ func TestTooLargeStateIsNotSnapshotted(t *testing.T) {
 	}
 	c.settle(30)
 	for _, id := range c.ids {
-		if s, _ := c.nodes[id].Status(); s.Snapshot != 0 {
+		s, _ := c.nodes[id].Status()
+		if s.Snapshot != 0 {
 			t.Errorf("replica %d took a snapshot at %d of a state over the limit", id, s.Snapshot)
+		}
+		if s.Refused < 20 { // a snapshot is due every 20 entries: one was tried and refused
+			t.Errorf("replica %d never refused a snapshot (last refused at %d)", id, s.Refused)
 		}
 		if first, _ := c.nodes[id].st.FirstIndex(); first != 1 {
 			t.Errorf("replica %d compacted its log to %d without a snapshot", id, first)
