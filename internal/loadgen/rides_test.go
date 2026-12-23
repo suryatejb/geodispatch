@@ -380,12 +380,16 @@ func TestRidesRetryACompleteWithItsKey(t *testing.T) {
 	var once sync.Once
 	f.completeLost = func(string) bool { lost := false; once.Do(func() { lost = true }); return lost }
 	start := time.Now()
-	for range 2 {
+	var mid time.Time // between the first ride's complete and the second's
+	for i := range 2 {
 		if err := r.Send(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if !r.Wait(5 * time.Second) {
 			t.Fatal("complete still running after 5 s")
+		}
+		if i == 0 {
+			mid = time.Now()
 		}
 	}
 	rep := r.Report()
@@ -397,5 +401,9 @@ func TestRidesRetryACompleteWithItsKey(t *testing.T) {
 	}
 	if n, after := r.CompletedBetween(start, time.Now().Add(time.Second)), r.CompletedBetween(time.Now().Add(time.Second), time.Now().Add(time.Hour)); n != 2 || after != 0 {
 		t.Fatalf("completes counted in the run's time: %d, after it: %d; want 2 and 0", n, after)
+	}
+	// Each bound counts: the window [from, to) takes the complete inside it alone.
+	if first, second := r.CompletedBetween(start, mid), r.CompletedBetween(mid, time.Now().Add(time.Second)); first != 1 || second != 1 {
+		t.Fatalf("completes counted before the second ride: %d, from it on: %d; want 1 and 1", first, second)
 	}
 }

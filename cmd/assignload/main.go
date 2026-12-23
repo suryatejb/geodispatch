@@ -11,12 +11,12 @@
 //
 // A run is valid only if the generator sent at least 99% of what it scheduled in the
 // measured window, every measured assign was answered OK, no assign found every vehicle
-// in a ride, every ride was completed, and, with -metrics, the replica's Raft term and
-// leadership did not change during the window. A gauge read at one end only, or as NaN,
-// leaves that check incomplete, which makes the run invalid. A server that serves
-// neither gauge (no assignd does yet) leaves the check undone: the run can still be
-// valid, and "raft_checks" says "not served". The result says so in "valid", and lists
-// what failed in "invalid_because".
+// in a ride, every ride was completed, every vehicle was free at the end, and, with
+// -metrics, the replica's Raft term and leadership did not change during the window. A
+// gauge read at one end only, or as NaN, leaves that check incomplete, which makes the
+// run invalid. A server that serves neither gauge (no assignd does yet) leaves the check
+// undone: the run can still be valid, and "raft_checks" says "not served". The result
+// says so in "valid", and lists what failed in "invalid_because".
 package main
 
 import (

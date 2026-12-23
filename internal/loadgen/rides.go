@@ -52,9 +52,12 @@ type Rides struct {
 	completed atomic.Int64
 	mu        sync.Mutex
 	failures  map[string]int64 // by what failed and how, e.g. "assign answered CONFLICT"
-	// When each complete was answered OK, in Unix nanoseconds: 8 bytes each and no
-	// pointers for the collector to scan, as a long run at a high rate holds millions.
-	doneAt []int64
+	// When each complete was answered OK, as the time since epoch: 8 bytes each and no
+	// pointers for the collector to scan, as a long run at a high rate holds millions,
+	// and on the monotonic clock, so a step of the wall clock moves no complete across
+	// the window's bounds.
+	epoch  time.Time
+	doneAt []time.Duration
 }
 
 // ErrNoFreeVehicle is an assign not sent because every vehicle was in a ride. It has
@@ -68,7 +71,7 @@ var ErrNoFreeVehicle = status.Error(codes.FailedPrecondition, "loadgen: no free 
 // answer gives the vehicle's version: a try applied after a later one would be stale.
 // It returns the rides that use them.
 func SetUpVehicles(ctx context.Context, client AssignClient, n int, prefix string, completeTimeout time.Duration) (*Rides, error) {
-	r := &Rides{client: client, prefix: prefix, completeTimeout: completeTimeout, free: make(chan freeVehicle, n), failures: map[string]int64{}}
+	r := &Rides{client: client, prefix: prefix, completeTimeout: completeTimeout, free: make(chan freeVehicle, n), failures: map[string]int64{}, epoch: time.Now()}
 	ids := make(chan int)
 	errs := make(chan error, 32)
 	var wg sync.WaitGroup
@@ -181,7 +184,7 @@ func (r *Rides) complete(vehicle string, a *pb.Assignment, n uint64) {
 	default:
 		r.completed.Add(1)
 		r.mu.Lock()
-		r.doneAt = append(r.doneAt, time.Now().UnixNano())
+		r.doneAt = append(r.doneAt, time.Since(r.epoch))
 		r.mu.Unlock()
 		r.free <- freeVehicle{vehicle, res.GetVehicleVersion()}
 	}
@@ -231,7 +234,7 @@ func (r *Rides) Report() RideReport {
 func (r *Rides) CompletedBetween(from, to time.Time) int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	lo, hi := from.UnixNano(), to.UnixNano()
+	lo, hi := from.Sub(r.epoch), to.Sub(r.epoch)
 	var n int64
 	for _, t := range r.doneAt {
 		if t >= lo && t < hi {

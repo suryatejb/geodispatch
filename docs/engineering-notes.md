@@ -3983,7 +3983,7 @@ gives the generator's numbers only.
   them, with the check "not served".
 - `TestCheckRefusesBadSettings` and `TestInvalidBecause`: the settings a run can't use,
   and each reason a run is invalid, alone.
-  `TestCompletesInWindow`: the completes counted from the end of the warm-up to the end
+- `TestCompletesInWindow`: the completes counted from the end of the warm-up to the end
   of the run, and their rate over that window.
 - Planted faults, each run three times from a clean clone, each run having to fail with
   the fault's message: listed with their results in the pull request's description.
