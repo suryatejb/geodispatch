@@ -1,0 +1,251 @@
+"""Tests of tools/ci_changes.py and of the workflow rules that use it.
+
+    python3 -m unittest -v tools/test_ci_changes.py
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ci_changes  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+LONG_JOBS = {"test", "long", "fuzz"}
+SKIP_IF = "if: needs.changes.outputs.code == 'true'"
+
+
+class RuleTest(unittest.TestCase):
+    def test_only_markdown_skips(self):
+        self.assertFalse(ci_changes.needs_code_jobs(["README.md"]))
+        self.assertFalse(ci_changes.needs_code_jobs(["docs/notes.md", "bench/README.MD"]))
+
+    def test_any_other_file_runs(self):
+        for paths in (
+            ["main.go"],
+            ["docs/notes.md", "main.go"],
+            ["main.go", "docs/notes.md"],
+            ["docs/a.md", "docs/b.md", ".github/workflows/ci.yml"],
+            ["docs/diagram.png"],
+            ["notes.md.go"],
+            ["md"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertTrue(ci_changes.needs_code_jobs(paths))
+
+    def test_no_change_runs(self):
+        self.assertTrue(ci_changes.needs_code_jobs([]))
+
+
+class GitTest(unittest.TestCase):
+    """The decision on a real repository, for both events."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        who = "ci" + "@" + "example.invalid"
+        self.env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME="ci", GIT_AUTHOR_EMAIL=who,
+            GIT_COMMITTER_NAME="ci", GIT_COMMITTER_EMAIL=who,
+            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+        )
+        self.git("init", "-q", "-b", "main")
+        self.write("main.go", "package main\n")
+        self.write("README.md", "# x\n")
+        self.commit("base")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=self.dir, env=self.env, capture_output=True, text=True,
+            check=True, timeout=60,
+        ).stdout.strip()
+
+    def write(self, name: str, text: str) -> None:
+        p = Path(self.dir, name)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    def commit(self, msg: str) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", msg)
+        return self.git("rev-parse", "HEAD")
+
+    def decide(self, event: str, before: str = "") -> bool:
+        return ci_changes.decide(event, before, cwd=self.dir)[0]
+
+    def pull_request(self) -> None:
+        """Make HEAD the merge of the branch into main, as GitHub's merge ref is."""
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+
+    def test_push_of_markdown_only_skips(self):
+        before = self.git("rev-parse", "HEAD")
+        self.write("README.md", "# y\n")
+        self.write("docs/new.md", "z\n")
+        self.commit("docs")
+        self.assertFalse(self.decide("push", before))
+
+    def test_push_over_several_commits_sees_all_of_them(self):
+        before = self.git("rev-parse", "HEAD")
+        self.write("main.go", "package main // changed\n")
+        self.commit("code")
+        self.write("README.md", "# y\n")
+        self.commit("docs")
+        self.assertTrue(self.decide("push", before))
+
+    def test_push_of_code_runs(self):
+        before = self.git("rev-parse", "HEAD")
+        self.write("main.go", "package main // changed\n")
+        self.commit("code")
+        self.assertTrue(self.decide("push", before))
+
+    def test_rename_of_code_to_markdown_runs(self):
+        before = self.git("rev-parse", "HEAD")
+        self.git("mv", "main.go", "main.md")
+        self.commit("rename")
+        self.assertTrue(self.decide("push", before))
+
+    def test_deleted_code_runs(self):
+        before = self.git("rev-parse", "HEAD")
+        self.git("rm", "-q", "main.go")
+        self.commit("delete")
+        self.assertTrue(self.decide("push", before))
+
+    def test_push_without_an_earlier_commit_runs(self):
+        for before in ("", "0" * 40):
+            with self.subTest(before=before):
+                self.assertTrue(self.decide("push", before))
+
+    def test_push_with_an_unknown_earlier_commit_runs(self):
+        self.write("README.md", "# y\n")
+        self.commit("docs")
+        self.assertTrue(self.decide("push", "1" * 40))
+
+    def test_pull_request_of_markdown_only_skips(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("docs/new.md", "z\n")
+        self.commit("docs")
+        self.pull_request()
+        self.assertFalse(self.decide("pull_request"))
+
+    def test_pull_request_of_code_runs(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("README.md", "# y\n")
+        self.commit("docs")
+        self.write("tools/x.sh", "true\n")
+        self.commit("code")
+        self.pull_request()
+        self.assertTrue(self.decide("pull_request"))
+
+    def test_pull_request_is_compared_with_the_base_it_is_merged_into(self):
+        # main moves on with code after the branch was made; the pull request itself
+        # changes Markdown only, so the merge's first parent is the right base.
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("docs/new.md", "z\n")
+        self.commit("docs")
+        self.git("checkout", "-q", "main")
+        self.write("main.go", "package main // on main\n")
+        self.commit("main moves")
+        self.git("checkout", "-q", "topic")
+        self.pull_request()
+        self.assertFalse(self.decide("pull_request"))
+
+    def test_pull_request_without_its_merge_commit_runs(self):
+        self.write("README.md", "# y\n")
+        self.commit("docs")
+        self.assertTrue(self.decide("pull_request"))
+
+    def test_other_events_run(self):
+        for event in ("workflow_dispatch", "schedule", "merge_group", ""):
+            with self.subTest(event=event):
+                self.assertTrue(self.decide(event))
+
+    def test_git_failing_runs(self):
+        self.assertTrue(ci_changes.decide("push", "abc", cwd=os.path.join(self.dir, "missing"))[0])
+
+
+def jobs(text: str) -> dict[str, str]:
+    """The workflow's jobs, by name, each as its block of text."""
+    body = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([A-Za-z0-9_-]+):\n", body, flags=re.M)
+    return {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}
+
+
+def top_block(text: str, key: str) -> str:
+    m = re.search(rf"^{key}:\n((?:[ #].*\n|\n)*)", text, flags=re.M)
+    if not m:
+        raise AssertionError(f"no top-level {key}: in the workflow")
+    return "\n".join(
+        line for line in m.group(1).splitlines() if line.strip() and not line.lstrip().startswith("#")
+    )
+
+
+class WorkflowTest(unittest.TestCase):
+    """ci.yml uses the decision as intended."""
+
+    def setUp(self):
+        self.text = WORKFLOW.read_text(encoding="utf-8")
+        self.jobs = jobs(self.text)
+
+    def test_triggers_are_pull_requests_and_pushes_to_main(self):
+        self.assertEqual(
+            top_block(self.text, "on"),
+            "  pull_request:\n  push:\n    branches: [main]",
+        )
+
+    def test_superseded_pull_request_runs_are_cancelled(self):
+        block = top_block(self.text, "concurrency")
+        self.assertIn("group: ci-${{ github.event_name }}-${{ github.ref }}", block)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", block)
+
+    def test_the_long_jobs_wait_for_the_decision(self):
+        for name in LONG_JOBS:
+            with self.subTest(job=name):
+                block = self.jobs[name]
+                self.assertRegex(block, r"(?m)^    needs: changes$")
+                self.assertRegex(block, r"(?m)^    " + re.escape(SKIP_IF) + "$")
+
+    def test_every_other_job_always_runs(self):
+        others = set(self.jobs) - LONG_JOBS
+        self.assertTrue({"changes", "proto", "lint", "security", "docs", "bench"} <= others)
+        for name in others:
+            with self.subTest(job=name):
+                self.assertNotRegex(self.jobs[name], r"(?m)^    if:")
+                self.assertNotIn("needs.changes", self.jobs[name])
+
+    def test_the_decision_job_tests_itself_and_publishes_its_output(self):
+        block = self.jobs["changes"]
+        self.assertIn("code: ${{ steps.classify.outputs.code }}", block)
+        self.assertIn("fetch-depth: 0", block)
+        self.assertIn("python3 -m unittest -v tools/test_ci_changes.py", block)
+        self.assertIn('python3 tools/ci_changes.py "$EVENT" "$BEFORE" >> "$GITHUB_OUTPUT"', block)
+        self.assertIn("EVENT: ${{ github.event_name }}", block)
+        self.assertIn("BEFORE: ${{ github.event.before }}", block)
+
+    def test_the_weekly_vulnerability_check_stays(self):
+        weekly = (WORKFLOW.parent / "weekly.yml").read_text(encoding="utf-8")
+        self.assertIn('  schedule:\n    - cron: "0 6 * * 1"', top_block(weekly, "on"))
+        self.assertIn(
+            "govulncheck -format json ./... | go run ./tools/vulngate .vulnaccept",
+            jobs(weekly)["vulns"],
+        )
+        # and the same check still runs on every pull request and push
+        self.assertIn(
+            "govulncheck -format json ./... | go run ./tools/vulngate .vulnaccept",
+            self.jobs["security"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

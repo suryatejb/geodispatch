@@ -3364,3 +3364,53 @@ cut. That is a known gap.
 in the test, runs the refusal for every one of them, and the acceptance for ext4, XFS,
 Btrfs and overlay. Nothing checks this table against the code; it was compared by hand
 on 2026-12-23 (19 file systems).
+
+## 2026-12-23: less use of Actions
+
+I asked for CI to use less of GitHub Actions. An AI tool made the change; I have not
+reviewed it.
+
+### What changed
+
+- **Triggers:** CI runs on every pull request and on every push to `main`, and on
+  nothing else. Pushes to `phase0/**` branches no longer start a run of their own; their
+  pull request runs everything anyway. The manual trigger is gone too: a run can still
+  be repeated from its page.
+- **Superseded runs:** a newer push to a pull request cancels the run of the older one
+  (the concurrency group was already there). Runs on `main` are not cancelled, so that
+  every commit on `main` keeps a complete run; an earlier review found that cancelling
+  them there left commits without one.
+- **Documentation-only changes:** a first job, `changes`, decides whether the three long
+  jobs (tests, long tests, fuzzing) are needed. They are skipped only when every changed
+  file is Markdown ([ci_changes.py](../tools/ci_changes.py)). A pull request is compared
+  with the base it is merged into (the first parent of GitHub's merge commit), a push to
+  `main` with the commit before it. In every case it can't be sure of, the jobs run: a
+  push with no earlier commit, an earlier commit it doesn't have, a pull request without
+  its merge commit, an empty change, another event, or git failing. Renames count as a
+  deletion and an addition, so moving a Go file to a Markdown name still runs them. The
+  other jobs (API, Go lint, secrets and vulnerabilities, docs links and workflow lint,
+  baseline summary rules) always run: they are short, and the secret scan and link check
+  apply to documentation too. No test, fuzz target or build reads a Markdown file; the
+  baseline job, which checks a generated Markdown summary, is one of those that always
+  run.
+- **The weekly vulnerability check** moved to its own workflow, `weekly.yml`, which runs
+  only govulncheck on Mondays (and by hand). Before, the schedule ran every job. The same
+  govulncheck step still runs on every pull request and push.
+
+### Tests
+
+`tools/test_ci_changes.py` runs first in the `changes` job, so a broken decision fails
+the run rather than skipping jobs:
+
+- the rule: Markdown only skips, any other file runs (also a `.png` in `docs/`, a name
+  like `notes.md.go`), no file runs;
+- on a real repository made in the test: pushes of Markdown only, of code, of both over
+  several commits, a rename of code to Markdown, a deleted Go file, a push with no or an
+  unknown earlier commit; a pull request of Markdown only, of code, one whose base moved
+  on with code after it branched, and one checked out without its merge commit; other
+  events; git failing;
+- the workflow itself, read as text: the triggers are exactly pull requests and pushes to
+  `main`; superseded pull-request runs are cancelled; the three long jobs wait for
+  `changes` and run only on its "true"; every other job has no condition; the `changes`
+  job runs these tests and publishes the decision; the weekly check is still there, and
+  the same govulncheck step still runs in `ci.yml`.

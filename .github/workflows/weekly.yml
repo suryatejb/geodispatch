@@ -1,0 +1,46 @@
+# GeoDispatch weekly check: no AWS access and no secrets.
+#
+#   vulns     known vulnerabilities the code on main can reach (govulncheck), the same
+#             check as the security job in ci.yml; accepted ones are in .vulnaccept.
+#             Vulnerabilities are published without any change to the code, so this runs
+#             every Monday even when nothing was pushed.
+#
+# Only this check runs on the schedule, to keep the use of Actions down: every other job
+# depends only on the code, and runs on each pull request and each push to main (ci.yml).
+name: Weekly
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch: # to run it by hand
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: local # use the Go installed here; never download another one
+
+defaults:
+  run:
+    shell: bash # with pipefail, so a failure on the left of a pipe counts
+
+jobs:
+  vulns:
+    name: Reachable vulnerabilities
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - name: Install govulncheck
+        run: |
+          bash tools/install-tools.sh govulncheck
+          echo "$PWD/.tools/bin" >> "$GITHUB_PATH"
+      - name: Reachable vulnerabilities (govulncheck)
+        run: govulncheck -format json ./... | go run ./tools/vulngate .vulnaccept

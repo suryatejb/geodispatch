@@ -1,5 +1,9 @@
-# GeoDispatch CI: no AWS access and no secrets. The jobs run in parallel.
+# GeoDispatch CI: no AWS access and no secrets. The jobs run in parallel, except that
+# test, long and fuzz wait for changes.
 #
+#   changes   decides whether test, long and fuzz are needed: they are skipped when every
+#             changed file is Markdown (tools/ci_changes.py, and its tests); when in doubt
+#             they run
 #   test      every test without a build tag, with the race detector, then the tests that
 #             need the faultinject tag; a failed or skipped test fails the job
 #   long      tests built with the "long" tag (slow on small machines), and the assignment
@@ -20,16 +24,16 @@
 # Actions are pinned to commit SHAs. Go comes from .github/actions/go, at the version in
 # go.mod, checked against tools/go.sha256. Other tools come from tools/install-tools.sh,
 # which pins their versions and checksums.
+#
+# The weekly check for newly published vulnerabilities is in weekly.yml.
 name: CI
 
-# Every pull request, whatever its base: stacked pull requests don't target main.
+# Every pull request, whatever its base, and every push to main; nothing else, to keep
+# the use of Actions down. A push to any other branch is checked by its pull request.
 on:
   pull_request:
   push:
-    branches: [main, "phase0/**"]
-  schedule:
-    - cron: "0 6 * * 1" # Mondays 06:00 UTC: vulnerabilities appear without code changes
-  workflow_dispatch:
+    branches: [main]
 
 permissions:
   contents: read
@@ -48,8 +52,30 @@ defaults:
     shell: bash # with pipefail, so a failure on the left of a pipe counts
 
 jobs:
+  changes:
+    name: What changed (are the long jobs needed)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # a push is compared with the commit before it, which may be far back
+          persist-credentials: false
+      - name: Tests of the decision and of these workflow rules (fails if none run)
+        run: python3 -m unittest -v tools/test_ci_changes.py
+      - name: Decide
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: python3 tools/ci_changes.py "$EVENT" "$BEFORE" >> "$GITHUB_OUTPUT"
+
   test:
     name: Tests (race detector)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -73,6 +99,8 @@ jobs:
 
   long:
     name: Long tests (race detector)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     # Locally, on 2 cores, the concurrency test had done 45,710 of its 48,000 writes when
     # it was stopped at 5 minutes, so it needs a little more than that (an estimate). CI
@@ -96,6 +124,8 @@ jobs:
 
   fuzz:
     name: Fuzzing (30 s per target)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
