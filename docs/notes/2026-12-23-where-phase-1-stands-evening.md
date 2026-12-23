@@ -1,62 +1,69 @@
 ## 2026-12-23: where Phase 1 stands, evening
 
-An AI tool did this work while I was away, and I have not reviewed it. It covers two
-blocks: the first ran from 16:55 UTC and stopped at about 19:40 UTC at the tool's usage
-limit; the second began at 21:54 UTC. The AI tool wrote this entry, starting it in the
-second block and adding to it as work merged.
+An AI tool did this work while I was away, and I have not reviewed it. It covers two of
+its working blocks: the first stopped early, at the tool's usage limit; the second
+followed after a pause. The AI tool wrote this entry in the second block, and adds to it
+as work merges.
 
 ### Merged since "where Phase 1 stands, day"
 
-Each after automated review, without my review:
+Each after automated review, without my review; each pull request's description records
+its reviews and planted faults:
 
 - **#31**, replica test ports below the ephemeral range.
 - **#33**, the day's notes.
-- **#34**, the lagging-snapshot test's 101 commands. The cause was not a command applied
-  twice: the 101st is a second log entry made by the test's own retry, after a first try
-  whose time ran out was still committed. The test now counts that.
-- **#32**, the assignment load generator.
-- **#35**, the nits the last reviews of #32 and #34 left open.
-- **#23**, the TLA+ model of the assign protocol, with the settling step. Its last full
-  review found that two claims in its notes were not backed by a run. A check of the
-  model showed both were false: with the fencing token's check removed from complete,
-  NoLostAck also breaks in `AssignTwoGroupsSettleOneRider.cfg`, where the one rider's
-  stale complete ends its own next ride; and stale clients add states there. The notes
-  now say what the runs show, and a new planted fault counts the second catch.
+- **#34**, the lagging-snapshot test's 101 commands: the cause and the fix are in its
+  notes, "the lagging-snapshot test's 101 commands".
+- **#32**, the assignment load generator (its notes: "an assignment load generator").
+- **#35**, nits that the last allowed reviews of #32 and #34 left open.
+- **#23**, the TLA+ model of the assign protocol. Its last full review found two claims
+  in its notes that no run backed. A check of the model
+  (`evidence/2026-12-23/tla-token-1e4459e-20261223T1911Z`) showed both were false: with
+  the fencing token's check removed from complete, NoLostAck breaks in
+  `AssignTwoGroupsSettleOneRider.cfg` too, not only in `Assign.cfg`; and turning stale
+  clients off there changes the number of states. Its notes ("the TLA+ model of the
+  assign protocol") now say what the runs show, and a new planted fault counts the second
+  catch (`evidence/2026-12-23/proofs-tla12-20261223T1935Z`: 26 of 26 caught).
 
 ### Found
 
-- **Why the failure test (#21) failed on the CI runner.** In both red runs, the test's
-  own one-minute limit on each replica process killed replicas while the test was still
-  running (a replica's last line came 59.9 s after it started). The limit is now five
-  minutes, and a replica killed by its limit fails the test, saying so. With that, the
-  test passed on the runner. What stays unexplained from those runs: replica loops
-  that stalled for up to seconds under load, and backlogs in a replica's inbox.
-- **A one-off failure of `TestAbandonedProposalsAreForgotten`** on #21's CI run. Its log
-  shows the leader changing while a follower, cut off from that leader, had proposals
-  waiting; the follower's forward then went to the new leader, over a link that was not
-  cut, and was committed. The test cuts only the link to the first leader. 100 runs
-  under load on my laptop, on #21's commit and on main, all passed, so the leader change
-  is rare there. The fix, in its own pull request, cuts the follower's links to every
-  other replica.
-- **The transport test that sends its largest entry once** (a suspected flake): 500 runs
-  under load ran into the test binary's time limit with no failure, and the number of
-  runs completed was not recorded. That says nothing either way; it is to be run again
-  so the count is recorded.
+- **Why the failure test (#21) failed on the CI runner in two runs** (commits 1a26494
+  and a707793): the test's own one-minute limit on each replica process killed replicas
+  while the test was still running; in the second, a replica's last line came 59.9 s
+  after it started (`evidence/2026-12-23/ci-fail-logs-20261223T1853Z`). #21 raises the
+  limit and makes a replica killed by it fail the test, saying so; its notes, on its
+  branch until it merges, give the details and what those runs leave unexplained.
+- **A one-off failure of `TestAbandonedProposalsAreForgotten`** in #21's CI run of
+  f864da3. The test's log there shows a leader change (replica 1 the leader at term 2,
+  then replica 3 at term 3) and a proposal that succeeded where the test expected it to
+  be lost. The likely course, inferred and not reproduced: the follower, whose link to
+  the first leader only was cut, forwarded to the new leader over a working link. 100
+  runs under load on #21's commit and 100 on main all passed: the failure did not
+  reproduce on my laptop (`evidence/2026-12-23/flake-abandoned-load-*`). The fix is #37,
+  which cuts the follower's links to every other replica and adds a test that moves the
+  leadership every run.
+- **The transport test that sends its largest entry once** (a suspected flake): a run of
+  up to 500 repetitions under load hit the test binary's time limit with no failure, and
+  how many repetitions finished was not recorded
+  (`evidence/2026-12-23/flake-largest-load-c05522d-20261223T1915Z`). That says nothing
+  either way; it is to be run again so the count is recorded.
 
 ### Open
 
-- **#21, the failure test** (draft): its CI is red on the one-off failure above, so it
-  waits for that fix on main, then its planted faults and a last review.
+- **#21, the failure test**: its CI run on f864da3 failed on the test above, so it waits
+  for #37 on main, then its planted faults and its last review.
 - **#29, batching**: waits for #21 on main.
-- **#25, using less of GitHub Actions**: its last review found a blocker.
-- **#30, the replica metrics**: its last review's should-fix is fixed but not reviewed.
+- **#25, using less of GitHub Actions**: its last allowed review found a blocker.
+- **#30, the replica metrics**: its last allowed review found a should-fix item; the fix
+  has not been reviewed.
 
 ### The notes themselves
 
-From this entry on, each pull request writes its notes in a dated file of its own in
-`docs/notes/`, and `docs/engineering-notes.md` lists them. The earlier sections were moved
-there word for word, with only relative links adjusted for the folder; a script rebuilds
-the old file byte for byte from the moved files, as the proof that nothing was lost.
+I decided that from this entry on, each pull request writes its notes in a dated file of
+its own in `docs/notes/`, and that `docs/engineering-notes.md` lists them. The AI tool
+moved the earlier sections there word for word, with only relative links adjusted for
+the folder, and wrote `tools/split_notes.py`, which checks that each section is its own
+file, holding that section alone, and rebuilds the old file byte for byte from them.
 
 Not done: the Phase 1 measurements, which need batching, the metrics and the failure test
 on main first.

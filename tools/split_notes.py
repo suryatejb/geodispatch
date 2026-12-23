@@ -3,14 +3,25 @@
 #   docs/engineering-notes.md, word for word, into docs/notes/<date>-<slug>.md. The only
 #   change to a moved line: a relative link target gains one "../" (the files are one
 #   folder deeper). docs/engineering-notes.md keeps its header (the lines before the first
-#   section) word for word, followed by a dated list linking to the files.
-# prove <old-file>: rebuild the old file from the new header and the files, in the list's
-#   order, with that "../" taken off again, and compare byte for byte with <old-file>. Also
-#   checks that every file in docs/notes/ is in the list once, and each listed file once.
-# The move was made on 2026-12-23 from commit c185dd1. To check it again, from the repo:
-#   git show c185dd1:docs/engineering-notes.md > old-notes.md
-#   python3 tools/split_notes.py . prove old-notes.md
-# Entries listed after the moved ones (newer files) are reported, not rebuilt.
+#   section) word for word, followed by a dated list linking to the files. Links from
+#   other docs/*.md files to anchors in the old file are pointed at the file holding them.
+# prove <old-file>: checks, against the old file, that
+#   - the header is unchanged;
+#   - each dated section is in a file of its own, listed in the old order: the list's
+#     n-th entry has the n-th section's date, title and file name, and that file holds
+#     exactly that section (one dated heading, every line of it, nothing else), with only
+#     the "../" added to relative link targets, none of which is inside code;
+#   - every file in docs/notes/ is listed, and none twice;
+#   - and, as a last check, the old file rebuilt from the header and the moved files is
+#     the same, byte for byte.
+#   Entries listed after the moved ones (newer files) are reported, not checked.
+# The move was made from c185dd1's notes, in the commit that added docs/notes/. To check
+# it again, in a worktree at that commit (later entries and edits are not part of it):
+#   C=$(git log --diff-filter=A --format=%h -1 -- docs/notes/2026-12-20-phase-0-foundations.md)
+#   git worktree add /tmp/split-check "$C" && cd /tmp/split-check
+#   git show c185dd1:docs/engineering-notes.md > /tmp/old-notes.md
+#   python3 tools/split_notes.py . prove /tmp/old-notes.md
+# In that commit, the list's last line (the evening entry of 2026-12-23) was added by hand.
 import os, re, sys
 
 LINK = re.compile(r"\]\((?!https?:|#|mailto:)([^)\s]+)\)")
@@ -20,8 +31,11 @@ INDEX_INTRO = [
     INDEX_START,
     "",
     "Each dated entry is a file of its own in [notes/](notes/), one per pull request or",
-    "session, newest last. Until 2026-12-23 they were sections of this file; they were moved",
-    "word for word, with only relative links adjusted for the folder.",
+    "session, listed here oldest first. Until 2026-12-23 they were sections of this file; they",
+    "were moved word for word, with only relative links adjusted for the folder. A pull",
+    "request adds only its own file; each session's dated entry brings this list up to date,",
+    "so that pull requests open at the same time do not all change the same lines. In the",
+    "entries, as above, `evidence/<date>/<file>` means a file in that local evidence folder.",
     "",
 ]
 ITEM = re.compile(r"^- (\d{4}-\d{2}-\d{2}): \[(.+)\]\(notes/([^)]+)\)$")
@@ -64,6 +78,19 @@ def shallower(ln):
     return LINK.sub(back, ln)
 
 
+def in_code(lines):
+    """How many link rewrites fall inside a fenced block or inline code."""
+    n, fence = 0, False
+    for ln in lines:
+        if ln.startswith("```"):
+            fence = not fence
+            continue
+        for m in LINK.finditer(ln):
+            if fence or ln[:m.start()].count("`") % 2 == 1:
+                n += 1
+    return n
+
+
 def split(repo):
     p = os.path.join(repo, "docs", "engineering-notes.md")
     text = open(p, encoding="utf-8", newline="").read()
@@ -73,18 +100,21 @@ def split(repo):
     used, items = set(), []
     for i, (date, title, body) in enumerate(secs):
         name = slug(date, title, used)
-        last = i == len(secs) - 1
-        content = "\n".join(deeper(ln) for ln in body)
-        if not last:
-            content += "\n"  # the newline that ended this section's last line
         with open(os.path.join(repo, "docs", "notes", name), "w", encoding="utf-8", newline="") as f:
-            f.write(content)
+            f.write(moved_text(secs, i))
         items.append(f"- {date}: [{title}](notes/{name})")
     new = header + INDEX_INTRO + items + [""]
     with open(p, "w", encoding="utf-8", newline="") as f:
         f.write("\n".join(new))
     print(f"{len(secs)} sections moved; header {len(header)} lines kept")
     inbound(repo)
+
+
+def moved_text(secs, i):
+    """The i-th section as its file holds it: every file but the last ends with the
+    newline that ended the section's last line."""
+    content = "\n".join(deeper(ln) for ln in secs[i][2])
+    return content if i == len(secs) - 1 else content + "\n"
 
 
 def gh_slug(h):
@@ -117,32 +147,66 @@ def inbound(repo):
 
 
 def prove(repo, old):
-    p = os.path.join(repo, "docs", "engineering-notes.md")
-    new = open(p, encoding="utf-8", newline="").read().split("\n")
+    read = lambda p: open(p, encoding="utf-8", newline="").read()
+    notes = os.path.join(repo, "docs", "notes")
+    new = read(os.path.join(repo, "docs", "engineering-notes.md")).split("\n")
     k = new.index(INDEX_START)
-    header = new[:k]
-    names = [ITEM.match(ln).group(3) for ln in new[k:] if ITEM.match(ln)]
-    files = sorted(os.listdir(os.path.join(repo, "docs", "notes")))
-    assert len(set(names)) == len(names), "a file listed twice"
-    _, old_secs = sections(open(old, encoding="utf-8", newline="").read().split("\n"))
+    items = [ITEM.match(ln) for ln in new[k:] if ITEM.match(ln)]
+    names = [m.group(3) for m in items]
+    want = read(old)
+    old_header, old_secs = sections(want.split("\n"))
+    bad = []
+    if new[:k] != old_header:
+        bad.append("the header differs from the old file's")
+    if len(set(names)) != len(names):
+        bad.append("a file is listed twice")
+    if len(items) < len(old_secs):
+        bad.append(f"{len(items)} entries listed, fewer than the old file's {len(old_secs)} sections")
+    used, code = set(), 0
+    for i, (date, title, body) in enumerate(old_secs):
+        name = slug(date, title, used)
+        if i >= len(items):
+            break
+        got = (items[i].group(1), items[i].group(2), items[i].group(3))
+        if got != (date, title, name):
+            bad.append(f"entry {i + 1} is {got}, want {(date, title, name)}")
+        p = os.path.join(notes, got[2])
+        if not os.path.exists(p):
+            bad.append(f"entry {i + 1}: no file {got[2]}")
+            continue
+        c, w = read(p), moved_text(old_secs, i)
+        if c != w:
+            a, b = c.split("\n"), w.split("\n")
+            j = next((j for j in range(min(len(a), len(b))) if a[j] != b[j]), min(len(a), len(b)))
+            bad.append(f"{got[2]} is not its section alone: it differs at its line {j + 1} "
+                       f"({len(a)} lines, the section {len(b)})")
+        _, own = sections(c.split("\n"))
+        if len(own) != 1:
+            bad.append(f"{got[2]} holds {len(own)} dated headings, not 1")
+        code += in_code(body)
+    if code:
+        bad.append(f"{code} link rewrites fall inside code, where they are not links")
+    unlisted = [f for f in sorted(os.listdir(notes)) if f not in names]
+    if unlisted:
+        bad.append(f"files in docs/notes not listed: {unlisted}")
     moved, added = names[:len(old_secs)], names[len(old_secs):]
-    print(f"old file: {len(old_secs)} sections; entries added after them: {added}")
-    unlisted = [f for f in files if f not in names]
-    assert not unlisted, f"files in docs/notes not listed: {unlisted}"
-    rebuilt = "\n".join(header) + "\n"
-    for n in moved:  # every file but the last ends with the newline its last line had
-        c = open(os.path.join(repo, "docs", "notes", n), encoding="utf-8", newline="").read()
-        rebuilt += "\n".join(shallower(ln) for ln in c.split("\n"))
-    want = open(old, encoding="utf-8", newline="").read()
-    extra = [f for f in files if f not in moved]
-    print(f"listed files: {len(moved)}; files in docs/notes not moved from the old file: {extra}")
+    rebuilt = "\n".join(new[:k]) + "\n"
+    for n in moved:
+        if os.path.exists(os.path.join(notes, n)):
+            rebuilt += "\n".join(shallower(ln) for ln in read(os.path.join(notes, n)).split("\n"))
     if rebuilt != want:
         a, b = rebuilt.split("\n"), want.split("\n")
         i = next((i for i in range(min(len(a), len(b))) if a[i] != b[i]), min(len(a), len(b)))
-        print(f"DIFFERENT at line {i + 1}: rebuilt {a[i:i+1]} old {b[i:i+1]} (lengths {len(a)}, {len(b)})")
+        bad.append(f"DIFFERENT at line {i + 1}: rebuilt {a[i:i+1]} old {b[i:i+1]} (lengths {len(a)}, {len(b)})")
+    print(f"old file: {len(old_secs)} sections, {len(want.split(chr(10)))} lines, {len(want.encode())} bytes; "
+          f"entries listed after them (not checked): {added}")
+    for b in bad:
+        print("PROBLEM:", b)
+    if bad:
         sys.exit(1)
-    print(f"IDENTICAL: the old file ({len(want.split(chr(10)))} lines, {len(want.encode())} bytes) "
-          "is rebuilt byte for byte from the kept header and the moved files")
+    print(f"IDENTICAL: each of the {len(old_secs)} sections is its own file, listed in order with its "
+          "date and title, holding that section alone with only the links' added \"../\"; the old file "
+          "is rebuilt byte for byte")
 
 
 if __name__ == "__main__":

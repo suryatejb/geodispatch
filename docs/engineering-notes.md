@@ -13,7 +13,8 @@ Each dated entry is a file of its own in [notes/](notes/), one per pull request 
 session, listed here oldest first. Until 2026-12-23 they were sections of this file; they
 were moved word for word, with only relative links adjusted for the folder. A pull
 request adds only its own file; each session's dated entry brings this list up to date,
-so that pull requests open at the same time do not all change the same lines.
+so that pull requests open at the same time do not all change the same lines. In the
+entries, as above, `evidence/<date>/<file>` means a file in that local evidence folder.
 
 - 2026-12-20: [Phase 0, foundations](notes/2026-12-20-phase-0-foundations.md)
 - 2026-12-20: [Phase 0, the spatial index](notes/2026-12-20-phase-0-the-spatial-index.md)

@@ -297,8 +297,9 @@ Phase 1 checks: the Porcupine model (`check/linear`, #22, merged), and, open whe
 session stopped, the failure test and its checks (`check/history`, #21) and the TLA+
 model (`spec/Assign.tla`, #23; merged on the evening of 2026-12-23). I decided on
 2026-12-23 that these are not the outline's hand-written simulation harness, which belongs
-to Phase 4. An AI tool also moved the dated notes into `docs/notes/` and wrote the script
-that proves nothing was lost (`tools/split_notes.py`). Whether `internal/assign` is
+to Phase 4. I decided on 2026-12-23 that each pull request's notes go in a dated file of
+their own; an AI tool moved the earlier notes into `docs/notes/` and wrote the script
+that checks the move (`tools/split_notes.py`). Whether `internal/assign` is
 kept as it is, although an AI tool wrote it, is still my decision to make.
 
 ## What I'd do next
