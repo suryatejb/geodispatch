@@ -3662,9 +3662,10 @@ no result.
 The run fails unless all of these hold: the history is linearizable; there was real
 contention (at least 20 assignments and 20 conflicts); some try made after the first
 kill could not reach its replica (UNAVAILABLE without the replica's own message; a
-proposal the replica dropped is UNAVAILABLE too, but says so); the leader changed, as a
-client sees it: some try was answered by a running replica with "the leader changed; the
-proposal's outcome is unknown", which a kill of a follower alone does not cause; at
+proposal the replica dropped is UNAVAILABLE too, but says so); the leader or the term
+changed, as a client sees it: some try was answered by a running replica with "the
+leader changed; the proposal's outcome is unknown" (a restarted follower that starts an
+election changes the term too, so this shows a change, not that the leader was killed); at
 least one answer was marked as a retry, and at least one complete was refused for a
 stale token or a finished assignment; no NOT_FOUND came back; no rider stopped for lack
 of an answer; and the run ended before a lease (30 s) could run out.
@@ -3734,7 +3735,7 @@ check itself took milliseconds, and the whole test process peaked at about 214 M
   one lasts about 9 s.
 - Offline vehicles, renew, and assignment IDs are not modelled. The fencing token names
   an assignment of a vehicle as well.
-- The run checks that the leader changed, not that a kill caused it: a restarted
+- The run checks that the leader or the term changed, not that a kill caused it: a restarted
   replica can start an election and win it too. `assignd` on main logs no elections;
   the failure test, in its own pull request, adds those log lines and kills the leader
   on purpose.
@@ -3797,3 +3798,14 @@ that every planted fault name the failure it must cause, the hand-built ones and
 model's included, and that the NOT_ACTIVE rule get faults of its own (one in the model,
 one in the service). Every planted fault now has to fail with its own message in each of
 three separate runs, and a crash no longer counts as caught.
+
+### After the fifth review
+
+The fifth review found that the count checks came before the verdict: a planted fault
+that Porcupine caught could stop the run on "0 calls answered as retries" or "no try
+found a replica down" first, and so not fail for its own reason. The fault run on the
+merge commit showed it, for four faults. The verdict now comes first, and the counts
+after it. It also found that the leader-change check claimed too much: the answer it
+counts comes when the leader or the term changes, and a restarted follower that starts
+an election changes the term. The check and these notes now say "the leader or the
+term".

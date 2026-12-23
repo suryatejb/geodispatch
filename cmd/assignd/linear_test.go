@@ -133,6 +133,11 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	// An illegal history is reported first: the counts below say whether the run was
+	// fit to check, which matters only once it has passed.
+	if res == porcupine.Illegal {
+		t.Fatalf("the history is %s: not linearizable", res)
+	}
 	// The kills must have hit calls: some try must have found its replica down. (A try
 	// can fail without a kill too: a proposal the replica dropped is UNAVAILABLE as
 	// well, but its message is the replica's own.)
@@ -142,18 +147,16 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	if down == 0 {
 		t.Fatal("no try found a replica down: the kills hit no call")
 	}
-	// The leader must have changed, as a client sees it: a replica that was running
-	// answered a try that the leader's change or a new term left with no outcome. (A
-	// kill of a follower alone does not do that.)
+	// The leader or the term must have changed, as a client sees it: a replica that was
+	// running answered a try that the change left with no outcome. (A restarted
+	// follower that starts an election changes the term too, so this shows a change,
+	// not that a kill of the leader caused it.)
 	if changed == 0 {
-		t.Fatal("no try saw the leader change: the run did not fail over")
+		t.Fatal("no try saw the leader or the term change: the run did not fail over")
 	}
 	// The rules for retries and for stale tokens must have been exercised.
 	if retried == 0 || stale == 0 {
 		t.Fatalf("%d calls answered as retries and %d completes refused for a stale token or a finished assignment: both must be above zero", retried, stale)
-	}
-	if res == porcupine.Illegal {
-		t.Fatalf("the history is %s: not linearizable", res)
 	}
 	// A history without contention would prove little: riders must have lost races.
 	if assigned < 20 || conflicts < 20 {
