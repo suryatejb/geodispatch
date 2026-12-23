@@ -1,0 +1,12 @@
+version: v2
+# The replicas' internal service (buf.gen.yaml is the public API's). etcd Raft's
+# messages, which it imports, already have their Go code in the Go module.
+inputs:
+  - directory: internal/raftnode/proto
+plugins:
+  - local: protoc-gen-go
+    out: internal/raftnode/proto
+    opt: paths=source_relative
+  - local: protoc-gen-go-grpc
+    out: internal/raftnode/proto
+    opt: paths=source_relative

@@ -79,7 +79,8 @@ func (s *service) propose(ctx context.Context, c assign.Command) (*geov1.Assignm
 		return nil, status.Error(codes.Canceled, err.Error())
 	case errors.Is(err, raftnode.ErrTooBig):
 		return nil, status.Error(codes.InvalidArgument, err.Error())
-	case errors.Is(err, raftnode.ErrDropped), errors.Is(err, raftnode.ErrOutcomeUnknown), errors.Is(err, raftnode.ErrStopped):
+	case errors.Is(err, raftnode.ErrDropped), errors.Is(err, raftnode.ErrOutcomeUnknown), errors.Is(err, raftnode.ErrCoveredBySnapshot),
+		errors.Is(err, raftnode.ErrStopped):
 		return nil, status.Error(codes.Unavailable, err.Error())
 	default: // not something a retry would mend
 		return nil, status.Error(codes.Internal, err.Error())
