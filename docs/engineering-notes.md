@@ -3934,20 +3934,23 @@ commands it hands the machine itself, so an entry raftnode applied twice would r
 machine as a new command, and be refused as `STALE_SEQ` in the same way. What rules it
 out, in a reproduction, is a log of each apply. The AI tool ran this on my laptop, on
 main with a diagnostic patch that was never committed. The patch made one log sync,
-before the 51st update, take 700 ms longer, and logged every try and every apply of that
-update with its Raft entry. Under the race detector, in 20 runs
+before the 51st update, take 700 ms longer, and logged every try of that update, and
+every apply of it with its Raft entry. Under the race detector, in 20 runs
 (`2026-12-23/flake101-mechanism2-20261223T1746Z`), the update's first try ran out of time
-every time, and no try ended with the leader changing. In 15 runs the try sent again was
-refused, the update was in two Raft entries on both running replicas, and both replicas
-applied 101 commands. In the other 5 it was answered `OK`, the update was in one entry,
-and they applied 100. No replica applied the same entry twice in any run. An earlier set
-of 10 runs without the race detector, and without the entry log, gave the same split: 2
-applied 101 commands and 8 applied 100 (`2026-12-23/flake101-mechanism-20261223T1740Z`).
+every time, and no try ended with `ErrOutcomeUnknown` (a leader change). In 15 runs the
+try sent again was refused, the update was in two Raft entries on both running replicas,
+and both replicas applied 101 commands. In the other 5 it was answered `OK`, the update
+was in one entry, and they applied 100. No replica applied the same entry twice in any
+run. An earlier set of 10 runs without the race detector, and without the entry log, gave
+both outcomes: 2 applied 101 commands and 8 applied 100
+(`2026-12-23/flake101-mechanism-20261223T1740Z`).
 
 What happened on CI is inferred, not shown: the failed run printed nothing else. Only the
-time-out path is reproduced, and a 500 ms wait fits in that run's 0.98 s only just (a run
-here took 1.23 to 1.35 s). The leader-change path needs no wait at all. Either way the
-101st command is the test's own retry, and the fix below covers both. The failure did not
+time-out path is reproduced, and a 500 ms wait fits in that run's 0.98 s only just. (A run
+here took 1.23 to 1.35 s, its 700 ms stall included; runs without the stall were not
+timed.) The leader-change path needs no 500 ms wait, only an election. Either way, by
+inference, the 101st command is the test's own retry, and the fix below covers both
+paths. The failure did not
 come back on my laptop without the stall: the test passed 100 times under the race
 detector on two CPUs shared with four busy loops (`flake101-load1-20261223T1731Z`), and
 200 times on one CPU shared with six (`flake101-load2-20261223T1733Z`). Those runs had
@@ -3964,6 +3967,8 @@ not: the old leader forwards the next one.) Such a failure says what happened, i
 showing up later as a 101st command. On the branch itself, from a clean copy, the two
 lagging-snapshot tests and the new test each passed 100 times under the race detector on
 one CPU shared with six busy loops (`2026-12-23/lagcount-load-b64070f-20261223T1748Z`).
+That run was before the last changes to the new test, which add an early exit when the
+first try ends and comments, and leave the lagging-snapshot tests as they were.
 
 - `TestAnUpdateSentAgainWhileInFlightIsAppliedOnce` pins the mechanism without timing.
   While it drops the followers' acknowledgements of appends (their heartbeats keep the
@@ -3978,15 +3983,20 @@ one CPU shared with six busy loops (`2026-12-23/lagcount-load-b64070f-20261223T1
   update sent again applied twice); the machine changing a vehicle while it refuses a
   stale update; one command more in the lagging replica's log than the 100 updates;
   raftnode applying each committed entry a second time, as the next command; the
-  lagging tests' updates all naming the same vehicle (the second refused); and the hold
-  dropping nothing, so the try commits. Their results are in the pull request's
+  lagging tests' updates all naming the same vehicle (the second refused); the hold
+  dropping nothing, so the try commits; a given-up try answered as an unknown outcome
+  instead of canceled; the hold dropping the heartbeats' answers too, so the leader steps
+  down; and the leader never waiting on the try. Their results are in the pull request's
   description.
 - The same retry can make other tests' exact checks wrong. The tests that use
   `proposeRetrying` are `TestReplicasAgreeOverABadNetwork`, `TestMessagesFollowTheLog`,
   `TestCutOffLeaderStepsDown`, `TestAProposalCoveredByASnapshotIsAnswered`,
   `TestTooLargeStateIsNotSnapshotted`, and the lagging-snapshot test for its last update.
-  None of the first five checks an exact count of the commands applied after its
-  retries, and the lagging-snapshot test's last check is a lower bound
-  (`settle(101)`). `proposeRetrying` stays in them.
+  After their retries, the first five check the commands applied only as lower bounds
+  (`settle`). The
+  one exact check among them, in `TestAProposalCoveredByASnapshotIsAnswered`, is on the
+  replica held back, which applies nothing while the retries run. The lagging-snapshot
+  test's last check is a lower bound too (`settle(101)`). `proposeRetrying` stays in
+  those tests.
   The exact counts are in `TestReplicasAgree` (40, through `c.propose`), the
   lagging-snapshot test (100) and the new test.

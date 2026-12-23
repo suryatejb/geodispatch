@@ -1211,10 +1211,10 @@ func snapshotted(c *cluster) { c.snapshotEvery, c.keepEntries = 20, 5 }
 // leader's log no longer holds the entries it lacks. It returns the follower.
 //
 // Each update is proposed once, and sent again only if Raft dropped it, which leaves
-// no entry: so the log then holds exactly 100 commands, which the callers check. A try
-// sent again after its time ran out (as proposeRetrying does) can find the first one
-// already in the leader's log: both entries are then committed, the second applied as
-// a refusal (STALE_SEQ), and the replicas apply 101 commands. A try whose outcome is
+// no entry: so the log then holds exactly 100 commands, which the lagging-snapshot test
+// checks. A try sent again after its time ran out (as proposeRetrying does) can find the
+// first one already in the leader's log: both entries can then be committed, the second
+// applied as a refusal (STALE_SEQ), and the replicas apply 101 commands. A try whose outcome is
 // unknown fails the test here instead.
 func lagBehindASnapshot(t *testing.T, c *cluster) uint64 {
 	t.Helper()
@@ -1273,10 +1273,10 @@ func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 	c.stopAndCompare()
 }
 
-// A try whose caller gives up after it reached the leader's log is still committed. The
-// same update sent again is a second entry, applied as a refusal (STALE_SEQ), so the
-// vehicle is updated once and the replicas apply one command more than the updates
-// that took effect. That is how a test that sends such a try again counts 101 commands
+// A try whose caller gives up after it reached the leader's log can still be
+// committed. The same update sent again is a second entry, applied as a refusal
+// (STALE_SEQ), so the vehicle is updated once and the replicas apply one command more
+// than the updates that took effect. That is how a test that sends such a try again counts 101 commands
 // for 100 updates (see lagBehindASnapshot). Here the commit is held up by dropping the
 // followers' acknowledgements of appends, while their heartbeats keep the leader in
 // place, and the caller gives up only once the leader holds the try as a proposal it
@@ -1309,7 +1309,9 @@ func TestAnUpdateSentAgainWhileInFlightIsAppliedOnce(t *testing.T) {
 	// only after Raft took it into the leader's log.
 	cmd := update("car")
 	holding.Store(true)
-	ctx, cancel := context.WithCancel(context.Background())
+	// Its own deadline, well past the wait below: the try ends only when given up, not
+	// after the cluster's ProposeTimeout, however slow the machine.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	tried := make(chan error, 1)
 	go func() {
 		_, err := c.nodes[lead].Propose(ctx, cmd)
@@ -1330,12 +1332,13 @@ func TestAnUpdateSentAgainWhileInFlightIsAppliedOnce(t *testing.T) {
 			t.Fatalf("the leader did not take the first try within 10 s: %v", <-tried)
 		}
 	}
+	if s, _ := c.nodes[lead].Status(); s.Lead != lead || s.Term != before.Term || s.Applied != before.Applied {
+		cancel()
+		t.Fatalf("while the acknowledgements were held: %+v; before: %+v", s, before)
+	}
 	cancel()
 	if err := <-tried; !errors.Is(err, context.Canceled) {
 		t.Fatalf("the first try, given up with no append acknowledged, ended with %v; want it canceled", err)
-	}
-	if s, _ := c.nodes[lead].Status(); s.Lead != lead || s.Term != before.Term || s.Applied != before.Applied {
-		t.Fatalf("while the acknowledgements were held: %+v; before: %+v", s, before)
 	}
 	holding.Store(false)
 	if res := c.propose(lead, cmd); res.Code != assign.StaleSeq {
