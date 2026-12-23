@@ -23,8 +23,18 @@ if [ -n "$(find third_party -name '*.pb.go' -print -quit)" ]; then
   exit 1
 fi
 
+# Generating must change nothing outside those directories either: a template whose
+# output moved would leave the committed code stale and write fresh code elsewhere.
+others=(. ":(exclude)api" ":(exclude)internal/raftnode/proto")
+before="$(git status --porcelain --untracked-files=all -- "${others[@]}")"
 buf generate
 buf generate --template buf.gen.raftnode.yaml
 git add -A "${dirs[@]}"
 git diff --cached --exit-code -- "${dirs[@]}"
+after="$(git status --porcelain --untracked-files=all -- "${others[@]}")"
+if [ "$before" != "$after" ]; then
+  echo "generating changed files outside ${dirs[*]}:" >&2
+  diff <(echo "$before") <(echo "$after") >&2 || true
+  exit 1
+fi
 echo "generated code matches the .proto files"

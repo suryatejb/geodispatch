@@ -3321,10 +3321,12 @@ checks, like the public API. An AI tool made the change; I have not reviewed it.
   call. A replica of the old build and one of the new can't talk. Nothing is deployed,
   so nothing breaks; from now on the breaking check guards this service too.
 - `third_party/etcd-raft/raft.proto`: an unchanged copy of etcd Raft's own message
-  definitions, which the service imports. It is etcd's, so it is not linted or checked
-  for breaking changes; `tools/check-vendored.sh` checks that it is the file in the etcd
-  Raft module go.mod requires, so the schema buf checks is the one on the wire. The Go
-  code for those messages still comes from that module.
+  definitions, which the service imports. It is etcd's, so it is not linted; but it is
+  what is inside each `SendRequest` on the wire, so it is checked for breaking changes
+  like our own modules. `tools/check-vendored.sh` checks that it is the file in the
+  etcd Raft module go.mod requires: when go.mod moves to a new etcd Raft version, the
+  copy must follow, and the breaking check then fails if the new messages break the
+  old ones. The Go code for those messages still comes from that module.
 - The transport's Go code uses the generated service: the server embeds the generated
   "unimplemented" server, and drops a request without a message or with a message for
   another replica, as before. `MaxMessage` already had room for the wrapper's few bytes;
@@ -3334,11 +3336,31 @@ checks, like the public API. An AI tool made the change; I have not reviewed it.
 ### The checks
 
 - `buf lint` covers both modules of our own.
-- `tools/check-breaking.sh` compares each module with the same module in the base
-  commit, since buf can't compare a workspace of three modules with one of one. Before
-  that, it proves for each module that the comparison fails when a field is deleted. A
-  module the base doesn't have is accepted only if it never existed in its history.
-- `tools/check-generated.sh` regenerates both modules' code and fails on any difference
-  or on a generated file without its `.proto`.
+- `tools/check-breaking.sh` takes the modules from buf.yaml (`buf config ls-modules`)
+  and compares each with the same module in the base commit, since buf can't compare a
+  workspace of three modules with one of one. A module the base's buf.yaml lists that
+  buf.yaml no longer does fails (deleted or moved), and so does a module with no
+  self-test in the script. Each self-test deletes a field from a copy of the tree and
+  requires buf to report it, by the same comparison the real check makes: against the
+  base's copy of the module when it has one, and under the base's rules too when
+  buf.yaml changed. A module the base doesn't have is accepted only if it never existed
+  in its history. A shallow clone is refused, since the history may be missing.
+- `tools/check-generated.sh` regenerates both modules' code and fails on any difference,
+  on a generated file without its `.proto`, or on any file the generators change
+  outside the two directories (a template whose output moved).
 - `tools/check-vendored.sh` compares the copy of `raft.proto` with the module's, after
-  checking that a changed copy is refused.
+  checking that a changed copy is refused by the same comparison, and requires the
+  directory to hold only that file and its README.
+
+### After the first review
+
+An independent review found no blocker, three should-fix items and five nits. The
+should-fix items: the etcd Raft messages, the part that is actually on the wire, were
+left out of the breaking check while the comments said the service was safe across a
+rolling upgrade; the list of modules was written in the script, so a module dropped
+from buf.yaml or moved would never have been compared; and the self-test compared the
+tree with a copy of itself, not the way the real comparison runs against the base
+(with the base's rules), so it proved less than it claimed. All three are answered as
+described above, as are four nits (shallow clones, outputs outside the two
+directories, the vendored directory's contents, a test comment). The fifth nit, the
+date of this entry, needs no change: the work was done on 2026-12-23, UTC.

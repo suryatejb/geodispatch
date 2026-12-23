@@ -4,8 +4,10 @@ modules:
   # The replicas' internal service: linted and checked for breaking changes like the
   # API, so that replicas of two versions can still talk during a rolling upgrade.
   - path: internal/raftnode/proto
-  # etcd Raft's message definitions, an unchanged copy (third_party/etcd-raft/README.md).
-  # They are etcd's, not ours: not linted, and checked against the Go module instead.
+  # etcd Raft's message definitions, an unchanged copy (third_party/etcd-raft/README.md),
+  # which the service carries. They are etcd's, so not linted; but they are on the wire,
+  # so they are checked for breaking changes: a new etcd Raft version that breaks them
+  # fails, once check-vendored.sh has made the copy follow it.
   - path: third_party/etcd-raft
 lint:
   use:
@@ -25,5 +27,3 @@ breaking:
     - WIRE_JSON
     - RPC_NO_DELETE
     - PACKAGE_SERVICE_NO_DELETE
-  ignore:
-    - third_party/etcd-raft

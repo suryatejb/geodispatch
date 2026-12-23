@@ -88,7 +88,7 @@ func TestGRPCTransport(t *testing.T) {
 	})
 }
 
-// A client of the generated service, as an old or a faulty peer might be: a request
+// A client of the generated service, as a faulty peer might be: a request
 // without a message and one with a message for another replica are dropped, the others
 // stepped in order, and the stream ends with an empty response.
 func TestRaftServiceDropsWhatIsNotForIt(t *testing.T) {
