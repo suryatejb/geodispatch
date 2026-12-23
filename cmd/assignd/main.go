@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -33,6 +34,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 
 	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
@@ -49,6 +53,9 @@ type options struct {
 	data, tmpfs       string
 	isNew             bool
 	tick, expireEvery time.Duration
+	snapshotEvery     uint64
+	keepEntries       uint64
+	metrics           string
 }
 
 func defineFlags(fs *flag.FlagSet) *options {
@@ -61,6 +68,9 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.BoolVar(&o.isNew, "new", false, "create the group: only at the replica's first start")
 	fs.DurationVar(&o.tick, "tick", 100*time.Millisecond, "Raft's tick; an election takes 10 to 20 ticks")
 	fs.DurationVar(&o.expireEvery, "expire-every", time.Second, "how often the leader ends leases that were not renewed")
+	fs.Uint64Var(&o.snapshotEvery, "snapshot-every", 0, "Raft entries applied between snapshots of the state machine (0: 10,000)")
+	fs.Uint64Var(&o.keepEntries, "keep-entries", 0, "entries before a snapshot kept in memory for a follower a little behind (0: 5,000)")
+	fs.StringVar(&o.metrics, "metrics", "", "HTTP address for /metrics: call, commit and snapshot times; a loopback IP until TLS is built; empty: none")
 	return o
 }
 
@@ -114,13 +124,7 @@ func hostPort(addr string) bool {
 // may listen or connect beyond the machine. A name is refused even if it is
 // "localhost", since a name can resolve to any address.
 func loopbackOnly(listen string, peers map[uint64]string) error {
-	check := func(what, addr string) error {
-		host, _, err := net.SplitHostPort(addr)
-		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-			return fmt.Errorf("%s %q is not a loopback address (127.x.x.x or ::1, written as an IP): without TLS, which is not built yet, a replica must not listen or connect beyond this machine", what, addr)
-		}
-		return nil
-	}
+	check := loopback
 	if err := check("-listen", listen); err != nil {
 		return err
 	}
@@ -133,6 +137,15 @@ func loopbackOnly(listen string, peers map[uint64]string) error {
 		if err := check(fmt.Sprintf("-peers: replica %d's address", id), peers[id]); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// loopback refuses addr, named what in the error, unless it is a loopback IP.
+func loopback(what, addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("%s %q is not a loopback address (127.x.x.x or ::1, written as an IP): without TLS, which is not built yet, a replica must not listen or connect beyond this machine", what, addr)
 	}
 	return nil
 }
@@ -158,6 +171,14 @@ func run(ctx context.Context, o options) int {
 	if err := loopbackOnly(o.listen, peers); err != nil {
 		logf("%v", err)
 		return 1
+	}
+	// The metrics say how busy the replica is and how fast its disk is: loopback only too
+	// (which also refuses an address with no host).
+	if o.metrics != "" {
+		if err := loopback("-metrics", o.metrics); err != nil {
+			logf("%v", err)
+			return 1
+		}
 	}
 	if !filepath.IsAbs(o.data) {
 		logf("-data must be an absolute path")
@@ -204,10 +225,15 @@ func run(ctx context.Context, o options) int {
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	tr := raftnode.NewGRPCTransport(others)
 	defer tr.Close()
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	m := newMetrics(reg)
 	n, err := raftnode.Start(raftnode.Config{
 		ID: o.id, Peers: ids, New: o.isNew, LogDir: logDir, StateDir: stateDir,
 		FS: logFS(wal.OS{}), Rules: assign.DefaultConfig, Transport: tr,
 		Tick: o.tick, ExpireEvery: o.expireEvery, Logf: logf,
+		SnapshotEvery: o.snapshotEvery, KeepEntries: o.keepEntries,
+		OnCommitted: m.committed, OnSnapshot: m.snapshotTaken,
 	})
 	if err != nil {
 		logf("%v", err)
@@ -230,12 +256,30 @@ func run(ctx context.Context, o options) int {
 		_ = raftLis.Close()
 		return stop(1)
 	}
-	raftSrv, apiSrv := raftnode.NewRaftServer(o.id, n.Step), grpc.NewServer()
+	var metricsSrv *http.Server
+	var metricsLis net.Listener
+	if o.metrics != "" {
+		if metricsLis, err = net.Listen("tcp", o.metrics); err != nil {
+			logf("%v", err)
+			_ = raftLis.Close()
+			_ = apiLis.Close()
+			return stop(1)
+		}
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+		metricsSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	}
+	raftSrv, apiSrv := raftnode.NewRaftServer(o.id, n.Step), grpc.NewServer(grpc.StatsHandler(statsHandler{m}))
 	geov1.RegisterAssignmentServiceServer(apiSrv, &service{node: n})
-	errs := make(chan error, 2)
+	errs := make(chan error, 3)
 	go func() { errs <- raftSrv.Serve(raftLis) }()
 	go func() { errs <- apiSrv.Serve(apiLis) }()
-	fmt.Printf("assignd: id=%d raft=%s listen=%s\n", o.id, raftLis.Addr(), apiLis.Addr())
+	metricsAddr := "none"
+	if metricsSrv != nil {
+		go func() { errs <- metricsSrv.Serve(metricsLis) }()
+		metricsAddr = metricsLis.Addr().String()
+	}
+	fmt.Printf("assignd: id=%d raft=%s listen=%s metrics=%s\n", o.id, raftLis.Addr(), apiLis.Addr(), metricsAddr)
 
 	status := 0
 	select {
@@ -254,6 +298,9 @@ func run(ctx context.Context, o options) int {
 		return unsafe(cause)
 	}
 	fmt.Println("assignd: stopping")
+	if metricsSrv != nil {
+		_ = metricsSrv.Close()
+	}
 	apiSrv.Stop()
 	raftSrv.Stop()
 	status = stop(status)
