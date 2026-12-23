@@ -240,7 +240,12 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	if mode.noSnapshots {
 		snapEvery = "1000000"
 	}
-	flags := []string{"-snapshot-every", snapEvery, "-keep-entries", "5"}
+	// The leader keeps 100 entries before each snapshot: the lagging replica, stopped
+	// for 1.5 s under load, misses several hundred, so it must install a snapshot, and
+	// it then has a little time to take the entries after it before the next one. (With
+	// 5, under -race on 2 CPUs, it installed snapshot after snapshot, 52 in 15 s, and
+	// never caught up.)
+	flags := []string{"-snapshot-every", snapEvery, "-keep-entries", "100"}
 	rs := group(t, 3)
 	for _, r := range rs {
 		r.start(t, append([]string{"-new"}, flags...)...)
@@ -308,13 +313,29 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	}
 	time.Sleep(500 * time.Millisecond)
 	// The lagging replica has caught up: it answers a write, which it does only once it
-	// has applied that write's entry, and every entry before it, on its own state.
+	// has applied that write's entry, and every entry before it, on its own state. A try
+	// whose outcome is unknown (its time ran out, or the replica installed a snapshot
+	// while it waited) is sent again, the same write; that one may then find the first
+	// applied (STALE_SEQ), which counts only after such a try.
 	lagClient := lag.client(t)
-	spare := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
-		return lagClient.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "spare", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
-	})
-	if spare.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK {
-		t.Fatalf("the lagging replica's write before the kill: %v", spare)
+	spareReq := &geov1.UpdateVehicleRequest{VehicleId: "spare", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE}
+	unknown := 0
+	for deadline := time.Now().Add(20 * time.Second); ; {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		spare, err := lagClient.UpdateVehicle(ctx, spareReq)
+		cancel()
+		if err == nil {
+			code := spare.GetResult().GetCode()
+			if code == geov1.ResultCode_RESULT_CODE_OK || code == geov1.ResultCode_RESULT_CODE_STALE_SEQ && unknown > 0 {
+				break
+			}
+			t.Fatalf("the lagging replica's write before the kill, after %d tries with an unknown outcome: %v", unknown, spare)
+		}
+		if outcome(err) != history.Unknown || time.Now().After(deadline) {
+			t.Fatalf("the lagging replica's write before the kill, after %d tries with an unknown outcome: %v", unknown, err)
+		}
+		unknown++
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	// All three run. The leader is killed: in the known-bad run, the follower that

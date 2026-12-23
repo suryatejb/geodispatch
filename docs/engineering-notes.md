@@ -3532,8 +3532,9 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
 
 ### What one run does
 
-1. Three `assignd` processes on 127.0.0.1, with `-snapshot-every 20 -keep-entries 5`, so
-   the log is compacted often.
+1. Three `assignd` processes on 127.0.0.1, with `-snapshot-every 20 -keep-entries 100`,
+   so the log is compacted often, and a replica that misses a few hundred entries must
+   install a snapshot.
 2. The leader is found from the replicas' own log lines ("replica N is the leader at
    term T", with the time each was logged; the highest term wins). Replicas also log
    every term they reach and every time a leader stops leading. One follower is
@@ -3684,6 +3685,24 @@ for its own reason in only one run of three: the others failed earlier, waiting 
 lagging replica's snapshot. The plant now acknowledges a complete without applying it,
 which keeps the state valid, and every planted fault must now fail with its own message
 in each of three separate runs.
+
+### After the first CI run
+
+The first run of this test on GitHub's runners (the night's runs had started no job)
+failed in the race job, and the same way on my laptop under `-race` with the test held
+to 2 CPUs: the lagging replica's write before the kill timed out, try after try, or
+found its first try applied and was refused. Three causes, each fixed:
+
+- A replica that installed a snapshot never answered the writes it was waiting on, as
+  their entries were inside it. That is a bug in `internal/raftnode`, fixed in its own
+  pull request (#28): they now get an unknown outcome at once.
+- With 5 entries kept before each snapshot, the restarted replica under `-race` kept
+  falling behind again while it installed one: 52 snapshots in 15 s in one run. The
+  leader now keeps 100. The replica still misses several hundred entries while it is
+  stopped, so it must still install a snapshot, and the test still fails if it does not.
+- The test sent that write again after a try timed out, and refused STALE_SEQ, which the
+  second try gets when the first was applied. Now a try with an unknown outcome is sent
+  again, the same write, and STALE_SEQ counts only after such a try.
 
 ### Numbers from one run
 
