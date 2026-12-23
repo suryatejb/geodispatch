@@ -3953,27 +3953,29 @@ before any load is run against it (that is the next pull request).
   through the second, and the first's calls and commits are counted from a read taken
   after the warm-up. gRPC records a call's end after it has sent the response, so a
   client can have its answer before the replica counts the call: the first read waits
-  until two reads 50 ms apart agree (within 5 s, or the test fails), and the last
-  until the 30 answered OK are counted (within 5 s). Both are heuristics: an end
-  recorded later than that is not ruled out. It must count at least 30 `UpdateVehicle` calls answered OK, and
-  no more calls than the tries the test sent it (a try the client gave up on
-  can still have been answered OK; with no retry, that is exactly 30); at least as many
+  until two reads 50 ms apart agree (within 5 s, or the test fails), and the last until
+  the 30 answered OK are counted and two reads 50 ms apart agree (within 5 s; the checks
+  below fail otherwise). Both are heuristics: an end recorded more than 50 ms after its
+  response is not ruled out. It must count at least 30 `UpdateVehicle` calls answered
+  OK, and no more calls than the tries the test sent it (a try the client gave up on can
+  still have been answered OK; with no retry, that is exactly 30); at least as many
   commits, and no more than its `UpdateVehicle` calls; the commits' time within the
   calls'; and as many snapshots as its log says (counted before and after the read,
   since the leader's Expire commands keep adding entries), with a size.
 - `-metrics` beyond the machine (the unspecified IPv4 address, or a name) is refused
   before the data directory is touched, and `-metrics :port` is refused.
-- Planted faults, each run three times from a clean clone, each run having to fail
-  with the fault's message: the commit timed from after its result; a proposal ending
-  with an error reported; the snapshot hook not called, given a size of 0, or the
-  snapshot not logged; a snapshot's time reported other than the one logged; the
-  logged index wrong; `assignd` not passing either hook to raftnode; the commit times
-  recorded in nanoseconds; the snapshot size not recorded; each call recorded twice; no
-  stats handler on the API server; the method names not known (every call recorded as "other"); and `-metrics`
-  taking the name `localhost` for the loopback IP. The check removed altogether is not
-  planted: the replica would then listen on every interface for the
-  unspecified-address and `:port` cases, and fault runs stay on the loopback address.
-  Their results are in the pull request's description.
+- Planted faults, each run three times from a clean clone, each run having to fail with
+  the fault's message: the commit timed from after its result; a proposal ending with an
+  error reported; the snapshot hook not called, given a size of 0, or the snapshot not
+  logged; a snapshot's time reported other than the one logged; the logged index wrong;
+  `assignd` not passing either hook to raftnode; the commit times recorded in
+  nanoseconds; the snapshot size not recorded; each call recorded twice; no stats
+  handler on the API server; the counts changing on every read of the metrics; the
+  method names not known (every call recorded as "other"); and `-metrics` taking the
+  name `localhost` for the loopback IP. The check removed altogether is not planted: the
+  replica would then listen on every interface for the unspecified-address and `:port`
+  cases, and fault runs stay on the loopback address. Their results are in the pull
+  request's description.
 
 ### What these numbers are not
 

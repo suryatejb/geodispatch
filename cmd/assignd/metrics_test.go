@@ -104,8 +104,8 @@ func settledCounts(t *testing.T, addr string) counts {
 			return updateCounts(t, fams)
 		}
 		if time.Now().After(deadline) {
-			if ok && last != nil {
-				t.Fatalf("the metrics did not settle within 5 s: %+v, then %+v", *last, c)
+			if ok {
+				t.Fatalf("the metrics did not settle within 5 s: the last read gave %+v", c)
 			}
 			return updateCounts(t, fams) // fails the test: a series is missing
 		}
@@ -187,11 +187,17 @@ func TestMetricsCountTheReplicasOwnWork(t *testing.T) {
 	// between.
 	tookCount := func() int { return len(tookLine.FindAllString(rs[0].out.String(), -1)) }
 	// As in settledCounts, the last update's answer can come before replica 1 counts its
-	// call: wait, for up to 5 s, until the 30 answered OK are counted. Code that counts
-	// fewer still fails the check below.
-	for wait := time.Now().Add(5 * time.Second); time.Now().Before(wait); time.Sleep(20 * time.Millisecond) {
-		if c, ok := countsOf(scrape(t, metricsAddr)); ok && c.minus(start).ok >= 30 {
+	// call, and a try the client gave up on can be answered OK after it: wait, for up to
+	// 5 s, until the 30 answered OK are counted and two reads 50 ms apart agree. Code
+	// that counts fewer, or never settles, still fails the checks below.
+	var prev *counts
+	for wait := time.Now().Add(5 * time.Second); time.Now().Before(wait); time.Sleep(50 * time.Millisecond) {
+		c, ok := countsOf(scrape(t, metricsAddr))
+		if ok && c.minus(start).ok >= 30 && prev != nil && *prev == c {
 			break
+		}
+		if ok {
+			prev = &c
 		}
 	}
 	deadline := time.Now().Add(10 * time.Second)
