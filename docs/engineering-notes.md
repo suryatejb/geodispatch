@@ -3865,32 +3865,49 @@ saying which mode its Config gave it.
   value but empty stops the run, so a misspelt mode can't pass for the default. In
   `cmd/assignd`, a replica process that started must print both its flag's mode and
   raftnode's, each the mode the tests run in, or the test fails. In `internal/raftnode`,
-  every test that starts replicas counts what they did: each take, batched or alone, is
-  reported through a hook only tests set, and a take in the other mode fails the test.
+  every test that starts replicas in the tests' mode counts what they did: each take,
+  batched or alone, is reported through a hook only tests set, and a take in the other
+  mode fails the test. (The three batching tests above set each mode themselves, and
+  are left out of that count.)
   CI runs both packages a second time in that mode, and `cmd/assignd`'s
   fault-injection tests too (the only replica tests with that tag). The long tests (the `long` tag) start no replicas.
-- Planted faults, each run three times on the final commit: the drain removed;
+- Planted faults, each run three times from a clean clone, each run having to fail
+  with the fault's message: the drain removed;
   `NoBatch` ignored; each batched proposal sent with the first one's command (caught by
   the batching test, and by the Porcupine check, as a history that is not
   linearizable); the flag's default turned off; the flag not passed on to the Config
   (run in the batching-off mode, caught by raftnode's line); the loop batching with
   `NoBatch` set (batching-off mode) and taking each alone without it (both caught by the
   count of what the replicas did); the count bound doubled; the size bound removed; and
-  the entries of a take proposed in a message each.
+  the entries of a take proposed in a message each. On 258188d all 11 were caught
+  (evidence `2026-12-23/proofs-batch2`); the run on this pull request's final commit is
+  in its description.
 
 ### The Porcupine check's kills that hit no call
 
 The first fault runs stopped at their baseline: the Porcupine check failed, linearizable,
 with "no try found a replica down: the kills hit no call". It passed when run on its
-own (6 of 6 with batching and 6 of 6 on main), and the baseline command passed 3 of 3 on
-both, so batching was not shown to cause it. A diagnostic copy of the test, logging each
+own (6 of 6 with batching and 6 of 6 on main; evidence `2026-12-23/lin-compare-4254b5a`
+and `lin-compare-5405ce0`), and the baseline command passed 3 of 3 on both
+(`base-compare-4254b5a`, `base-compare-5405ce0`), so batching was not shown to cause
+it. A diagnostic copy of the test, logging each
 failed try's error, ran the baseline command 12 times on my laptop; it failed twice,
 and in both every failed try after the kills began was "the leader changed; the
-proposal's outcome is unknown". The six clients all started on the same replica, and a
+proposal's outcome is unknown" (`diag-lin-kills-4254b5a`). The six clients all started on the same replica, and a
 client moves on only after an error: when a leader is killed, every client is answered
 "the leader changed" and takes the next replica, and if that one is not the next to be
-killed, the kills can each miss them all. The clients now start on different replicas,
-so each kill finds some on its replica.
+killed, the kills can each miss them all.
+
+Starting the clients on different replicas (258188d) was not enough. The baseline
+command, run 12 times in each mode on that commit (`lin-kills-after-258188d`), failed
+once with batching on, again with "the kills hit no call": a client still kept to the
+replica it last had a result from, so the clients could drift onto one replica again.
+It also failed once with batching off, for another reason: 1.8 s into the test, a
+replica had already exited when the first kill was sent, and the test said nothing
+more. Now each call starts at its client's own replica (client 1 at replica 2, and so
+on, two clients to each), and moves on only after an error, so while a replica is down
+the calls of its two clients find it down first. A kill sent to a replica that has
+already exited now fails the test with that replica's output. AFTER_FIX
 
 ### Not yet checked
 

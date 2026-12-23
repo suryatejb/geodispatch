@@ -64,8 +64,9 @@ type Config struct {
 	// a follower a little behind; one further behind is sent the snapshot. 0: 5,000.
 	SnapshotEvery, KeepEntries uint64
 	// NoBatch gives each proposal a Ready of its own, and so a log write and sync of
-	// its own. By default (false) the proposals waiting when the replica takes one, up
-	// to maxBatch of them and maxSizePerMsg bytes, are proposed with it and share one.
+	// its own. By default (false) the proposals waiting when the replica takes one are
+	// proposed with it and share one: up to maxBatch in all, taken until their entries
+	// reach maxSizePerMsg bytes (so past it by at most the last one taken).
 	NoBatch bool
 	Logf    func(format string, args ...any)
 	RaftLog *log.Logger // etcd Raft's own log; nil: discarded

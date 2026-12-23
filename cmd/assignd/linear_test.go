@@ -73,7 +73,7 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	rec.mu.Unlock()
 	for _, r := range rs {
 		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
-			t.Fatal(err)
+			t.Fatalf("killing replica %d: %v; its output:\n%s", r.id, err, r.out)
 		}
 		r.wait(t, 5*time.Second)
 		time.Sleep(time.Second)
@@ -177,8 +177,7 @@ type call struct {
 type calls struct {
 	mu   sync.Mutex
 	cs   []linear.Call
-	pick map[int]int // the replica each client last had a result from
-	down int         // tries since the kills began that could not reach their replica
+	down int // tries since the kills began that could not reach their replica
 	// changed counts tries since the kills began that a running replica answered with
 	// "the leader changed; the proposal's outcome is unknown".
 	changed int
@@ -196,17 +195,13 @@ func (r *calls) all() []linear.Call {
 func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop <-chan struct{}) *geov1.AssignmentResult {
 	c.Client = client
 	deadline := time.Now().Add(20 * time.Second)
-	r.mu.Lock()
-	i, ok := r.pick[client]
-	if !ok {
-		// Clients start on different replicas. Started on the same one, they move
-		// together: when a leader is killed, every one of them is answered "the leader
-		// changed" and takes the next replica, and the kills can then each miss them
-		// all (seen in 2 of 12 runs, the kills hitting no call).
-		i = client
-	}
-	r.mu.Unlock()
-	for ; time.Now().Before(deadline); i++ {
+	// Each call starts at its client's own replica, and moves on only after an error.
+	// So while a replica is down, the calls of the clients whose own replica it is find
+	// it down first. (Clients that kept to the replica they last had a result from
+	// moved together: when a leader was killed, every one of them was answered "the
+	// leader changed" and took the next replica, and the kills could then each miss
+	// them all, in 3 of 36 runs.)
+	for i := client; time.Now().Before(deadline); i++ {
 		select {
 		case <-stop:
 			return nil
@@ -247,10 +242,6 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 		if st, ok := status.FromError(err); err != nil && ok && st.Code() == codes.Unavailable && strings.Contains(st.Message(), raftnode.ErrOutcomeUnknown.Error()) {
 			r.changed++
 		}
-		if r.pick == nil {
-			r.pick = map[int]int{}
-		}
-		r.pick[client] = i
 		r.mu.Unlock()
 		if err == nil {
 			return res

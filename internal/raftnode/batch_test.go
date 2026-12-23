@@ -213,10 +213,9 @@ func TestProposalsWaitingTogetherShareASync(t *testing.T) {
 	}
 }
 
-// A take from the proposals waiting holds at most maxBatch of them, and stops before
-// one whose entry would bring the take's entries to maxSizePerMsg bytes or more: here,
-// entries of over half that size go two to a take. The first proposal taken is always
-// proposed, whatever its size.
+// A take from the proposals waiting holds at most maxBatch of them, and stops taking
+// once its entries reach maxSizePerMsg bytes: the entry that reaches it is in the take,
+// so entries of over half that size go two to a take.
 func TestATakeIsBounded(t *testing.T) {
 	cases := []struct {
 		name  string
