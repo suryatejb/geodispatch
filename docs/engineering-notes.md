@@ -3364,3 +3364,79 @@ cut. That is a known gap.
 in the test, runs the refusal for every one of them, and the acceptance for ext4, XFS,
 Btrfs and overlay. Nothing checks this table against the code; it was compared by hand
 on 2026-12-23 (19 file systems).
+
+## 2026-12-23: the TLA+ model of the assign protocol
+
+An AI tool wrote this, and I have not reviewed it.
+
+The outline's specification check (section 7): "TLA+ model of the assign protocol,
+checked with TLC", with "a version of the protocol without the version check" as the
+known-bad input. The model is `spec/Assign.tla`; `tools/tlc.sh` runs TLC on it, and the
+CI job `spec` runs both configurations.
+
+### What the model says
+
+Riders assign a vehicle at the version they last saw, with an idempotency key, and
+complete it with its fencing token. The shard is one linearizable state machine, which
+is what the Raft group provides: it applies one request at a time. Between riders and
+shard is a network that loses, duplicates, reorders and delays requests and replies
+with no bound: a request may be delivered any number of times, at any later moment, or
+never. That is what client retries and leader failover look like from the protocol's
+side: a request sent to a leader that died may still be committed by the next one, and
+a retry is the same request again. The shard remembers the result of each key that
+succeeded, and may forget it once its rider no longer waits on it (keys are kept a day,
+longer than any rider retries, but a duplicate may still arrive later).
+
+Invariants:
+
+- **NoOrphan:** every assigned vehicle belongs to a rider that is waiting for that very
+  assign, or holds it. No vehicle is given to a rider who has moved on.
+- **OneHolder:** at most one rider believes it holds a vehicle.
+- **NoLostAck:** while a rider holds an acknowledged assignment, the shard has the
+  vehicle assigned to that rider with that token.
+
+### Results
+
+TLC from the TLA+ tools v1.7.4 jar, SHA-256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, with Java 21,
+`-Xmx2g` and 2 workers. Constants: 2 riders, 1 vehicle, 3 keys per rider (one assign,
+its complete, and a second assign), with symmetry over riders.
+
+| Configuration | Result | States |
+|---|---|---|
+| `Assign.cfg`, the protocol as built | no error | 2,498,586 generated, 344,406 distinct, depth 37, 12 s |
+| `AssignNoVersionCheck.cfg`, the planted flaw | NoOrphan violated | 60 distinct, depth 9 |
+
+The flaw TLC finds (9 states): both riders ask for the vehicle; the first gets it and
+completes it; the shard forgets the first rider's assign key, as that rider no longer
+waits on it; then a duplicate of that first assign, still in the network, arrives while
+the vehicle is free, and, with no version check, gives the vehicle back to a rider who
+is no longer asking for it. With the check, the duplicate names a version the vehicle
+has left behind, and is refused.
+
+Both counts come from a run on this commit's files; the evidence folder for the run is
+`2026-12-23/proofs-tla1`.
+
+### On the way
+
+- TLC's first counterexample was against my first OneHolder, not the protocol: it
+  counted a rider that had sent its complete as still holding, and once the complete is
+  applied another rider may get the vehicle before the first hears back. OneHolder now
+  counts holding riders only.
+- With 4 keys per rider and no symmetry, TLC had found 23 million distinct states after
+  7 minutes with its queue still growing, and I stopped it. 3 keys per rider and
+  symmetry over riders finish in 12 s.
+
+### What the model does not cover
+
+- Raft itself: the shard is taken to be linearizable. The Porcupine check tests that
+  claim on real histories.
+- Leases and their expiry, renew, offline vehicles, and more than one vehicle (the
+  vehicles are independent in the protocol; keys are per rider, so a second vehicle
+  only multiplies states).
+- Only 2 riders and 3 keys each: a bug that needs three riders, or a second ride by
+  both, is outside what was checked.
+- The jar's hash was taken from the download itself: GitHub publishes no digest for
+  this release's files. Its size matches the release listing.
+- The CI job could not run yet (GitHub Actions was not starting jobs when this was
+  written), so that it works on GitHub's runners is anticipated, not yet seen.

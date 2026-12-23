@@ -8,6 +8,9 @@
 #   fuzz      every fuzz target for 30 seconds; fails if there is none to run
 #   proto     lint the API, check it for breaking changes, and check that the committed
 #             Go code is what buf generates from it
+#   spec      TLC on the assign protocol's TLA+ model: no violation as built, and the
+#             planted flaw (no version check) found; the TLA+ tools jar is checked
+#             against its pinned SHA-256 before it runs
 #   lint      golangci-lint, go.mod and go.sum are tidy, and nothing needs cgo (the
 #             race detector in the test job still uses it)
 #   security  secret scan of the whole history (gitleaks), and known vulnerabilities the
@@ -142,6 +145,24 @@ jobs:
         run: bash tools/check-breaking.sh "$BASE"
       - name: Generated code is up to date
         run: bash tools/check-generated.sh
+
+  spec:
+    name: TLA+ model (TLC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: TLA+ tools
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          # The runner image has Java 21; tools/tlc.sh checks the jar's SHA-256.
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+      - name: The protocol as built has no violation
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" Assign.cfg
+      - name: The planted flaw is found
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignNoVersionCheck.cfg expect-violation NoOrphan
 
   lint:
     name: Go lint
