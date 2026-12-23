@@ -3162,9 +3162,11 @@ have not reviewed it.
   each stop the replica with `ErrBadSnapshot`, and none reaches its log. Its first
   subtest, "undecodable", is the old `TestSnapshotIsRefused`, kept unchanged but for the
   error's new name (`ErrSnapshot` became `ErrBadSnapshot`, because a snapshot is now
-  refused only when it can't be restored). A planted fault that installs an empty state
-  for undecodable data shows that it still catches what it caught before. I accepted
-  this on 2026-12-23, on that condition.
+  refused only when it can't be restored). Two planted faults show that its own
+  checks still catch what they caught before: one saves a leader's snapshot before
+  restoring it ("the refused snapshot reached the log"), and one stops the replica with
+  an error that isn't `ErrBadSnapshot`. Both are in the 2026-12-23 evidence
+  (`proofs-snap2` and later). I accepted the change on 2026-12-23, on that condition.
 - `TestSnapshotDataFormat`: the envelope's round trip; a later or earlier format, an
   unknown field, and data that is not JSON are refused.
 - `TestTooLargeStateIsNotSnapshotted`: with the limit lowered, no replica takes a
@@ -3175,6 +3177,50 @@ have not reviewed it.
 - `TestAcknowledgedCommandsSurviveAPowerCut` now runs twice: as before, and with a
   snapshot and a compaction every 16 entries, so that the power cut can land in a
   snapshot's writes. Every acknowledged command survives both.
+
+### After the first review
+
+An independent review found no blocker, 4 points to fix and 7 nits.
+
+1. **The size limit counts only the snapshot's data.** The log puts no limit on a
+   snapshot: the limit is for the message to a follower, and each Raft message is sent
+   on its own. `MaxMessage` leaves 1 MiB above the largest data. A new test,
+   `TestLargestSnapshotFitsAMessage`, shows that a message with the largest snapshot,
+   with every other field and a nine-member configuration at its largest, fits.
+2. **Installing a leader's snapshot had no test against a power cut.** The log already
+   raises its commit index to a snapshot's when it records one, and drops the entries
+   the snapshot replaces, as Raft does (`setSnap` in the log). So a cut after the
+   snapshot is saved but before the hard state reopens with the snapshot and a commit
+   index Raft accepts. `TestPowerCutDuringASnapshotInstall` now cuts the power after
+   each write of an install, reopens the log and starts Raft from it. Every cut
+   reopens either the old log or the snapshot, never anything between.
+3. **The power-cut test's guard counted any lost file.** It now counts bytes lost from
+   the log's segments apart from those lost from snapshot and temporary files. The run
+   without snapshots needs log records lost, as before. The run with snapshots accepts
+   either, since a cut in a snapshot's writes is what it is for. Each write of a
+   snapshot is now cut on purpose too: `TestPowerCutDuringTakeSnapshot` cuts after each
+   write of `TakeSnapshot`, and every entry and the commit index survive each cut.
+4. **The notes claimed results not yet run, and an out-of-date status.** The planted
+   faults are now run, and the text above names their evidence. The evening entry below
+   has a later note.
+
+Nits:
+
+- The too-large-state test restores the limit after the replicas stop, and checks that
+  the log was not compacted. Raising the limit mid-run to see a snapshot follow would
+  race with the replicas reading it, so that part is not tested.
+- The lagging-replica test now checks that each restarted replica's log begins after
+  its snapshot. That the log on disk is compacted is `TestTakeSnapshotCompactsTheLog`'s.
+  A start that finds an undecodable snapshot in its own log is still not tested; it
+  goes through the same `restore` as a leader's snapshot.
+- Snapshot data followed by anything else is refused.
+- Not changed, but written down here: proposals waiting when a snapshot is installed
+  get their answer only when their time runs out, and that answer is still "outcome
+  unknown". Taking a snapshot blocks the replica's loop while the state is encoded and
+  written. Around a snapshot, the memory used is a few times the state's size, up to
+  about 4 x 64 MiB at the limit. Reporting a snapshot as sent before it arrives can
+  cost a second send if the transport reorders messages. The Phase 1 measurements will
+  include the time a snapshot takes.
 
 ### Not yet
 
@@ -3207,3 +3253,6 @@ Open, not merged:
 
 Not started: the failure test, the Porcupine check, the TLA+ model and the Phase 1
 measurements. The outline's section 2 targets still wait for my approval.
+
+Later, on 2026-12-23: #16 was merged once every planted fault was caught on its final
+commit, and #17 went through its own gate. The entry for 2026-12-23 has the outcome.

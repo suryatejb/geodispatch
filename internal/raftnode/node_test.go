@@ -1085,7 +1085,8 @@ func TestSnapshotDataFormat(t *testing.T) {
 		t.Fatalf("round trip: %v, %s, %v", got, machine, err)
 	}
 	for _, bad := range []string{`{"format":2,"voters":[1],"machine":{}}`, `{"format":0,"voters":[1],"machine":{}}`,
-		`{"format":1,"voters":[1],"machine":{},"extra":1}`, `not json`} {
+		`{"format":1,"voters":[1],"machine":{},"extra":1}`, `not json`,
+		`{"format":1,"voters":[1],"machine":{}}{"format":1}`, `{"format":1,"voters":[1],"machine":{}} x`} {
 		if _, _, err := decodeSnapshot([]byte(bad)); err == nil {
 			t.Errorf("%s was accepted", bad)
 		}
@@ -1139,7 +1140,7 @@ func lagBehindASnapshot(t *testing.T, c *cluster) uint64 {
 
 // A replica that fell behind the leader's compacted log catches up from a snapshot,
 // and ends with the same state as the others. Every replica restarted then starts from
-// its own snapshot, with its log compacted, and the group goes on.
+// its own snapshot, its log beginning after it, and the group goes on.
 func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 	c := newClusterOn(t, 21, assign.DefaultConfig, never, func(uint64) wal.FS { return wal.OS{} }, snapshotted)
 	lag := lagBehindASnapshot(t, c)
@@ -1161,6 +1162,9 @@ func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 		}
 		if s, _ := c.nodes[id].Status(); s.Snapshot == 0 || s.Applied < 80 {
 			t.Fatalf("replica %d restarted from snapshot %d with %d commands applied", id, s.Snapshot, s.Applied)
+		}
+		if first, _ := c.nodes[id].st.FirstIndex(); first <= 1 {
+			t.Fatalf("replica %d restarted with its log beginning at %d, not after its snapshot", id, first)
 		}
 	}
 	c.proposeRetrying(update("after"))
@@ -1255,7 +1259,9 @@ func TestCutShortNewStartCanBeRedone(t *testing.T) {
 // A state too large for a message to a follower is not snapshotted: the replica goes
 // on, its log uncompacted, rather than take a snapshot no follower could receive.
 func TestTooLargeStateIsNotSnapshotted(t *testing.T) {
-	defer func(old int) { maxSnapshot = old }(maxSnapshot)
+	// Restored after the cluster's own cleanup has stopped every replica, which reads it.
+	old := maxSnapshot
+	t.Cleanup(func() { maxSnapshot = old })
 	maxSnapshot = 100
 	c := newClusterOn(t, 23, assign.DefaultConfig, never, func(uint64) wal.FS { return wal.OS{} }, snapshotted)
 	for i := range 30 {
@@ -1265,6 +1271,9 @@ func TestTooLargeStateIsNotSnapshotted(t *testing.T) {
 	for _, id := range c.ids {
 		if s, _ := c.nodes[id].Status(); s.Snapshot != 0 {
 			t.Errorf("replica %d took a snapshot at %d of a state over the limit", id, s.Snapshot)
+		}
+		if first, _ := c.nodes[id].st.FirstIndex(); first != 1 {
+			t.Errorf("replica %d compacted its log to %d without a snapshot", id, first)
 		}
 	}
 	c.stopAndCompare()

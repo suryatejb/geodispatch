@@ -669,6 +669,9 @@ func decodeSnapshot(b []byte) (*pb.ConfState, []byte, error) {
 	if err := dec.Decode(&d); err != nil {
 		return nil, nil, fmt.Errorf("decoding: %w", err)
 	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, nil, errors.New("decoding: more data after the snapshot")
+	}
 	if d.Format < 1 || d.Format > snapshotFormat {
 		return nil, nil, fmt.Errorf("format %d, this replica reads 1 to %d", d.Format, snapshotFormat)
 	}

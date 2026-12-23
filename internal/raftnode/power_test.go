@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -193,41 +194,51 @@ func (p *powerFile) Sync() error {
 
 // restore does to the files what the power cut did, and returns the bytes lost and the
 // files removed. The caller turns the power on again.
-func (f *powerFS) restore() (lost int64, removed int, err error) {
+// restore undoes what the power cut lost: files made since their directory was last
+// synced are removed, and synced files are cut back to their synced size. It counts the
+// bytes lost from the log's segments (records) apart from those lost from other files
+// (snapshot files, and the temporary files they are written through).
+func (f *powerFS) restore() (logLost, otherLost int64, removed int, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	count := func(name string, n int64) {
+		if strings.HasSuffix(name, ".wal") {
+			logLost += n
+		} else {
+			otherLost += n
+		}
+	}
 	for name := range f.fresh {
-		// A file made since its directory was last synced is gone after the cut, and so
-		// is what was written to it: those bytes were unsynced too.
+		// What was written to a file made since its directory was synced is gone with it.
 		info, err := os.Stat(name)
 		if err != nil {
-			return lost, removed, err
+			return logLost, otherLost, removed, err
 		}
-		lost += info.Size()
+		count(name, info.Size())
 		if err := os.Remove(name); err != nil {
-			return lost, removed, err
+			return logLost, otherLost, removed, err
 		}
 		removed++
 		delete(f.synced, name)
 	}
 	f.fresh = map[string]bool{}
 	for name, size := range f.synced {
-		if _, err := os.Stat(name); errors.Is(err, os.ErrNotExist) {
+		info, err := os.Stat(name)
+		if errors.Is(err, os.ErrNotExist) {
 			delete(f.synced, name) // removed outside this FS
 			continue
 		}
-		info, err := os.Stat(name)
 		if err != nil {
-			return lost, removed, err
+			return logLost, otherLost, removed, err
 		}
 		if info.Size() > size {
-			lost += info.Size() - size
+			count(name, info.Size()-size)
 			if err := os.Truncate(name, size); err != nil {
-				return lost, removed, err
+				return logLost, otherLost, removed, err
 			}
 		}
 	}
-	return lost, removed, nil
+	return logLost, otherLost, removed, nil
 }
 
 // Every command acknowledged before a power cut that hits all three replicas at once
@@ -292,19 +303,23 @@ func powerCut(t *testing.T, snapshotEvery uint64) {
 		_ = c.nodes[id].Stop() // the log's close fails with the power off
 		c.nodes[id] = nil
 	}
-	var lost int64
+	var logLost, otherLost int64
 	var removed int
 	for _, id := range c.ids {
-		l, r, err := power[id].restore()
+		l, o, r, err := power[id].restore()
 		if err != nil {
 			t.Fatalf("replica %d: restoring: %v", id, err)
 		}
-		lost, removed = lost+l, removed+r
+		logLost, otherLost, removed = logLost+l, otherLost+o, removed+r
 	}
 	sw.off.Store(false)
-	t.Logf("%d updates acknowledged; the cut lost %d unsynced bytes, counting %d files made since their directory was synced", len(survivors), lost, removed)
-	if lost == 0 {
-		t.Fatal("the cut lost nothing: it did not land where data was unsynced")
+	t.Logf("%d updates acknowledged; the cut lost %d unsynced bytes of log records and %d of snapshot or temporary files, removing %d files made since their directory was synced",
+		len(survivors), logLost, otherLost, removed)
+	switch {
+	case snapshotEvery == 0 && logLost == 0:
+		t.Fatal("the cut lost no log records: it did not land where they were unsynced")
+	case snapshotEvery > 0 && logLost+otherLost == 0:
+		t.Fatal("the cut lost nothing: it did not land in log records or a snapshot's writes while they were unsynced")
 	}
 	for _, id := range c.ids {
 		if err := c.start(id, false); err != nil {
