@@ -342,14 +342,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		t.Fatal(err)
 	}
 	third.wait(t, 5*time.Second)
-	readFrom := time.Now()
 	victim.start(t, flags...)
-	pair := []*replica{lag, victim}
-	waitFor(t, "a leader for the read-back", 20*time.Second, func() bool {
-		id, _ := leaderBetween(t, pair, readFrom, time.Now().Add(time.Second))
-		return id != 0
-	})
-	run.ReadBackLeader, _ = leaderBetween(t, pair, readFrom, time.Now().Add(time.Second))
 
 	// Every acknowledged assignment, sent again with its key.
 	run.ReadBack = map[string]history.Op{}
@@ -368,6 +361,10 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		})
 		run.ReadBack[op.Key] = resultOp(history.Op{Kind: "assign", Key: op.Key, Outcome: history.OK}, res.GetResult())
 	}
+	// Who served it: the highest term logged by the two replicas running. The lagging
+	// replica may have led since the kill without logging again, so this is taken over
+	// every line, once the read-back has been answered.
+	run.ReadBackLeader, _ = leaderNow(t, []*replica{lag, victim})
 	return run
 }
 
