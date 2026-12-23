@@ -3364,3 +3364,76 @@ cut. That is a known gap.
 in the test, runs the refusal for every one of them, and the acceptance for ext4, XFS,
 Btrfs and overlay. Nothing checks this table against the code; it was compared by hand
 on 2026-12-23 (19 file systems).
+
+## 2026-12-23: the Porcupine check
+
+An AI tool wrote this, and I have not reviewed it.
+
+The outline's linearizability check (section 7): "Porcupine on recorded histories", with
+"a planted bug that skips the version check" as the known-bad input. It is
+`TestContendedHistoryIsLinearizable` in `cmd/assignd/linear_test.go`, with the model in
+`check/linear`. Porcupine is pinned at v1.3.1.
+
+### The run
+
+Three `assignd` processes on 127.0.0.1. Two vehicles are registered, and six riders, three
+per vehicle, compete for them for 5 s: each assigns at the version it last saw, takes the
+version from a conflict and tries again with a new key, and completes what it wins.
+Replica 1 is killed (SIGKILL) after 2 s, whichever it is. Every try of every call is
+recorded with its start, end and result; a try that failed without a result is recorded
+as having no result. The test needs real contention (at least 20 assignments and 20
+conflicts) and a linearizable history.
+
+### The model
+
+One vehicle, built from the outline's assign flow, not from `internal/assign`'s code:
+whether it is registered, its version, whether it is assigned, its latest fencing token,
+and the results of the idempotency keys that succeeded on it. An assign succeeds only on
+an available vehicle at the version it names, raising the version and the token; a
+complete succeeds only with the current token of an assigned vehicle, raising the
+version; a key that succeeded returns its first result, marked as a retry. Histories are
+split by vehicle.
+
+### Tries with no result
+
+A try with no result may have taken effect at any time after it started, or never. In
+Porcupine it ends at the end of time, and each such try multiplies the orders it must
+search. My first run had 347 of them; Porcupine did not finish in a minute and reached
+5 GB of memory. `linear.Merge` folds the tries of one key (and of one vehicle's
+registration) where a later answer settles them:
+
+- a fresh success: the earlier tries changed nothing, and are dropped;
+- a retried success (or STALE_SEQ for a registration): exactly one earlier try
+  succeeded, between the first try's start and this answer; they become one call over
+  that time;
+- a refusal: no earlier try succeeded before it, and in the model none can succeed
+  after it (versions only rise, and a refused token stays refused), so they change
+  nothing wherever they are placed, and are dropped.
+
+Only tries never settled stay open. In the runs so far, none were left after merging, and
+the check took milliseconds and about 220 MB.
+
+### Known-bad inputs
+
+- The planted bug, run for real: an assign that ignores the expected version (the
+  version check removed from `internal/assign` in a throwaway copy, never committed).
+  Porcupine answers Illegal.
+- Eleven hand-built illegal histories in `check/linear`'s tests, one per rule: a stale
+  version accepted, two winners, an assigned vehicle assigned again, a token not raised,
+  a conflict with no reason, a lost write, a retry with another result, a retry not
+  marked, a key applied twice, a completed ride completed again, and a result from
+  before the call that caused it.
+- Merge must not hide a bad history: a retried success whose first try started after
+  the vehicle was taken stays illegal.
+
+### What it does not cover
+
+- Leases are not modelled: a run must end before any lease runs out (30 s), and this
+  one lasts about 5 s.
+- Offline vehicles, renew, and assignment IDs are not modelled. The fencing token names
+  an assignment of a vehicle as well.
+- Which replica is killed is not chosen: replica 1 may be a follower. The failure test
+  in its own pull request kills the leader on purpose.
+- The `Merge` rule for refusals relies on the model's own rules, as noted above: if the
+  real service let a refused key succeed later, the history would still be found
+  illegal, because the model would refuse it at any point too.
