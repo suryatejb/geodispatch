@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -250,6 +251,13 @@ const lagWrites = 2000
 // dumpLines is how much of each replica's output a failed run prints.
 const dumpLines = 400
 
+// reported are the lines of a replica's output that every run reports, at most
+// reportLines of them: its terms and leaders, snapshots installed, and the trouble it
+// logs; and from Raft's own log, its states, elections and dropped proposals.
+var reported = regexp.MustCompile(`is at term|is the leader|no longer the leader|installed a snapshot|dropped a proposal|log write and sync took|between two ticks|became |starting a new election|dropping proposal`)
+
+const reportLines = 200
+
 // lastLines returns the last n lines of s.
 func lastLines(s string, n int) string {
 	lines := strings.SplitAfter(s, "\n")
@@ -286,6 +294,17 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	flags := []string{"-snapshot-every", snapEvery, "-keep-entries", "100", "-raft-log"}
 	rs := group(t, 3)
 	t.Cleanup(func() {
+		// Passed or failed, each replica's own account of its leaders, elections, drops,
+		// slow log writes and late ticks, which CI's testgate prints (report lines).
+		for _, r := range rs {
+			n := 0
+			for _, l := range strings.Split(r.out.String(), "\n") {
+				if reported.MatchString(l) && n < reportLines {
+					t.Logf("report: replica %d: %s", r.id, l)
+					n++
+				}
+			}
+		}
 		if t.Failed() {
 			for _, r := range rs {
 				t.Logf("replica %d's output since its last start, the last %d lines:\n%s", r.id, dumpLines, lastLines(r.out.String(), dumpLines))
