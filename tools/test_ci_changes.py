@@ -335,14 +335,30 @@ class WorkflowTest(unittest.TestCase):
         # (bash tools/fuzz.sh runs go test) and use only these actions. A new kind of
         # step must be decided here.
         for name in LONG_JOBS:
-            runs = re.findall(r"(?m)^\s+(?:- )?run:(.*)$", self.jobs[name])
+            block = self.jobs[name]
+            runs = re.findall(r"(?m)^\s+(?:- )?run:(.*)$", block)
             self.assertTrue(runs, name)
+            with self.subTest(job=name):
+                # Every run: is one this test reads (no flow mapping such as
+                # "- {run: ...}"), no step picks its own shell, and no run value goes on
+                # to a more indented line, which YAML would join to it.
+                self.assertEqual(block.count("run:"), len(runs))
+                self.assertNotRegex(block, r"(?m)^\s+(?:- )?shell:")
+                self.assertNotRegex(block, r"(?m)^\s+- \{")
+                lines = block.splitlines()
+                for i, l in enumerate(lines):
+                    m = re.match(r"^(\s+(?:- )?)run:", l)
+                    if not m:
+                        continue
+                    nxt = next((x for x in lines[i + 1:] if x.strip()), "")
+                    self.assertLessEqual(len(nxt) - len(nxt.lstrip()), len(m.group(1)), l)
             for line in runs:
                 with self.subTest(job=name, run=line):
                     self.assertRegex(line, r"^ (go test |bash tools/fuzz\.sh )")
                     bare = re.sub(r"'[^']*'", "''", line)  # a quoted -run pattern may hold |
-                    for chain in ("&&", "||", ";", "$(", "`", ">", "<", '"'):
+                    for chain in ("&", "|" + "|", ";", "$(", "`", ">", "<", '"', "${{"):
                         self.assertNotIn(chain, bare)
+                    self.assertNotRegex(line, r"(?i)\.md\b")
                     for part in bare.split("|")[1:]:
                         self.assertEqual(part.strip(), "go run ./tools/testgate")
             for use in re.findall(r"(?m)^\s+(?:- )?uses:\s*(\S+)", self.jobs[name]):
