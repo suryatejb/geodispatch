@@ -3543,19 +3543,18 @@ Open, not merged:
   faults were all caught; it waits only for CI.
 - **#21, the failure test** (draft): kill the leader under load, measure write
   unavailability, check no acknowledged assignment is lost, and check a lagging replica
-  catches up from a snapshot. In one saved run of the test itself (not one of its
-  planted known-bad runs), writes were unavailable for 283 ms after the leader was
-  killed, with nothing lost: from the kill to the end of the first write started after
-  it that was answered. That is one run of three replica processes on one laptop, not a
-  distribution, and nothing of it ran on AWS.
+  catches up from a snapshot. In the only saved run of the test itself (not one of its
+  planted known-bad runs), writes were unavailable for 283 ms (from the kill to the end
+  of the first write started after it that was acknowledged with a result), and no
+  acknowledged assignment was lost. That is one run of three replica processes on one
+  laptop, not a distribution, and nothing of it ran on AWS.
 - **#22, the Porcupine check** (draft): contended histories from three replica
   processes, each killed and restarted in turn, with calls sent again on purpose,
   checked against a model of a vehicle.
 - **#23, the TLA+ model** (draft): TLC on the assign protocol. It found two rules the
-  model says the gateway needs, which were questions for me: a ride request must not
-  end while one of its tries is still open, and must not be tried in another Raft group
-  while its try in the first group may still succeed, because a group knows only its
-  own keys.
+  gateway needs, which are questions for me: a ride request must not end while one of
+  its tries is still open, and must not be tried in another Raft group while its try in
+  the first group may still succeed, because a group knows only its own keys.
 
 Each of #21, #22 and #23 had its four review rounds; the fourth found should-fix items
 in each, which are listed in the pull requests, so under my rule they stay open.
@@ -3571,7 +3570,7 @@ targets still wait for my approval.
 Added later on 2026-12-23, after I answered the night's questions: GitHub Actions runs
 again, because the repository is now public. #18 was merged after a fifth automated
 review of only its last fix, an exception to my four-round rule that I approved; I did
-not review it. #19 now waits for its CI run on the latest main. I decided that the
-Phase 1 checks are not the hand-written simulation harness (recorded in
-lessons-learned), and I approved the switch to turn batching off. Later entries record
-what follows.
+not review it. #19 was brought up to date with main, passed CI and its planted faults
+again on that commit, and was merged. I decided that the Phase 1 checks are not the
+hand-written simulation harness (recorded in lessons-learned), and I approved the switch
+to turn batching off. Later entries record what follows.
