@@ -914,8 +914,12 @@ func TestForwardsAreLostWhicheverReplicaLeads(t *testing.T) {
 	}
 	for i := range 5 {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*testTick)
-		if _, err := c.nodes[f].Propose(ctx, update(fmt.Sprint("lost", i))); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("a proposal forwarded to the new leader over a cut link: %v, want the deadline", err)
+		_, err := c.nodes[f].Propose(ctx, update(fmt.Sprint("lost", i)))
+		switch {
+		case err == nil:
+			t.Fatal("a proposal forwarded to the new leader over a cut link was committed, want the deadline")
+		case !errors.Is(err, context.DeadlineExceeded):
+			t.Fatalf("a proposal over a cut link ended with %v, want the deadline (a leader change or a drop, not a leak)", err)
 		}
 		cancel()
 	}

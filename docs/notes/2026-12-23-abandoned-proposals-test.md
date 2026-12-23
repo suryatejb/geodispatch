@@ -20,7 +20,7 @@ when the leader changes ends with `ErrOutcomeUnknown`, not with a result, so the
 succeeded was most likely made after the follower knew the new leader. What made the
 leader change in that run is not known.
 
-Run 100 times under -race on two CPUs with four busy loops, on #21's commit and on main
+Run 100 times under -race on two CPUs with four busy loops, on #21's commit f864da3 and on main as of c05522d (before #35 and #23 merged)
 (`evidence/2026-12-23/flake-abandoned-load-f864da3-...` and `-c05522d-...`), the test
 passed every time: the failure did not reproduce here.
 
@@ -38,6 +38,22 @@ follower propose. With the old single-link cut, its proposals reach the new lead
 test turns the periodic expiry off, so that the old leader's log cannot get ahead of the
 third replica's and refuse it the vote; so it does not check that the proposals are then
 forgotten, which the first test still does.
+
+### What the fix does not do
+
+It does not make `TestAbandonedProposalsAreForgotten` immune to a leader change. If the
+leader changes while that test runs, it still fails: with "the leader changed; the
+proposal's outcome is unknown" if a proposal is waiting at that moment, or at its own
+check that the leader stayed the same. What the fix rules out is a forwarded proposal
+being committed, so a failure now names the leader change instead of a commit that should
+not have happened. Inferred, not checked against a log: the cut now also loses the
+follower's votes, so an election that the follower's vote decides can no longer be won
+through it; a leader that steps down on its own, by CheckQuorum, is not ruled out.
+
+What made the leader change is still unknown. On 2026-12-23 two other tests in
+`internal/raftnode` failed in CI on a leader change, on a pull request that changed no Go
+code (#36, CI run 51451189699, first attempt), so I'm treating unplanned leader changes
+in CI as an open problem of their own.
 
 ### Checks
 
