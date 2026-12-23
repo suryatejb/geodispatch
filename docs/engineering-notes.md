@@ -3990,9 +3990,9 @@ were. The pull request's description gives the same load run on the final commit
   dropping nothing, so the try commits; a given-up try answered as an unknown outcome
   instead of canceled; the hold dropping the heartbeats' answers too, with a wait of 60
   ticks before the check, so the leader steps down; the leader never reporting the try
-  as waiting; and the first update refused. Their results are in the pull request's
-  description. The check that nothing was applied while held has no fault of its own: a
-  commit would have to land between two status reads.
+  as waiting; the first update refused; and the count before the try read before the
+  first update, so the applied count moves while held. Their results are in the pull
+  request's description.
 - The same retry can make other tests' exact checks wrong. The tests that use
   `proposeRetrying` are `TestReplicasAgreeOverABadNetwork`, `TestMessagesFollowTheLog`,
   `TestCutOffLeaderStepsDown`, `TestAProposalCoveredByASnapshotIsAnswered`,
