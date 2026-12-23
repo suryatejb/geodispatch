@@ -3538,19 +3538,22 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
    term T", with the time each was logged; the highest term wins). Replicas also log
    every term they reach and every time a leader stops leading. One follower is
    stopped: it will lag behind.
-3. Four clients run assign and complete cycles, each on its own vehicle, and every call
-   is recorded with its start, end and outcome. A call whose outcome is not known
-   (UNAVAILABLE, DEADLINE_EXCEEDED, CANCELED, UNKNOWN) is sent again with the same
-   idempotency key until it has a result; each try is a recorded operation. A call
-   refused with any other error stops its client, and the checks report it.
+3. Four clients run assign and complete cycles, each on its own vehicle and with its
+   own rotation over the three replicas, and every call is recorded with its start, end
+   and outcome. A call whose outcome is not known (UNAVAILABLE, DEADLINE_EXCEEDED,
+   CANCELED) is sent again with the same idempotency key, to the client's next replica,
+   until it has a result; each try has 300 ms and is a recorded operation. A call
+   refused with any other error, UNKNOWN included (the replica never sends it), stops
+   its client, and the checks report it.
 4. After 1.5 s of load, the stopped follower restarts. The leader has compacted its
    log, so the follower must install a snapshot; the test waits for its "installed a
    snapshot" line, with the leader still running, and then for it to answer a write
    itself, which it does only once it has applied that write and everything before it.
 5. With all three replicas running, the leader is killed with SIGKILL, and the load
    goes on for 2 s. The kill counts only if no replica had logged a term above the
-   leader's, and the leader had not logged stepping down, before it. The two replicas left are a majority, so the time until writes are
-   answered again is the failover itself.
+   leader's, and the leader had not logged stepping down, before it. The two replicas
+   left are a majority, so the time until writes are answered again is the failover
+   itself.
 6. The load stops. The third replica is killed, and the killed leader comes back from
    its disk. Every write committed after the kill was on both replicas left, so only
    the lagging replica holds them all, and it must win the election. The read-back is
@@ -3566,29 +3569,43 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
 `check/history.Check` then reports a problem for each of these: no replica killed; no
 leader known at the kill; the replica killed was not the leader; the term lines missing;
 an election begun, or the leader stepped down, before the kill; no write in flight at the
-kill and none answered in the 200 ms before it (the kill was not under load); no leader logged after
-the kill at a higher term, other than the killed one and the one before (checked apart
+kill and none answered in the 200 ms before it (the kill was not under load); no leader
+logged after the kill at a higher term, other than the killed one and the one before (checked apart
 from which replica the test meant to kill); no replica left behind; the lagging replica
 caught up without a snapshot; the read-back served by a replica other than the lagging
 one; an assign that succeeded with no assignment; an acknowledged assign not read back,
 read back refused or different, or its assignment gone;
 an acknowledged complete lost; a complete refused; any call refused with an error; no
-write answered after the kill; nothing acknowledged at all (a run that checked
-nothing).
+write answered after the kill; a client with no write answered after the kill; a write
+started after the kill answered before the new leader's line (no write can be committed
+before there is a leader); nothing acknowledged at all (a run that checked nothing).
 
-Write unavailability is the time from the kill (taken just after the signal is sent)
-to the end of the first write started after the kill that got a result. The longest
-gap between two answered writes over the whole run is reported beside it.
+Write unavailability is the longest, over the clients, of the time from the kill (taken
+just after the signal is sent) to the end of the client's first write started after the
+kill that got a result: every client must resume, so one fast client can't hide the
+others. Each client's time is reported, and so are the time to the new leader's
+"is the leader" line and to the first answered write from any client. The longest gap
+between two answered writes over the whole run is reported beside them.
+
+The replicas' log lines are read by `check/history` (`ParseLog`, then `Run.FromLogs`),
+which unit tests cover on canned lines, one case for each filter (a step-down after the
+kill, at an older term or by another replica does not count; a term reached at the kill
+does not; an install by another replica, or before the lagging replica's restart, does
+not; the first election after the kill is the earliest line). A line in a known shape
+whose time or number does not parse is an error, so that a change in the format can't
+make the checks see nothing.
 
 ### Known-bad runs, run for real
 
-The test also runs two real runs that must fail the checks, and passes only if each is
-flagged with exactly its own problems, and no other:
+The test also runs three real runs that must fail the checks, and passes only if each
+is flagged with exactly its own problems, and no other:
 
 - the kill hits the other follower, so the leader is never killed ("the leader was not
   killed" and "no new leader after the kill");
 - `-snapshot-every 1000000`, so the lagging replica catches up from the log ("caught up
-  without installing a snapshot").
+  without installing a snapshot");
+- the clients pause, nothing is in flight, and the kill comes 400 ms after the last
+  answered write ("the kill was not under load").
 
 Each run saves, where `GEODISPATCH_FAILURE_OUT` names, a summary (JSON) and every
 operation with its start and end in milliseconds from the kill (CSV): what a failover
@@ -3653,6 +3670,43 @@ before the kill is read again then. It found that nothing required the kill to h
 under load: a write must now be in flight at the kill, or answered in the 200 ms before
 it. And it found that "the lagging replica caught up before the kill" was claimed, not
 checked: the lagging replica must now answer a write itself before the kill.
+
+### After the fourth review
+
+The fourth review found that the outage ended at the first answered write from any
+client, so it passed if one client resumed, and included each client's own waits (a 1 s
+deadline per try, one rotation shared by all). Every client must now resume, each one's
+time is reported with the election's, tries have 300 ms, and each client keeps its own
+rotation. It found that the log-line filters and the under-load rule had no known-bad
+input: the filters moved into `check/history` with unit tests, and the under-load rule
+has its own real known-bad run. And it found that the planted lost completion was caught
+for its own reason in only one run of three: the others failed earlier, waiting for the
+lagging replica's snapshot. The plant now acknowledges a complete without applying it,
+which keeps the state valid, and every planted fault must now fail with its own message
+in each of three separate runs.
+
+### Numbers from one run
+
+From a run of the test at the commit that merged main into this branch, on 2026-12-23,
+saved outside the repository: three replica processes on one laptop (WSL, 16 logical
+CPUs, a 20 ms tick), four clients, not a distribution, and nothing of it on AWS.
+
+| | |
+|---|---|
+| Operations recorded / assignments acknowledged / outcomes unknown / refused | 1,409 / 695 / 21 / 0 |
+| The new leader's line, after the kill | 356 ms |
+| The first write answered, after the kill | 370 ms |
+| Every client answered again (write unavailability) | 375 ms (clients: 372, 370, 373, 375 ms) |
+| Longest gap between two answered writes | 369 ms |
+| Snapshots the lagging replica installed | 2 |
+| Problems | none |
+
+Each of the three known-bad runs in the same test was flagged with exactly its own
+problems. The election takes most of the outage: 14 ms pass between the new leader's
+line and the first answered write. A follower starts an election only after hearing
+nothing from a leader for its randomized election timeout, 10 to 20 ticks (200 to 400 ms
+here), so this number moves with the tick and that timeout more than with anything the
+test measures.
 
 ## 2026-12-23: where Phase 1 stands, night
 

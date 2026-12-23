@@ -48,8 +48,12 @@ func TestFailureLeaderKilledUnderLoad(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			run := runFailure(t, c.mode)
 			rep := history.Check(run)
-			t.Logf("%d ops: %d assignments acknowledged, %d outcomes unknown, %d refused; new leader's line %v after the kill; first write answered %v after it, every client %v after it (each: %v); longest gap %v; problems: %q",
-				rep.Total, rep.Acknowledged, rep.Unknown, rep.Failed, rep.Election, rep.FirstAnswered, rep.Unavailable, rep.Resume, rep.LongestGap, rep.Problems)
+			elected := "no new leader's line after the kill"
+			if !run.ElectedAt.IsZero() {
+				elected = fmt.Sprintf("new leader's line %v after the kill", rep.Election)
+			}
+			t.Logf("%d ops: %d assignments acknowledged, %d outcomes unknown, %d refused; %s; first write answered %v after it, every client %v after it (each: %v); longest gap %v; problems: %q",
+				rep.Total, rep.Acknowledged, rep.Unknown, rep.Failed, elected, rep.FirstAnswered, rep.Unavailable, rep.Resume, rep.LongestGap, rep.Problems)
 			saveReport(t, c.name, run, rep)
 			if c.want == nil && len(rep.Problems) != 0 {
 				t.Fatalf("problems: %q", rep.Problems)
