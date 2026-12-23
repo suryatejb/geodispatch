@@ -4179,8 +4179,8 @@ last 400 lines each replica wrote since its last start.
   description.
 
 The next CI failure, on this branch (GitHub Actions run 51401152202, under the race
-detector), printed these lines. What follows is what they show; the cause is not yet
-found.
+detector), printed these lines. What follows is what they show; the cause, found with
+the status lines of the run after it, is in "The cause" below.
 
 - On every replica, ticks came 200 to 680 ms apart for most of the run, against a 20 ms
   tick, and the leader's syncs took up to 52 ms. Raft counts its election timeout and
@@ -4219,3 +4219,38 @@ such lines of each replica rather than the first 200, since a failure is at the 
 - `TestAStuckLoopIsReported`: a replica whose loop is held in a 2 s sync does not
   answer a status read within 200 ms, and of 5,000 messages handed to it, what did not
   fit counts as dropped.
+
+
+### The cause: the test's own limit killed two replicas
+
+The next run with the status lines (GitHub Actions run 51410154257, on a707793) failed
+differently: when the failure test went to kill the third replica, it had already
+exited ("os: process already finished"). Its last status line, 0.9 s before it went
+silent, showed it healthy: following leader 2 at term 2, commit rising, both links
+READY. It went silent 59.9 s after it started. The test helper starts each replica with
+a one-minute timeout (`exec.CommandContext`), which kills the process at the minute,
+and this run took 62 s under the race detector, 40 s of it waiting with the lagging
+replica stopped until 2,004 writes were answered.
+
+The failure before (run 51401152202) fits the same cause. The two replicas that never
+restarted started at the same moment; their last lines came 0.9 s and 0.1 s before the minute
+was up, and nothing after. The lagging replica had restarted later, so it outlived them. Everything listed
+above follows: alone, it was a pre-candidate for good, its pre-votes reached no one, and
+it dropped every proposal. This is inferred from the timing, which matches to the
+second; that run had no status lines.
+
+So it was not a liveness problem in the replicas. In run 51410154257 the term stayed 2
+and the leader stayed 2 until the kill. Neither run shows a leader change caused by slow
+syncs, so I changed no Raft timeout and added no retry. Not the cause, but worth
+recording: in that run the leader's link to the lagging replica broke 807 times and
+dropped 183 messages from a full queue, and the leader's inbox held up to 1,475
+messages, while the lagging replica caught up from its snapshot.
+
+The fix is in the test helper. A replica may now run for 5 minutes, longer than any
+test takes, and a replica killed by that limit fails the test, saying so, in the test's
+cleanup, in `wait`, and in a kill that finds it already gone. Every kill in the replica
+tests now reports how the replica exited if it had.
+
+- `TestAReplicaPastItsLimitIsRecorded`: a replica given a 2 s limit is killed within
+  15 s, and the kill is recorded as the limit's.
+

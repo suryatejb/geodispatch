@@ -346,7 +346,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		}
 	}
 	if err := lag.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
+		lag.failedKill(t, err)
 	}
 	lag.wait(t, 15*time.Second)
 
@@ -436,7 +436,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		time.Sleep(2 * history.LoadWindow)
 	}
 	if err := victim.cmd.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatal(err)
+		victim.failedKill(t, err)
 	}
 	// Taken after the signal: once it is sent, the process does not run again, so no
 	// write it answers can end the outage.
@@ -469,7 +469,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		}
 	}
 	if err := third.cmd.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatal(err)
+		third.failedKill(t, err)
 	}
 	third.wait(t, 5*time.Second)
 	victim.start(t, flags...)
@@ -604,7 +604,7 @@ func TestStepDownIsLogged(t *testing.T) {
 	for _, r := range rs {
 		if r.id != lead {
 			if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
-				t.Fatal(err)
+				r.failedKill(t, err)
 			}
 			r.wait(t, 5*time.Second)
 		}

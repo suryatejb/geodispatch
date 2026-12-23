@@ -59,7 +59,16 @@ type replica struct {
 	out                *syncBuffer
 	exited             chan struct{}
 	exitErr            error
+	started            time.Time
+	limitHit           bool // the process was killed by its replicaLimit (read after exited)
 }
+
+// replicaLimit is how long a replica process may run before it is killed. It must
+// outlast the longest test: under the race detector on CI, a failure-test run took over
+// a minute, and when this limit was a minute it killed two replicas mid-run, which
+// looked like a replica that could not reach its peers (CI runs 51401152202 and
+// 51410154257). A replica killed by it fails the test, saying so.
+var replicaLimit = 5 * time.Minute // a variable only so that a test can shorten it
 
 type syncBuffer struct {
 	mu sync.Mutex
@@ -151,11 +160,11 @@ func tmpfsDir(t *testing.T) string {
 	return d
 }
 
-// start runs the replica, for at most a minute; the test's cleanup kills it if it is
-// still running.
+// start runs the replica, for at most replicaLimit; the test's cleanup kills it if it
+// is still running, and fails the test if the limit killed it.
 func (r *replica) start(t *testing.T, extra ...string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), replicaLimit)
 	args := append([]string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
 		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}, extra...)
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
@@ -172,16 +181,26 @@ func (r *replica) start(t *testing.T, extra ...string) {
 		t.Fatal(err)
 	}
 	exited := make(chan struct{})
-	r.cmd, r.exited = cmd, exited
+	r.cmd, r.exited, r.started, r.limitHit = cmd, exited, time.Now(), false
 	go func() {
 		r.exitErr = cmd.Wait()
+		r.limitHit = ctx.Err() == context.DeadlineExceeded
 		cancel()
 		close(exited)
 	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		<-exited
+		if r.cmd == cmd && r.limitHit {
+			t.Errorf("replica %d %s", r.id, r.limitNote())
+		}
 	})
+}
+
+// limitNote says that the replica was killed by its limit, and when; call it only once
+// the process's end is recorded (after exited).
+func (r *replica) limitNote() string {
+	return fmt.Sprintf("was killed by its limit of %v, %v after it started: the test ran longer than a replica may", replicaLimit, time.Since(r.started).Round(time.Second))
 }
 
 // failedKill fails the test for a kill that failed with err (most likely because the
@@ -191,6 +210,9 @@ func (r *replica) failedKill(t *testing.T, err error) {
 	t.Helper()
 	select {
 	case <-r.exited:
+		if r.limitHit {
+			t.Fatalf("killing replica %d: %v; it %s; its output:\n%s", r.id, err, r.limitNote(), r.out)
+		}
 		t.Fatalf("killing replica %d: %v; it had exited (%v); its output:\n%s", r.id, err, r.exitErr, r.out)
 	case <-time.After(5 * time.Second):
 		t.Fatalf("killing replica %d: %v; its end not recorded within 5 s; its output:\n%s", r.id, err, r.out)
@@ -204,6 +226,9 @@ func (r *replica) wait(t *testing.T, within time.Duration) int {
 	case <-r.exited:
 	case <-time.After(within):
 		t.Fatalf("replica %d still runs after %v; output:\n%s", r.id, within, r.out)
+	}
+	if r.limitHit {
+		t.Fatalf("replica %d %s; its output:\n%s", r.id, r.limitNote(), r.out)
 	}
 	var ee *exec.ExitError
 	if errors.As(r.exitErr, &ee) {
@@ -314,7 +339,7 @@ func TestThreeReplicas(t *testing.T) {
 	}
 	for _, r := range rs {
 		if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatal(err)
+			r.failedKill(t, err)
 		}
 	}
 	for _, r := range rs {
@@ -660,4 +685,25 @@ func TestReplicaPortsAreTakenBackWhenTheTestEnds(t *testing.T) {
 	if held() {
 		t.Fatalf("port %d is still held after its test ended", port)
 	}
+}
+
+// A replica past its limit is killed, and that is recorded, so that the test fails
+// saying so instead of showing a replica that went silent.
+func TestAReplicaPastItsLimitIsRecorded(t *testing.T) {
+	defer func(d time.Duration) { replicaLimit = d }(replicaLimit)
+	replicaLimit = 2 * time.Second
+	r := group(t, 1)[0]
+	r.start(t, "-new")
+	select {
+	case <-r.exited:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("replica %d still runs 15 s after its limit of %v", r.id, replicaLimit)
+	}
+	if !r.limitHit {
+		t.Fatalf("replica %d ended (%v) without its limit being recorded", r.id, r.exitErr)
+	}
+	if note := r.limitNote(); !strings.Contains(note, "killed by its limit of 2s") {
+		t.Fatalf("the note: %q", note)
+	}
+	r.limitHit = false // this test wanted the kill: the cleanup is not to fail it
 }
