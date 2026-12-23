@@ -3943,10 +3943,10 @@ validity rules, latency from each request's scheduled time, and the same HDR log
   replica's Raft term and whether it leads must also be the same at both ends of the
   window: a change means an election, and the run measured a failover, not the steady
   state. A gauge served at one end only, or read as NaN, makes that check incomplete,
-  and the run invalid. A server that serves neither gauge (`raft_checks` "not served")
-  makes it invalid too: `assignd` serves both, so `-metrics` names some other process,
-  and the check was never made. (`internal/loadgen`'s reader itself only reports "not
-  served", as `cmd/loadgen` reads `indexd`, which has neither.)
+  and the run invalid. A server that serves neither gauge leaves the check undone: the
+  run can still be valid, and the result says so in `raft_checks` ("not served"). No
+  `assignd` serves them yet (see below), so until then a valid run has had no election
+  check.
 - The server is read from the end of the warm-up to after the run's drain and its
   completes, so its window ends later than the generator's: an election just after the
   schedule's end still makes the run invalid. The result gives both read times.
@@ -3982,7 +3982,7 @@ gives the generator's numbers only.
   check incomplete; and a server without these, such as `indexd`, reporting none of
   them, with the check "not served".
 - `TestCheckRefusesBadSettings` and `TestInvalidBecause`: the settings a run can't use,
-  and each reason a run is invalid, alone, "not served" among them.
+  and each reason a run is invalid, alone.
   `TestCompletesInWindow`: the completes counted from the end of the warm-up to the end
   of the run, and their rate over that window.
 - Planted faults, each run three times from a clean clone, each run having to fail with

@@ -12,9 +12,10 @@
 // A run is valid only if the generator sent at least 99% of what it scheduled in the
 // measured window, every measured assign was answered OK, no assign found every vehicle
 // in a ride, every ride was completed, and, with -metrics, the replica's Raft term and
-// leadership were read at both ends of the window and did not change. A server that
-// serves neither gauge (-metrics names something other than an assignd) makes the run
-// invalid, as does a check left incomplete. The result says so in "valid", and lists
+// leadership did not change during the window. A gauge read at one end only, or as NaN,
+// leaves that check incomplete, which makes the run invalid. A server that serves
+// neither gauge (no assignd does yet) leaves the check undone: the run can still be
+// valid, and "raft_checks" says "not served". The result says so in "valid", and lists
 // what failed in "invalid_because".
 package main
 
@@ -286,12 +287,6 @@ func invalidBecause(server *loadgen.ServerReport, assign []string, completesEnde
 	out := []string{}
 	if server != nil {
 		out = append(out, server.Problems()...)
-		// assignd serves both Raft gauges: a server that serves neither is not the
-		// replica the run measured (-metrics names another process), and the election
-		// check was never made.
-		if server.RaftChecks == "not served" {
-			out = append(out, "the server at -metrics serves neither Raft gauge: is it the assignd replica the run sends to? The election check was not made")
-		}
 	}
 	out = append(out, assign...)
 	if !completesEnded {

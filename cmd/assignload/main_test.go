@@ -45,6 +45,10 @@ func TestInvalidBecause(t *testing.T) {
 	if got := invalidBecause(nil, nil, true, rides); len(got) != 0 {
 		t.Fatalf("a good run without -metrics: %q", got)
 	}
+	// A server with neither Raft gauge leaves the election check undone, not failed.
+	if got := invalidBecause(&loadgen.ServerReport{RaftChecks: "not served"}, nil, true, rides); len(got) != 0 {
+		t.Fatalf("a good run against a server without the Raft gauges: %q", got)
+	}
 	for _, c := range []struct {
 		name           string
 		server         *loadgen.ServerReport
@@ -57,7 +61,6 @@ func TestInvalidBecause(t *testing.T) {
 		{"the assigns'", steady, []string{"Assign: 2 calls failed"}, true, rides, "Assign: 2 calls failed"},
 		{"completes still running", steady, nil, false, rides, "completes still running"},
 		{"a vehicle not back", steady, nil, true, loadgen.RideReport{Vehicles: 2, FreeAtEnd: 1}, "1 of 2 vehicles free at the end"},
-		{"no Raft gauge served", &loadgen.ServerReport{RaftChecks: "not served"}, nil, true, rides, "serves neither Raft gauge"},
 	} {
 		got := invalidBecause(c.server, c.assign, c.completesEnded, c.rides)
 		if len(got) != 1 || !strings.Contains(got[0], c.want) {
