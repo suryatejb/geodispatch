@@ -3602,11 +3602,12 @@ snapshot, so none of them could have been answered there.) Its outcome is unknow
 with `ErrOutcomeUnknown`: the entry may be in the snapshot, or may come later, or never.
 The caller sends the same command again: an assign or a complete with its idempotency
 key gets the first result if there was one, and an update finds the first applied
-(STALE_SEQ). The service sends the error as UNAVAILABLE, the code that says to retry.
-It is a separate error from `ErrOutcomeUnknown` because that one means the leader or the
-term changed; over gRPC both are UNAVAILABLE, and the linearizability run (#22) tells
-them apart by the message (in #22, still open), which it counts as a sign of failover only for the leader's
-change. A proposal waiting through an install that also changes the term gets the new
+(STALE_SEQ) if it was. The service sends the error as UNAVAILABLE, the code that says
+to retry. It is a separate error from `ErrOutcomeUnknown` because that one means the
+leader or the term changed. Over gRPC both are UNAVAILABLE with the error's text as the
+message, so a client that counts leader changes, as the linearizability run in the open
+pull request #22 is meant to, must match the text of `ErrOutcomeUnknown` and not only
+the code. A proposal waiting through an install that also changes the term gets the new
 error; either says the outcome is unknown.
 
 ### How it is checked
