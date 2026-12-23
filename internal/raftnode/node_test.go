@@ -1212,10 +1212,10 @@ func snapshotted(c *cluster) { c.snapshotEvery, c.keepEntries = 20, 5 }
 //
 // Each update is proposed once, and sent again only if Raft dropped it, which leaves
 // no entry: so the log then holds exactly 100 commands, which the lagging-snapshot test
-// checks. A try sent again after its time ran out (as proposeRetrying does) can find the
-// first one already in the leader's log: both entries can then be committed, the second
-// applied as a refusal (STALE_SEQ), and the replicas apply 101 commands. A try whose outcome is
-// unknown fails the test here instead.
+// checks. A try sent again after its time ran out (as proposeRetrying does) can find
+// the first one already in the leader's log: both entries can then be committed, the
+// second applied as a refusal (STALE_SEQ), and the replicas apply 101 commands. A try
+// whose outcome is unknown fails the test here instead.
 func lagBehindASnapshot(t *testing.T, c *cluster) uint64 {
 	t.Helper()
 	lead := c.leader()
@@ -1276,13 +1276,13 @@ func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 // A try whose caller gives up after it reached the leader's log can still be
 // committed. The same update sent again is a second entry, applied as a refusal
 // (STALE_SEQ), so the vehicle is updated once and the replicas apply one command more
-// than the updates that took effect. That is how a test that sends such a try again counts 101 commands
-// for 100 updates (see lagBehindASnapshot). Here the commit is held up by dropping the
-// followers' acknowledgements of appends, while their heartbeats keep the leader in
-// place, and the caller gives up only once the leader holds the try as a proposal it
-// waits on (a replica waits on a proposal once Raft took it, which on the leader means
-// into its log; the check that the leader and term did not change confirms it stayed
-// the leader), so no timing decides the outcome. On a slow machine a log sync or the
+// than the updates that took effect. That is how a test that sends such a try again
+// counts 101 commands for 100 updates (see lagBehindASnapshot). Here the commit is held
+// up by dropping the followers' acknowledgements of appends, while their heartbeats
+// keep the leader in place, and the caller gives up only once the leader holds the try
+// as a proposal it waits on (a replica waits on a proposal once Raft took it, which on
+// the leader means into its log; the check that the leader and term did not change
+// confirms it stayed the leader), so no timing decides the outcome. On a slow machine a log sync or the
 // scheduler can hold the commit up past a try's time just the same.
 func TestAnUpdateSentAgainWhileInFlightIsAppliedOnce(t *testing.T) {
 	var holding atomic.Bool // while set, no acknowledgement of an append reaches anyone

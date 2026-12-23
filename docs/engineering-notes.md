@@ -3950,11 +3950,11 @@ time-out path is reproduced, and a 500 ms wait fits in that run's 0.98 s only ju
 here took 1.23 to 1.35 s, its 700 ms stall included; runs without the stall were not
 timed.) The leader-change path needs no 500 ms wait, only an election. Either way, by
 inference, the 101st command is the test's own retry, and the fix below covers both
-paths. The failure did not
-come back on my laptop without the stall: the test passed 100 times under the race
-detector on two CPUs shared with four busy loops (`flake101-load1-20261223T1731Z`), and
-200 times on one CPU shared with six (`flake101-load2-20261223T1733Z`). Those runs had
-the diagnostic patch, which adds a little work to every apply.
+paths. The failure did not come back on my laptop without the stall: the test passed 100
+times under the race detector on two CPUs shared with four busy loops
+(`flake101-load1-20261223T1731Z`), and 200 times on one CPU shared with six
+(`flake101-load2-20261223T1733Z`). Those runs had the diagnostic patch, which adds a
+little work to every apply.
 
 The fix is in the test, and the check stays as it is. `lagBehindASnapshot`, which both
 lagging-snapshot tests use, now sends each update once through `c.propose`, as
@@ -3967,8 +3967,11 @@ not: the old leader forwards the next one.) Such a failure says what happened, i
 showing up later as a 101st command. On the branch itself, from a clean copy, the two
 lagging-snapshot tests and the new test each passed 100 times under the race detector on
 one CPU shared with six busy loops (`2026-12-23/lagcount-load-b64070f-20261223T1748Z`).
-That run was before the last changes to the new test, which add an early exit when the
-first try ends and comments, and leave the lagging-snapshot tests as they were.
+That run was before the last changes to the new test, which end the wait early when the
+first try ends, give the try its own 30 s deadline (it used to end after the cluster's
+`ProposeTimeout`), check the leader, term and applied count before the try is given up
+instead of after, and change comments. They leave the lagging-snapshot tests as they
+were. The pull request's description gives the same load run on the final commit.
 
 - `TestAnUpdateSentAgainWhileInFlightIsAppliedOnce` pins the mechanism without timing.
   While it drops the followers' acknowledgements of appends (their heartbeats keep the
@@ -3985,18 +3988,19 @@ first try ends and comments, and leave the lagging-snapshot tests as they were.
   raftnode applying each committed entry a second time, as the next command; the
   lagging tests' updates all naming the same vehicle (the second refused); the hold
   dropping nothing, so the try commits; a given-up try answered as an unknown outcome
-  instead of canceled; the hold dropping the heartbeats' answers too, so the leader steps
-  down; and the leader never waiting on the try. Their results are in the pull request's
-  description.
+  instead of canceled; the hold dropping the heartbeats' answers too, with a wait of 60
+  ticks before the check, so the leader steps down; the leader never reporting the try
+  as waiting; and the first update refused. Their results are in the pull request's
+  description. The check that nothing was applied while held has no fault of its own: a
+  commit would have to land between two status reads.
 - The same retry can make other tests' exact checks wrong. The tests that use
   `proposeRetrying` are `TestReplicasAgreeOverABadNetwork`, `TestMessagesFollowTheLog`,
   `TestCutOffLeaderStepsDown`, `TestAProposalCoveredByASnapshotIsAnswered`,
   `TestTooLargeStateIsNotSnapshotted`, and the lagging-snapshot test for its last update.
   After their retries, the first five check the commands applied only as lower bounds
-  (`settle`). The
-  one exact check among them, in `TestAProposalCoveredByASnapshotIsAnswered`, is on the
-  replica held back, which applies nothing while the retries run. The lagging-snapshot
-  test's last check is a lower bound too (`settle(101)`). `proposeRetrying` stays in
-  those tests.
+  (`settle`). The one exact check among them, in
+  `TestAProposalCoveredByASnapshotIsAnswered`, is on the replica held back, which applies
+  nothing while the retries run. The lagging-snapshot test's last check is a lower bound
+  too (`settle(101)`). `proposeRetrying` stays in those tests.
   The exact counts are in `TestReplicasAgree` (40, through `c.propose`), the
   lagging-snapshot test (100) and the new test.
