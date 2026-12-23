@@ -56,7 +56,7 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.Uint64Var(&o.id, "id", 0, "this replica's ID, one of -peers")
 	fs.StringVar(&o.peers, "peers", "", "every replica of the group as id=host:port, comma-separated: the addresses Raft's messages go to; each a loopback IP (127.x.x.x or ::1) until TLS is built")
 	fs.StringVar(&o.listen, "listen", "127.0.0.1:50061", "gRPC address of AssignmentService; a loopback IP (127.x.x.x or ::1) until TLS is built")
-	fs.StringVar(&o.data, "data", "", "the replica's data directory: the log in wal/, the state in state/; on a local disk, not the root of a volume")
+	fs.StringVar(&o.data, "data", "", "the replica's data directory: the log in wal/, the state in state/; on a local disk, with wal/ not the root of a volume")
 	fs.StringVar(&o.tmpfs, "tmpfs-dir", "/dev/shm/geodispatch", "a directory on a tmpfs, for the marker that outlives the process but not the machine")
 	fs.BoolVar(&o.isNew, "new", false, "create the group: only at the replica's first start")
 	fs.DurationVar(&o.tick, "tick", 100*time.Millisecond, "Raft's tick; an election takes 10 to 20 ticks")

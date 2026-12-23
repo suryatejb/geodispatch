@@ -3309,7 +3309,7 @@ reviewed it.
 ### The rule
 
 - `assignd` starts only if `-listen` and every address in `-peers` is a loopback IP:
-  in 127.x.x.x, or ::1 (also written as an IPv4-mapped address). It checks this
+  in 127.x.x.x (also written IPv4-mapped, ::ffff:127.x.x.x), or ::1. It checks this
   after reading its arguments and before it touches its data directory, and exits
   with status 1, naming the address.
 - A name is refused, `localhost` included, because a name can resolve to any address.
@@ -3330,11 +3330,14 @@ reviewed it.
   outside 127.x.x.x, private and link-local IPv4 addresses, IPv4-mapped forms of
   non-loopback addresses, `localhost`, a name, a documentation IPv6 address, a private
   (unique local) IPv6 address, an empty host, and link-local IPv6 addresses with and
-  without a zone. The IPv4 addresses are built in the test, since the repository's leak
-  scan refuses IPv4 literals other than 127.0.0.1.
+  without a zone. Every address other than loopback is built from its bytes in the
+  test rather than written, since the project keeps IP addresses out of its files (the
+  leak scan enforces that only for IPv4).
 - `TestNonLoopbackAddressIsRefused`: the process exits with 1 for a non-loopback
-  `-listen` (IPv6 and IPv4) and for a non-loopback peer, and has made neither its log
-  nor its state directory.
+  `-listen` (IPv6 and IPv4), for a non-loopback peer, and for a non-loopback address of
+  its own in `-peers` (where Raft listens), and has made neither its log nor its state
+  directory (the boot-ID marker's lock is in the state directory, so the check runs
+  before the marker; the planted fault rule-after-marker shows it).
 - The help of `-listen` and `-peers` states the rule.
 
 ### The file systems the log refuses
@@ -3354,7 +3357,9 @@ It also refuses a log directory that is the root of a file system, where mkfs le
 `lost+found`, which the log would refuse as a file it doesn't know. This also refuses,
 conservatively, a directory bind-mounted from another file system and a btrfs
 subvolume; a bind mount within one file system is accepted. Any other file system is
-accepted: ext4, XFS and Btrfs, and also overlay, which is a local file system's layers.
+accepted: ext4, XFS and Btrfs, and also overlay. Overlay's layers are not checked: an
+overlay whose upper layer is a tmpfs would be accepted and lose everything in a power
+cut. That is a known gap.
 `TestLogDirNotOnALocalDiskIsRefused` compares the code's list with a second copy of it
 in the test, runs the refusal for every one of them, and the acceptance for ext4, XFS,
 Btrfs and overlay. Nothing checks this table against the code; it was compared by hand

@@ -467,9 +467,10 @@ func TestBadListenAddressIsRefused(t *testing.T) {
 // peer's, before it touches its data directory.
 func TestNonLoopbackAddressIsRefused(t *testing.T) {
 	for _, args := range [][]string{
-		{"-listen", "[::]:50061"},
-		{"-listen", net.JoinHostPort(net.IPv4zero.String(), "50061")}, // built: see v4
+		{"-listen", net.JoinHostPort(net.IPv6unspecified.String(), "50061")}, // built: see v4
+		{"-listen", net.JoinHostPort(net.IPv4zero.String(), "50061")},
 		{"-peers", "1=127.0.0.1:50071,2=example.test:50072"},
+		{"-peers", "1=" + net.JoinHostPort(net.IPv4zero.String(), "50071")}, // its own Raft address
 	} {
 		r := group(t, 1)[0]
 		r.start(t, append([]string{"-new"}, args...)...)
