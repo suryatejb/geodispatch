@@ -169,6 +169,9 @@ func tmpfsDir(t *testing.T) string {
 func (r *replica) start(t *testing.T, extra ...string) {
 	t.Helper()
 	limit := replicaLimit
+	// The time the limit's clock starts, taken before it does, so that a replica the
+	// limit kills is never recorded as living less than the limit.
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	args := append([]string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
 		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}, extra...)
@@ -189,7 +192,6 @@ func (r *replica) start(t *testing.T, extra ...string) {
 		t.Fatal(err)
 	}
 	exited := make(chan struct{})
-	started := time.Now()
 	r.cmd, r.exited, r.started, r.limitHit, r.limit = cmd, exited, started, false, limit
 	// This process's own end, for its cleanup, which runs after the replica may have
 	// been started again.
