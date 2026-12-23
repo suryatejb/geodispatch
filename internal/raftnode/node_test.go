@@ -1283,7 +1283,7 @@ func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 // as a proposal it waits on (a replica waits on a proposal once Raft took it, which on
 // the leader means into its log; the check that the leader, term and applied count did
 // not change, read once just after the leader waits on the try, confirms it stayed the
-// leader with nothing committed), so no timing decides the outcome. On a slow machine a
+// leader with nothing applied), so no timing decides the outcome. On a slow machine a
 // log sync or the scheduler can hold the commit up past a try's time just the same.
 func TestAnUpdateSentAgainWhileInFlightIsAppliedOnce(t *testing.T) {
 	var holding atomic.Bool // while set, no acknowledgement of an append reaches anyone

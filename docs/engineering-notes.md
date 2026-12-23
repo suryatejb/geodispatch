@@ -3991,8 +3991,8 @@ were. The pull request's description gives the same load run on the final commit
   instead of canceled; the hold dropping the heartbeats' answers too, with a wait of 60
   ticks before the check, so the leader steps down; the leader never reporting the try
   as waiting; the first update refused; and the count before the try read before the
-  first update, so the applied count moves while held. Their results are in the pull
-  request's description.
+  first update, so the applied count read while held differs from the one read before.
+  Their results are in the pull request's description.
 - The same retry can make other tests' exact checks wrong. The tests that use
   `proposeRetrying` are `TestReplicasAgreeOverABadNetwork`, `TestMessagesFollowTheLog`,
   `TestCutOffLeaderStepsDown`, `TestAProposalCoveredByASnapshotIsAnswered`,
@@ -4073,7 +4073,12 @@ gives the generator's numbers only.
   the complete with the same key, and the vehicle comes back at the version the replayed
   result gives, so its next assign is accepted. The second test also counts the completes
   only inside the window asked for, at both bounds (`CompletedBetween`), with the time
-  between the two rides taken after the clock has moved past the first complete.
+  between the two rides taken after the clock has moved past the first complete. That
+  wait gives up after about 5 s and fails the test, so a complete time stored more than
+  about 5 s ahead of the clock fails the test instead of hanging it. A time stored less
+  far ahead only delays the wait; the window counts after it still fail the test if
+  every complete is stored more than about 1 s ahead (a planted fault, every complete
+  2 s ahead, is caught by them).
 - `TestWatchServerReadsOtherHistogramsAndGauges`, `TestRaftChecks` and
   `TestWatchServerWithoutOtherMeasures`: only the window counted, with means; gauges at
   both ends; a new term alone and a lost leadership alone, each a problem with its own
