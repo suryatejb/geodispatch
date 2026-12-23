@@ -6,15 +6,19 @@
 //
 // Which commits are checked depends on the event that started CI:
 //
-//	pull_request       the pull request's own commits: base..head
-//	push to main       the pushed commits: before..after
-//	push to a branch   every commit of after that main does not have
-//	schedule           the commit CI runs on
-//	workflow_dispatch  the commit CI runs on
+//	pull_request                  every commit of head that the base branch lacks
+//	push to main                  the pushed commits: before..after
+//	push to another branch        every commit of after that main lacks
+//	schedule or workflow_dispatch  on main, the commit CI runs on; on another branch,
+//	                              every commit of after that main lacks
 //
 // Any other event is refused (status 2), so that a new trigger can't pass by checking
-// the wrong commits. Commits already on main are never checked again: one of them was
-// made with another address before this check existed.
+// the wrong commits. Older commits on main are not checked again (one of them was made
+// with another address before this check existed); a run on main checks only its tip.
+//
+// The check runs the tool and workflow of the commit it checks, so a change that broke
+// them would check itself with the broken version. It guards against mistakes, not
+// against someone who can push.
 //
 // The check finds a wrong address; it can't stop one. A merge commit GitHub makes is
 // first checked after it is on main. That is why the owner's GitHub settings matter
@@ -26,9 +30,10 @@
 // The owner's address is a flag, so that no account name is written into the repo. CI
 // builds it from GitHub's context:
 //
-//	go run ./tools/commitemails -want "$OWNER_ID+$OWNER"@users.noreply.github.com \
-//	    -event "$GITHUB_EVENT_NAME" -ref "$GITHUB_REF" -before "$BEFORE" -after "$AFTER" \
-//	    -base "$BASE" -head "$HEAD"
+//	go run ./tools/commitemails \
+//	    -want "$GITHUB_REPOSITORY_OWNER_ID+$GITHUB_REPOSITORY_OWNER"@users.noreply.github.com \
+//	    -event "$GITHUB_EVENT_NAME" -ref "$GITHUB_REF" -base-ref "$GITHUB_BASE_REF" \
+//	    -before "$BEFORE" -after "$AFTER" -head "$HEAD"
 package main
 
 import (
@@ -38,6 +43,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 )
 
@@ -92,6 +98,10 @@ func problems(c commit, want string) []string {
 	return p
 }
 
+// branchName is what a base branch's name may be: no option, range or odd character
+// reaches git through it.
+var branchName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/-]*$`)
+
 // zero is how GitHub names a missing commit, such as "before" for a new branch.
 func zero(sha string) bool { return sha == "" || strings.Trim(sha, "0") == "" }
 
@@ -110,18 +120,21 @@ func sha(s string) bool {
 }
 
 // revisions gives the git log arguments that select the commits to check.
-func revisions(event, ref, before, after, base, head string) ([]string, error) {
-	for name, v := range map[string]string{"-before": before, "-after": after, "-base": base, "-head": head} {
+func revisions(event, ref, baseRef, before, after, head string) ([]string, error) {
+	for name, v := range map[string]string{"-before": before, "-after": after, "-head": head} {
 		if v != "" && !sha(v) {
 			return nil, fmt.Errorf("%s is not a full commit ID", name)
 		}
 	}
 	switch event {
 	case "pull_request":
-		if zero(base) || zero(head) {
-			return nil, errors.New("a pull request needs -base and -head")
+		// The base branch as fetched now, not the base commit the event recorded, which
+		// can be older: then main's own later commits would be checked as the pull
+		// request's.
+		if zero(head) || !branchName.MatchString(baseRef) || strings.Contains(baseRef, "..") {
+			return nil, errors.New("a pull request needs -head and -base-ref, its base branch's name")
 		}
-		return []string{base + ".." + head}, nil
+		return []string{head, "--not", "refs/remotes/origin/" + baseRef}, nil
 	case "push":
 		switch {
 		case zero(after):
@@ -136,10 +149,16 @@ func revisions(event, ref, before, after, base, head string) ([]string, error) {
 			return nil, errors.New("a push needs -ref, the branch pushed (refs/heads/...)")
 		}
 	case "schedule", "workflow_dispatch":
-		if zero(after) {
+		switch {
+		case zero(after):
 			return nil, errors.New("-after names the commit to check")
+		case ref == mainRef:
+			return []string{"-1", after}, nil
+		case strings.HasPrefix(ref, "refs/heads/"):
+			return []string{after, "--not", "refs/remotes/origin/main"}, nil
+		default:
+			return nil, errors.New("-ref names the branch the run is on (refs/heads/...)")
 		}
-		return []string{"-1", after}, nil
 	default:
 		return nil, fmt.Errorf("event %q: this tool doesn't know which commits it should check", event)
 	}
@@ -147,7 +166,10 @@ func revisions(event, ref, before, after, base, head string) ([]string, error) {
 
 // commits reads the selected commits from git, in dir.
 func commits(dir string, revs []string) ([]commit, error) {
-	args := append([]string{"log", "--no-use-mailmap", "--format=%H%x00%P%x00%ae%x00%ce"}, revs...)
+	// Replace refs and grafts could show other authors than the commits have, and a
+	// signature check from the user's config would add lines to the output.
+	args := append([]string{"--no-replace-objects", "-c", "log.showSignature=false",
+		"log", "--no-use-mailmap", "--format=%H%x00%P%x00%ae%x00%ce"}, revs...)
 	args = append(args, "--")
 	cmd := exec.Command("git", args...) //nolint:gosec // G204: git, with revisions from this tool's own flags, which CI sets
 	cmd.Dir = dir
@@ -182,7 +204,7 @@ func run(args []string, dir string, w io.Writer) int {
 	ref := fs.String("ref", "", "push: the branch pushed (GITHUB_REF)")
 	before := fs.String("before", "", "push: the branch's commit before the push")
 	after := fs.String("after", "", "push and other events: the commit CI runs on")
-	base := fs.String("base", "", "pull_request: the base commit")
+	baseRef := fs.String("base-ref", "", "pull_request: the base branch's name (GITHUB_BASE_REF)")
 	head := fs.String("head", "", "pull_request: the head commit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -191,7 +213,7 @@ func run(args []string, dir string, w io.Writer) int {
 		_, _ = fmt.Fprintln(w, "commitemails: -want must be a GitHub noreply address: id+name, then "+noreplyDomain)
 		return 2
 	}
-	revs, err := revisions(*event, *ref, *before, *after, *base, *head)
+	revs, err := revisions(*event, *ref, *baseRef, *before, *after, *head)
 	if err != nil {
 		_, _ = fmt.Fprintln(w, "commitemails:", err)
 		return 2

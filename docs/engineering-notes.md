@@ -2682,12 +2682,14 @@ can't stop one. An AI tool wrote it, and I have not reviewed it.
 committer address other than my noreply address. It runs in the security job, which
 already fetches the whole history.
 
-- **Which commits.** A pull request is checked for its own commits (base..head), and a
-  push to main for the pushed ones (before..after). A push to any other branch is
-  checked for every commit main doesn't have, which also covers a new branch and a
-  force-push. The weekly run and a manual run check the one commit they run on. Any
-  other event is refused, so a trigger added later can't pass by checking the wrong
-  commits. So d5a3f53, which is already on main, fails no run. A history scan would have
+- **Which commits.** A pull request is checked for every commit of its head that its
+  base branch, as CI fetched it, doesn't have. The base commit GitHub recorded with the
+  event can be older, and then main's own later commits would count as the pull
+  request's. A push to main is checked for the pushed commits (before..after). A push
+  to any other branch is checked for every commit main doesn't have, which also covers
+  a new branch and a force-push. The weekly run and a manual run on main check main's
+  tip; a manual run on another branch checks what main doesn't have. Any other event is
+  refused, so a trigger added later can't pass by checking the wrong commits. So d5a3f53, which is already on main, fails no run. A history scan would have
   failed every run until that commit was gone.
 - **GitHub's merges.** When a pull request is merged with a merge commit, GitHub makes
   the commit and records its own noreply address as the committer. Those commits
@@ -2703,7 +2705,11 @@ already fetches the whole history.
 - **Exact comparison.** Addresses are compared ignoring the case of ASCII letters only.
   Unicode case folding would let a look-alike (a long s for an s) pass. `git log` runs
   with `--no-use-mailmap`, so a `.mailmap` in a pull request can't rename an address.
-  Every commit ID must be a full ID, so that git can never read a value as an option.
+  Every commit ID must be a full ID, and the base branch a plain name, so that git can
+  never read a value as an option. Replace refs and grafts are ignored.
+- **It checks itself.** CI runs the tool and the workflow from the commit it checks, so
+  a change that broke them would be checked by the broken version. The check guards
+  against mistakes, not against someone who can push.
 - **No address in the repo or the log.** My address contains my account name, so it is
   not written in the repo: CI builds it from GitHub's context (`repository_owner_id` and
   `repository_owner`). The tool never prints an address it refuses, because CI logs are
@@ -2716,6 +2722,12 @@ already fetches the whole history.
 The tests build throwaway repositories with planted commits made with another address,
 as the author and as the committer. They check every event, a planted commit deep in a
 range, GitHub's merges, a new branch, bad arguments, and that the refused address is not
-printed. Each rule has a planted fault in the tool, and the run is saved with this pull
-request's evidence. The tool was also run on this repository's real history: it refuses
-d5a3f53 and accepts the commits since.
+printed. Each rule has a planted fault in the tool; the runs are saved in the evidence
+directory for 2026-12-23 (`proofs-emails*`, the last on this pull request's final
+commit). The tool was also run on this repository's real history, saved in
+`emails-real-history`: as pushes, bddbf6a..dd50776 and a7bd366..dd50776 (both hold
+d5a3f53) are refused, and dd50776..a921c03, the 42 commits since with GitHub's merges
+among them, is accepted. That run used the tool before the second review; its rules for
+a push to main are unchanged since. Two hardening steps have no planted fault: ignoring
+replace refs and turning off signature output, because no test repository can make
+either one matter.
