@@ -3376,21 +3376,29 @@ The outline's linearizability check (section 7): "Porcupine on recorded historie
 
 ### The run
 
-Three `assignd` processes on 127.0.0.1. Two vehicles are registered, and six riders, three
-per vehicle, compete for them for about 9 s: each assigns at the version it last saw,
-takes the version from a conflict and tries again with a new key, and completes what it
-wins. After 1.5 s each replica in turn is killed (SIGKILL), restarted 1 s later, and
-given 1.5 s before the next. Leadership moves only when the leader goes, so one of the
-three kills hits the leader, unless an election happens on its own in between; calls in
-flight then may be committed with no answer, and their retries are answered as retries,
-which is what the model's retry rules are for. Some rounds also send calls again on
-purpose: after every fourth round's assign, the same assign again, which must come back
-marked as a retry; after every fourth round's complete, the same complete again, and a
-complete with the token just used under a new key, which must be refused as a stale
-token or a finished assignment. Every try of every call is
-recorded with its start, end and result; a try that failed without a result is recorded
-as having no result. The test needs real contention (at least 20 assignments and 20
-conflicts) and a linearizable history.
+Three `assignd` processes on 127.0.0.1. Two vehicles are registered, and six riders,
+three per vehicle, compete for them for about 9 s: each assigns at the version it last
+saw, takes the version from a conflict and tries again with a new key, and completes
+what it wins. After 1.5 s each replica in turn is killed (SIGKILL), restarted 1 s later,
+and given 1.5 s before the next, so one of the kills is likely to hit the leader. Calls
+in flight at a change of leader may be committed with no answer, and their retries are
+answered as retries, which is what the model's retry rules are for. Some rounds also
+send calls again on purpose: after every fourth round's assign, the same assign again,
+which must come back marked as a retry; after every fourth round's complete, the same
+complete again, and a complete with the token just used under a new key, which must be
+refused as a stale token or a finished assignment. Every try of every call is recorded
+with its start, end and result; a try that failed without a result is recorded as having
+no result.
+
+The run fails unless all of these hold: the history is linearizable; there was real
+contention (at least 20 assignments and 20 conflicts); some try made after the first
+kill could not reach its replica (UNAVAILABLE without the replica's own message; a
+proposal the replica dropped is UNAVAILABLE too, but says so); the leader changed, as a
+client sees it: some try was answered by a running replica with "the leader changed; the
+proposal's outcome is unknown", which a kill of a follower alone does not cause; at
+least one answer was marked as a retry, and at least one complete was refused for a
+stale token or a finished assignment; no NOT_FOUND came back; no rider stopped for lack
+of an answer; and the run ended before a lease (30 s) could run out.
 
 ### The model
 
@@ -3443,11 +3451,11 @@ check itself took milliseconds, and the whole test process peaked at about 214 M
   `internal/assign`, `if v.Status != Available || v.Version != c.ExpectedVersion {`
   becomes `if v.Status != Available {`, so an assign ignores the expected version.
   Porcupine must answer Illegal.
-- Eleven hand-built illegal histories in `check/linear`'s tests, one per rule: a stale
+- Twelve hand-built illegal histories in `check/linear`'s tests, one per rule: a stale
   version accepted, two winners, an assigned vehicle assigned again, a token not raised,
   a conflict with no reason, a lost write, a retry with another result, a retry not
-  marked, a key applied twice, a completed ride completed again, and a result from
-  before the call that caused it.
+  marked, a key applied twice, a stale token accepted, a completed ride completed again,
+  and a result from before the call that caused it.
 - Merge must not hide a bad history: a retried success whose first try started after
   the vehicle was taken stays illegal.
 
@@ -3457,14 +3465,10 @@ check itself took milliseconds, and the whole test process peaked at about 214 M
   one lasts about 9 s.
 - Offline vehicles, renew, and assignment IDs are not modelled. The fencing token names
   an assignment of a vehicle as well.
-- That a kill hit the leader is argued, not checked: `assignd` on main logs no
-  elections. The failure test, in its own pull request, adds those log lines and kills
-  the leader on purpose.
-- The run must show that the kills hit calls: it fails unless some try made after the
-  first kill could not reach its replica (UNAVAILABLE without the replica's own
-  message; a proposal the replica dropped is UNAVAILABLE too, but says so). It
-  also fails if it lasted as long as a lease, and if a rider stopped for lack of an
-  answer before the end.
+- The run checks that the leader changed, not that a kill caused it: a restarted
+  replica can start an election and win it too. `assignd` on main logs no elections;
+  the failure test, in its own pull request, adds those log lines and kills the leader
+  on purpose.
 - The `Merge` rule for refusals relies on the model's own rules, as noted above: if the
   real service let a refused key succeed later, the history would still be found
   illegal, because the model would refuse it at any point too.
@@ -3509,3 +3513,18 @@ found its replica down (a first version, "no call failed", passed with the kills
 removed, as the planted fault `kills-skipped` showed: tries also fail when a replica
 drops a proposal, and before the replicas listen), if the run lasted as long as a
 lease, on a NOT_FOUND, and when a rider stops early.
+
+### After the fourth review
+
+The fourth review found that nothing checked that the leader changed: the notes argued
+it. A client can see it, because a proposal waiting on a running replica when the
+leader or the term changes is answered "the leader changed; the proposal's outcome is
+unknown", and the run now fails without one such answer after the first kill. A planted
+fault in the replica, which leaves such proposals waiting until their deadline instead,
+is caught by that. It found that invariant 6 had no illegal hand-built history of its
+own: "a stale token accepted" is added, and the model fault that ignores tokens is now
+aimed at it. And it asked that the retry and stale-token counts be required above zero,
+that every planted fault name the failure it must cause, the hand-built ones and the
+model's included, and that the NOT_ACTIVE rule get faults of its own (one in the model,
+one in the service). Every planted fault now has to fail with its own message in each of
+three separate runs, and a crash no longer counts as caught.

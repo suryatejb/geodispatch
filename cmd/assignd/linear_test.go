@@ -20,6 +20,7 @@ import (
 
 	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
 	"github.com/suryatejb/geodispatch/check/linear"
+	"github.com/suryatejb/geodispatch/internal/raftnode"
 )
 
 // Six clients compete for two vehicles on three replicas, as processes on 127.0.0.1,
@@ -63,12 +64,12 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 			compete(t, rec, cs, c, fmt.Sprintf("v%d", v), versions[v], stop)
 		}()
 	}
-	// Leadership moves only when the leader goes, so one of the three kills hits the
-	// leader (unless an election happens on its own in between), and calls in flight
-	// then may be committed with no answer: the retries the model's retry rules are for.
+	// Each replica is killed in turn, so one of the kills is likely to hit the leader,
+	// and calls in flight then may be committed with no answer: the retries the model's
+	// retry rules are for. The run must show that the leader changed (checked below).
 	time.Sleep(1500 * time.Millisecond)
 	rec.mu.Lock()
-	rec.down = 0 // a try before the replicas listen finds one down too: count from here
+	rec.down, rec.changed = 0, 0 // a try before the replicas listen finds one down too: count from here
 	rec.mu.Unlock()
 	for _, r := range rs {
 		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
@@ -136,10 +137,20 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	// can fail without a kill too: a proposal the replica dropped is UNAVAILABLE as
 	// well, but its message is the replica's own.)
 	rec.mu.Lock()
-	down := rec.down
+	down, changed := rec.down, rec.changed
 	rec.mu.Unlock()
 	if down == 0 {
 		t.Fatal("no try found a replica down: the kills hit no call")
+	}
+	// The leader must have changed, as a client sees it: a replica that was running
+	// answered a try that the leader's change or a new term left with no outcome. (A
+	// kill of a follower alone does not do that.)
+	if changed == 0 {
+		t.Fatal("no try saw the leader change: the run did not fail over")
+	}
+	// The rules for retries and for stale tokens must have been exercised.
+	if retried == 0 || stale == 0 {
+		t.Fatalf("%d calls answered as retries and %d completes refused for a stale token or a finished assignment: both must be above zero", retried, stale)
 	}
 	if res == porcupine.Illegal {
 		t.Fatalf("the history is %s: not linearizable", res)
@@ -165,6 +176,9 @@ type calls struct {
 	cs   []linear.Call
 	pick map[int]int // the replica each client last had a result from
 	down int         // tries since the kills began that could not reach their replica
+	// changed counts tries since the kills began that a running replica answered with
+	// "the leader changed; the proposal's outcome is unknown".
+	changed int
 }
 
 func (r *calls) all() []linear.Call {
@@ -219,6 +233,9 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 		r.cs = append(r.cs, c.Call)
 		if st, ok := status.FromError(err); err != nil && ok && st.Code() == codes.Unavailable && !strings.HasPrefix(st.Message(), "raftnode:") {
 			r.down++
+		}
+		if st, ok := status.FromError(err); err != nil && ok && st.Code() == codes.Unavailable && strings.Contains(st.Message(), raftnode.ErrOutcomeUnknown.Error()) {
+			r.changed++
 		}
 		if r.pick == nil {
 			r.pick = map[int]int{}

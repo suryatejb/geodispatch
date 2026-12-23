@@ -135,6 +135,12 @@ func TestIllegalHistories(t *testing.T) {
 			assign(1, "a", 1, 2, 3, ok(2, 1)), complete(1, "c", 1, 4, 5, ok(3, 1)),
 			assign(1, "a", 3, 6, 7, ok(4, 2)),
 		}},
+		{"a stale token accepted: a complete with the last ride's token", []Call{
+			reg(0, 1),
+			assign(1, "a", 1, 2, 3, ok(2, 1)), complete(1, "c", 1, 4, 5, ok(3, 1)),
+			assign(2, "b", 3, 6, 7, ok(4, 2)),
+			complete(1, "c2", 1, 8, 9, ok(5, 2)),
+		}},
 		{"a completed ride completed again with a fresh key", []Call{
 			reg(0, 1),
 			assign(1, "a", 1, 2, 3, ok(2, 1)), complete(1, "c", 1, 4, 5, ok(3, 1)),
