@@ -3907,7 +3907,8 @@ replica had already exited when the first kill was sent, and the test said nothi
 more. Now each call starts at its client's own replica (client 1 at replica 2, and so
 on, two clients to each), and moves on only after an error, so while a replica is down
 the calls of its two clients find it down first. A kill sent to a replica that has
-already exited now fails the test with that replica's output. AFTER_FIX
+already exited now fails the test with that replica's output. The same
+measurement on this pull request's final commit is in its description.
 
 ### Not yet checked
 
