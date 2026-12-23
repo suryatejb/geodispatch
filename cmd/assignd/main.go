@@ -47,7 +47,7 @@ type options struct {
 	peers             string
 	listen            string
 	data, tmpfs       string
-	isNew             bool
+	isNew, batch      bool
 	tick, expireEvery time.Duration
 }
 
@@ -61,6 +61,7 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.BoolVar(&o.isNew, "new", false, "create the group: only at the replica's first start")
 	fs.DurationVar(&o.tick, "tick", 100*time.Millisecond, "Raft's tick; an election takes 10 to 20 ticks")
 	fs.DurationVar(&o.expireEvery, "expire-every", time.Second, "how often the leader ends leases that were not renewed")
+	fs.BoolVar(&o.batch, "batch", true, "propose the writes waiting together in one Raft Ready, sharing one log write and sync; false: one Ready for each")
 	return o
 }
 
@@ -207,7 +208,7 @@ func run(ctx context.Context, o options) int {
 	n, err := raftnode.Start(raftnode.Config{
 		ID: o.id, Peers: ids, New: o.isNew, LogDir: logDir, StateDir: stateDir,
 		FS: logFS(wal.OS{}), Rules: assign.DefaultConfig, Transport: tr,
-		Tick: o.tick, ExpireEvery: o.expireEvery, Logf: logf,
+		Tick: o.tick, ExpireEvery: o.expireEvery, Logf: logf, NoBatch: !o.batch,
 	})
 	if err != nil {
 		logf("%v", err)
@@ -235,7 +236,7 @@ func run(ctx context.Context, o options) int {
 	errs := make(chan error, 2)
 	go func() { errs <- raftSrv.Serve(raftLis) }()
 	go func() { errs <- apiSrv.Serve(apiLis) }()
-	fmt.Printf("assignd: id=%d raft=%s listen=%s\n", o.id, raftLis.Addr(), apiLis.Addr())
+	fmt.Printf("assignd: id=%d raft=%s listen=%s batch=%v\n", o.id, raftLis.Addr(), apiLis.Addr(), o.batch)
 
 	status := 0
 	select {

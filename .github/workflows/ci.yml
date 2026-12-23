@@ -1,7 +1,9 @@
 # GeoDispatch CI: no AWS access and no secrets. The jobs run in parallel.
 #
-#   test      every test without a build tag, with the race detector, then the tests that
-#             need the faultinject tag; a failed or skipped test fails the job
+#   test      every test without a build tag, with the race detector, then the replicas'
+#             tests (internal/raftnode and cmd/assignd) again with proposal batching
+#             off, then the tests that need the faultinject tag, the replicas' ones
+#             (in cmd/assignd) again with batching off; a failed or skipped test fails the job
 #   long      tests built with the "long" tag (slow on small machines), and the assignment
 #             property test and the write-ahead log's crash test at 10,000 sequences;
 #             race detector on, through the same gate
@@ -54,7 +56,7 @@ jobs:
   test:
     name: Tests (race detector)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,8 +64,16 @@ jobs:
       - uses: ./.github/actions/go
       - name: Test, and fail on any skipped test
         run: go test -race -json ./... | go run ./tools/testgate
+      - name: The replicas' tests with proposal batching off, and fail on any skipped test
+        env:
+          GEODISPATCH_TEST_BATCH: "off"
+        run: go test -race -json ./internal/raftnode/... ./cmd/assignd/ | go run ./tools/testgate
       - name: Fault-injection tests (faultinject tag), and fail on any skipped test
         run: go test -race -tags faultinject -run 'LockWait|HeldReadLock|FaultInjection' -json ./... | go run ./tools/testgate
+      - name: The replicas' fault-injection tests with proposal batching off, and fail on any skipped test
+        env:
+          GEODISPATCH_TEST_BATCH: "off"
+        run: go test -race -tags faultinject -run 'FaultInjection' -json ./cmd/assignd/ | go run ./tools/testgate
       - name: Keep the failing inputs, so the failure can be replayed
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
