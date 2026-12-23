@@ -3706,22 +3706,22 @@ found its first try applied and was refused. Three causes, each fixed:
 
 ### Numbers from one run
 
-From a run of the test at the commit that merged main into this branch, on 2026-12-23,
-saved outside the repository: three replica processes on one laptop (WSL, 16 logical
+From a run of the test at the commit that merged main, with #28, into this branch after
+the first CI run's fixes, on 2026-12-23, saved outside the repository: three replica processes on one laptop (WSL, 16 logical
 CPUs, a 20 ms tick), four clients, not a distribution, and nothing of it on AWS.
 
 | | |
 |---|---|
-| Operations recorded / assignments acknowledged / outcomes unknown / refused | 1,409 / 695 / 21 / 0 |
-| The new leader's line, after the kill | 356 ms |
-| The first write answered, after the kill | 370 ms |
-| Every client answered again (write unavailability) | 375 ms (clients: 372, 370, 373, 375 ms) |
-| Longest gap between two answered writes | 369 ms |
-| Snapshots the lagging replica installed | 2 |
+| Operations recorded / assignments acknowledged / outcomes unknown / refused | 1,289 / 633 / 25 / 0 |
+| The new leader's line, after the kill | 324 ms |
+| The first write answered, after the kill | 342 ms |
+| Every client answered again (write unavailability) | 347 ms (clients: 342, 345, 343, 347 ms) |
+| Longest gap between two answered writes | 341 ms |
+| Snapshots the lagging replica installed | 1 |
 | Problems | none |
 
 Each of the three known-bad runs in the same test was flagged with exactly its own
-problems. The election takes most of the outage: 14 ms pass between the new leader's
+problems. The election takes most of the outage: 18 ms pass between the new leader's
 line and the first answered write. A follower starts an election only after hearing
 nothing from a leader for its randomized election timeout, 10 to 20 ticks (200 to 400 ms
 here), so this number moves with the tick and that timeout more than with anything the
