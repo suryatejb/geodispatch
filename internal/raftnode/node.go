@@ -574,8 +574,16 @@ func (n *Node) ready() error {
 		term = hs.GetTerm()
 	}
 	if lead != n.lead || term != n.term {
+		// What the failure test reads to know who led when: every term, every replica
+		// that becomes the leader, and every leader that stops being one.
+		if term != n.term {
+			n.cfg.Logf("replica %d is at term %d", n.cfg.ID, term)
+		}
 		if lead == n.cfg.ID && lead != n.lead {
 			n.cfg.Logf("replica %d is the leader at term %d", n.cfg.ID, term)
+		}
+		if n.lead == n.cfg.ID && lead != n.cfg.ID {
+			n.cfg.Logf("replica %d is no longer the leader at term %d", n.cfg.ID, term)
 		}
 		n.lead, n.term = lead, term
 		for seq, p := range n.waiting {

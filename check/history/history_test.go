@@ -25,7 +25,7 @@ func good() Run {
 		{Kind: "assign", Key: "e", Start: at(1600), End: at(1610), Outcome: OK, Code: "CONFLICT"},
 	}
 	return Run{
-		Ops: ops, Killed: 1, KilledAt: at(1000), LeaderAtKill: 1, TermAtKill: 2, LeaderAfter: 2, TermAfter: 3,
+		Ops: ops, Killed: 1, KilledAt: at(1000), LeaderAtKill: 1, TermAtKill: 2, HighestTermAtKill: 2, LeaderAfter: 2, TermAfter: 3,
 		Lagging: 3, LaggingInstalls: 1, ReadBackLeader: 3,
 		ReadBack: map[string]Op{
 			"a": {Outcome: OK, Code: "OK", AssignmentID: "x1", Token: 1, Retried: true, Current: "x1", CurrentState: "COMPLETED"},
@@ -47,6 +47,18 @@ func TestAGoodRunPasses(t *testing.T) {
 	}
 	if r.LongestGap != 890*time.Millisecond { // from the assign at 10 to the complete at 900
 		t.Errorf("longest gap %v, want 890ms", r.LongestGap)
+	}
+}
+
+// Only a write that got a result ends the outage: one with no result, or refused, does
+// not, even when it started after the kill.
+func TestOnlyAnAnsweredWriteEndsTheOutage(t *testing.T) {
+	for _, o := range []Outcome{Unknown, Failed} {
+		run := good()
+		run.Ops = append(run.Ops, Op{Kind: "assign", Key: "z", Start: at(1050), End: at(1060), Outcome: o})
+		if r := Check(run); r.Unavailable != 400*time.Millisecond {
+			t.Errorf("with a write %v at 1,050 ms: unavailable %v, want 400ms", o, r.Unavailable)
+		}
 	}
 }
 
@@ -74,6 +86,10 @@ func TestKnownBadRunsAreFlagged(t *testing.T) {
 		{"no leader after the kill", func(r *Run) { r.LeaderAfter = 0 }, "no new leader after the kill"},
 		{"a follower killed, the old leader re-elected", func(r *Run) { r.Killed, r.LeaderAfter = 3, 1 }, "no new leader after the kill"},
 		{"no leader known at the kill", func(r *Run) { r.LeaderAtKill = 0 }, "no replica was known to lead"},
+		{"an election begun before the kill", func(r *Run) { r.HighestTermAtKill = 3 }, "an election at term 3 had begun before the kill"},
+		{"the leader stepped down before the kill", func(r *Run) { r.LeaderSteppedDown = true }, "replica 1 had stopped leading before the kill"},
+		{"a read-back refused", func(r *Run) { rb := r.ReadBack["d"]; rb.Code = "CONFLICT"; r.ReadBack["d"] = rb }, "the acknowledged assign d"},
+		{"a success with no assignment", func(r *Run) { r.Ops[4].AssignmentID = "" }, "the assign d succeeded with no assignment"},
 		{"another assignment, same token", func(r *Run) { rb := r.ReadBack["d"]; rb.AssignmentID = "x9"; r.ReadBack["d"] = rb }, "the acknowledged assign d"},
 		{"the assignment itself gone", func(r *Run) { rb := r.ReadBack["d"]; rb.Current = ""; r.ReadBack["d"] = rb }, "its assignment x2 is gone"},
 		{"a completion lost", func(r *Run) { rb := r.ReadBack["a"]; rb.CurrentState = "ACTIVE"; r.ReadBack["a"] = rb }, "complete of assignment x1 was lost"},

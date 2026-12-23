@@ -83,6 +83,11 @@ type Run struct {
 	KilledAt     time.Time
 	LeaderAtKill uint64
 	TermAtKill   uint64
+	// HighestTermAtKill is the highest term any replica logged before the kill, and
+	// LeaderSteppedDown says the leader logged that it stopped leading before it.
+	// Either means the replica taken for the leader may not have been leading.
+	HighestTermAtKill uint64
+	LeaderSteppedDown bool
 	// The leader with the highest term once the run is over.
 	LeaderAfter uint64
 	TermAfter   uint64
@@ -124,6 +129,12 @@ func Check(run Run) Report {
 		problem("no replica was known to lead when replica %d was killed", run.Killed)
 	case run.Killed != run.LeaderAtKill:
 		problem("the leader was not killed: replica %d was, and replica %d led at term %d", run.Killed, run.LeaderAtKill, run.TermAtKill)
+	}
+	if run.HighestTermAtKill > run.TermAtKill {
+		problem("an election at term %d had begun before the kill, past the leader's term %d", run.HighestTermAtKill, run.TermAtKill)
+	}
+	if run.LeaderSteppedDown {
+		problem("replica %d had stopped leading before the kill", run.LeaderAtKill)
 	}
 	// Apart from which replica the test meant to kill: the cluster must have elected
 	// another leader, at a higher term, after the kill.
@@ -169,6 +180,9 @@ func Check(run Run) Report {
 		case Failed:
 			r.Failed++
 		}
+		if op.Kind == "assign" && op.Outcome == OK && op.Code == "OK" && op.AssignmentID == "" {
+			problem("the assign %s succeeded with no assignment", op.Key)
+		}
 		if !op.Acknowledged() {
 			continue
 		}
@@ -177,7 +191,7 @@ func Check(run Run) Report {
 		switch {
 		case !ok:
 			problem("the acknowledged assign %s was not read back", op.Key)
-		case rb.Outcome != OK || !rb.Retried || rb.AssignmentID != op.AssignmentID || rb.Token != op.Token:
+		case rb.Outcome != OK || rb.Code != "OK" || !rb.Retried || rb.AssignmentID != op.AssignmentID || rb.Token != op.Token:
 			problem("the acknowledged assign %s (assignment %s, token %d) was lost: sent again, it gave %+v", op.Key, op.AssignmentID, op.Token, rb)
 		case rb.Current != op.AssignmentID:
 			problem("the acknowledged assign %s: its assignment %s is gone (now %q)", op.Key, op.AssignmentID, rb.Current)

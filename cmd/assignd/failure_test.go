@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,9 +53,16 @@ func TestFailureLeaderKilledUnderLoad(t *testing.T) {
 			if c.want == nil && len(rep.Problems) != 0 {
 				t.Fatalf("problems: %q", rep.Problems)
 			}
+			// A known-bad run must be flagged with exactly its own problems: flagged for
+			// another reason as well, it would show nothing about these checks.
 			for _, w := range c.want {
 				if !strings.Contains(strings.Join(rep.Problems, "\n"), w) {
 					t.Errorf("the known-bad run was not flagged with %q: problems %q", w, rep.Problems)
+				}
+			}
+			for _, p := range rep.Problems {
+				if !slices.ContainsFunc(c.want, func(w string) bool { return strings.Contains(p, w) }) {
+					t.Errorf("the run was also flagged with %q", p)
 				}
 			}
 		})
@@ -90,6 +98,34 @@ func leaderBetween(t *testing.T, rs []*replica, from, to time.Time) (id, term ui
 		}
 	}
 	return id, term
+}
+
+var termLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is at term (\d+)`)
+
+var stepDownLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is no longer the leader at term (\d+)`)
+
+// logged returns, for the lines of rs that match re, the time each was logged, its
+// replica and its term.
+func logged(t *testing.T, rs []*replica, re *regexp.Regexp) (lines []struct {
+	at       time.Time
+	id, term uint64
+}) {
+	t.Helper()
+	for _, r := range rs {
+		for _, m := range re.FindAllStringSubmatch(r.out.String(), -1) {
+			at, err := time.ParseInLocation("2006/01/02 15:04:05.000000", m[1], time.Local)
+			id, err1 := strconv.ParseUint(m[2], 10, 64)
+			tm, err2 := strconv.ParseUint(m[3], 10, 64)
+			if err != nil || err1 != nil || err2 != nil {
+				t.Fatalf("replica %d: %q", r.id, m[0])
+			}
+			lines = append(lines, struct {
+				at       time.Time
+				id, term uint64
+			}{at, id, tm})
+		}
+	}
+	return lines
 }
 
 // leaderNow is the replica with the highest term among every leadership line so far.
@@ -318,6 +354,18 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	// Taken after the signal: once it is sent, the process does not run again, so no
 	// write it answers can end the outage.
 	run.Killed, run.KilledAt = victim.id, time.Now()
+	// Was the leader still leading? No replica may have logged a higher term, and the
+	// leader must not have logged stepping down, before the kill.
+	for _, l := range logged(t, rs, termLine) {
+		if l.at.Before(run.KilledAt) && l.term > run.HighestTermAtKill {
+			run.HighestTermAtKill = l.term
+		}
+	}
+	for _, l := range logged(t, rs, stepDownLine) {
+		if l.id == run.LeaderAtKill && l.term >= run.TermAtKill && l.at.Before(run.KilledAt) {
+			run.LeaderSteppedDown = true
+		}
+	}
 	victim.wait(t, 5*time.Second)
 	time.Sleep(2 * time.Second)
 	close(stop)
@@ -344,7 +392,10 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	third.wait(t, 5*time.Second)
 	victim.start(t, flags...)
 
-	// Every acknowledged assignment, sent again with its key.
+	// Every acknowledged assignment, sent again with its key, to the lagging replica
+	// only: a replica answers with the result of applying the command on its own state
+	// machine, so these answers come from the state it built from its snapshot.
+	lagClient := lag.client(t)
 	run.ReadBack = map[string]history.Op{}
 	for _, op := range run.Ops {
 		if !op.Acknowledged() {
@@ -352,13 +403,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		}
 		v, _ := s.reqs.Load(op.Key)
 		req := v.(*geov1.AssignRequest)
-		res := retry(t, func(ctx context.Context) (*geov1.AssignResponse, error) {
-			r, err := s.client().Assign(ctx, req)
-			if err != nil {
-				s.rotate()
-			}
-			return r, err
-		})
+		res := retry(t, func(ctx context.Context) (*geov1.AssignResponse, error) { return lagClient.Assign(ctx, req) })
 		run.ReadBack[op.Key] = resultOp(history.Op{Kind: "assign", Key: op.Key, Outcome: history.OK}, res.GetResult())
 	}
 	// Who served it: the highest term logged by the two replicas running. The lagging
@@ -389,8 +434,18 @@ func saveReport(t *testing.T, name string, run history.Run, rep history.Report) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(dir, strings.NewReplacer(" ", "-", ":", "").Replace(name)+".json")
-	if err := os.WriteFile(file, b, 0o644); err != nil {
+	base := filepath.Join(dir, strings.NewReplacer(" ", "-", ":", "").Replace(name))
+	if err := os.WriteFile(base+".json", b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Every operation, in milliseconds from the kill: what a failover chart is drawn from.
+	var csv strings.Builder
+	csv.WriteString("client,kind,key,start_ms,end_ms,outcome,code\n")
+	ms := func(at time.Time) float64 { return float64(at.Sub(run.KilledAt).Microseconds()) / 1000 }
+	for _, op := range run.Ops {
+		fmt.Fprintf(&csv, "%d,%s,%s,%.3f,%.3f,%d,%s\n", op.Client, op.Kind, op.Key, ms(op.Start), ms(op.End), op.Outcome, op.Code)
+	}
+	if err := os.WriteFile(base+".csv", []byte(csv.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

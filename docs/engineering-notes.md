@@ -3379,7 +3379,8 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
 1. Three `assignd` processes on 127.0.0.1, with `-snapshot-every 20 -keep-entries 5`, so
    the log is compacted often.
 2. The leader is found from the replicas' own log lines ("replica N is the leader at
-   term T", with the time each was logged; the highest term wins). One follower is
+   term T", with the time each was logged; the highest term wins). Replicas also log
+   every term they reach and every time a leader stops leading. One follower is
    stopped: it will lag behind.
 3. Four clients run assign and complete cycles, each on its own vehicle, and every call
    is recorded with its start, end and outcome. A call whose outcome is not known
@@ -3390,13 +3391,15 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
    log, so the follower must install a snapshot; the test waits for its "installed a
    snapshot" line, with the leader still running.
 5. With all three replicas running, the leader is killed with SIGKILL, and the load
-   goes on for 2 s. The two replicas left are a majority, so the time until writes are
+   goes on for 2 s. The kill counts only if no replica had logged a term above the
+   leader's, and the leader had not logged stepping down, before it. The two replicas left are a majority, so the time until writes are
    answered again is the failover itself.
 6. The load stops. The third replica is killed, and the killed leader comes back from
    its disk. Every write committed after the kill was on both replicas left, so only
-   the lagging replica holds them all: it must win the election, and it then serves the
-   read-back on the state it built from its snapshot. Installing a snapshot is not
-   enough: the state it built must be right.
+   the lagging replica holds them all, and it must win the election. The read-back is
+   sent to the lagging replica alone: a replica answers with the result of applying the
+   command on its own state machine, so the answers come from the state it built from
+   its snapshot. Installing a snapshot is not enough: the state it built must be right.
 7. Every acknowledged assign is sent again, exactly as it was. It must come back as a
    retry of the same assignment, with the same fencing token; the assignment it names
    must still exist; and where the client's complete was acknowledged, it must be
@@ -3404,11 +3407,13 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
    assignment back.
 
 `check/history.Check` then reports a problem for each of these: no replica killed; no
-leader known at the kill; the replica killed was not the leader; no leader logged after
+leader known at the kill; the replica killed was not the leader; an election begun, or
+the leader stepped down, before the kill; no leader logged after
 the kill at a higher term, other than the killed one and the one before (checked apart
 from which replica the test meant to kill); no replica left behind; the lagging replica
 caught up without a snapshot; the read-back served by a replica other than the lagging
-one; an acknowledged assign not read back, read back different, or its assignment gone;
+one; an assign that succeeded with no assignment; an acknowledged assign not read back,
+read back refused or different, or its assignment gone;
 an acknowledged complete lost; a complete refused; any call refused with an error; no
 write answered after the kill; nothing acknowledged at all (a run that checked
 nothing).
@@ -3420,10 +3425,16 @@ gap between two answered writes over the whole run is reported beside it.
 ### Known-bad runs, run for real
 
 The test also runs two real runs that must fail the checks, and passes only if each is
-flagged with the right problem:
+flagged with exactly its own problems, and no other:
 
-- the kill hits the other follower, so the leader is never killed;
-- `-snapshot-every 1000000`, so the lagging replica catches up from the log.
+- the kill hits the other follower, so the leader is never killed ("the leader was not
+  killed" and "no new leader after the kill");
+- `-snapshot-every 1000000`, so the lagging replica catches up from the log ("caught up
+  without installing a snapshot").
+
+Each run saves, where `GEODISPATCH_FAILURE_OUT` names, a summary (JSON) and every
+operation with its start and end in milliseconds from the kill (CSV): what a failover
+chart is drawn from.
 
 `check/history` has its own unit tests: a good run, and one known-bad run for each
 check.
@@ -3447,6 +3458,13 @@ check.
 - A restarted replica reuses its old 127.0.0.1 ports. If another process takes one in
   the meantime, the restart fails and so does the test (a false failure, never a false
   pass). `TestThreeReplicas` has the same exposure.
+- Log times are local wall-clock times, compared with the test's own clock. A clock
+  step during the run (the host waking from sleep, a daylight-saving change) could put
+  a line on the wrong side of the kill: a false failure or, in principle, a wrong
+  leader; it has not happened in the runs so far.
+- That the lagging replica caught up before the kill is not checked directly; it
+  follows from the read-back, which needs it to hold every write committed after the
+  kill.
 
 ### After the first review
 
@@ -3457,3 +3475,14 @@ replica catch up before the kill, and kills the leader with all three running. T
 review also found that "the leader was killed" compared two values the test set itself;
 the leaders are now taken from the replicas' timestamped log lines, and the new-leader
 check stands apart from it. Several checks gained known-bad cases of their own.
+
+### After the second review
+
+The second review found that the read-back went to all three replicas in turn, so some
+of it was answered by the killed leader's own state, rebuilt from its disk, and not by
+the lagging replica's: it now goes to the lagging replica alone. It found that the
+replica taken for the leader could already have stepped down, with an election under
+way and nothing logged; replicas now log every term change and every step-down, and the
+kill is checked against both. Known-bad runs must now be flagged with exactly their own
+problems. A read-back must also answer OK, and an assign that succeeds without an
+assignment is a problem.
