@@ -78,9 +78,10 @@ func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return 
 // outgoing connections take their source ports from it too: after the test closes its
 // listener, any connection on the machine (the tests' own gRPC clients among them) can
 // take the port before the replica binds it, and the replica then cannot listen and
-// exits at once. Below the range, only another listener can take it. A port is never
-// handed out twice by one test process: the replicas of a group bind theirs only once
-// all are chosen. A port is taken back when the test that asked for it ends.
+// exits at once. Below the range, only another listener can take it. A port is not
+// handed out again while the test that asked for it runs (the replicas of a group bind
+// theirs only once all are chosen); it is taken back when that test ends. So t must be
+// the test whose replicas use the address, not a subtest that ends before them.
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	low := ephemeralLow(t)
@@ -111,7 +112,7 @@ func freeAddr(t *testing.T) string {
 	return ""
 }
 
-// handedOut are the ports freeAddr has returned in this process.
+// handedOut are the ports freeAddr has returned in this process and not yet taken back.
 var handedOut = struct {
 	mu    sync.Mutex
 	ports map[int]bool
@@ -633,5 +634,27 @@ func TestReplicaPortsAreBelowTheEphemeralRange(t *testing.T) {
 			t.Fatalf("freeAddr gave port %d twice", port)
 		}
 		seen[port] = true
+	}
+}
+
+// A port is held while the test that asked for it runs, and taken back when it ends.
+func TestReplicaPortsAreTakenBackWhenTheTestEnds(t *testing.T) {
+	var port int
+	held := func() bool {
+		handedOut.mu.Lock()
+		defer handedOut.mu.Unlock()
+		return handedOut.ports[port]
+	}
+	t.Run("asks", func(t *testing.T) {
+		_, p, err := net.SplitHostPort(freeAddr(t))
+		if port, err = strconv.Atoi(p); err != nil {
+			t.Fatal(err)
+		}
+		if !held() {
+			t.Fatalf("port %d is not held while its test runs", port)
+		}
+	})
+	if held() {
+		t.Fatalf("port %d is still held after its test ended", port)
 	}
 }

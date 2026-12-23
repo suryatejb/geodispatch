@@ -3833,7 +3833,8 @@ has handed out in this process and not yet taken back (it takes a port back when
 test that asked for it ends), checks that it can listen on it, and closes it. Below
 the range, no outgoing connection takes a port, so only another listener can: some
 other program on the machine binding that port in the moment between the check and the
-replica's start (the ports of a group stay unbound until the replicas bind them). On a
+replica's start (the ports of a group stay unbound from their choice until the replicas
+bind them). On a
 machine whose ephemeral range starts below 11,000, every replica test fails, on
 purpose: the tests have no ports to use there, and a skipped test fails CI anyway. In
 `TestThreeReplicas`, a kill sent to a replica that has already exited now fails with how
@@ -3843,9 +3844,11 @@ replica's output), so if it happens again its cause is shown.
 - `TestReplicaPortsAreBelowTheEphemeralRange`: 1,000 addresses from `freeAddr`, each
   port from 10,000 to just below the range, which the test reads itself (not through
   the function `freeAddr` uses), and no port twice.
+- `TestReplicaPortsAreTakenBackWhenTheTestEnds`: a port asked for in a subtest is held
+  while the subtest runs, and free again once it ends.
 - Planted faults, each run three times from a clean clone, each run having to fail
   with the fault's message: `freeAddr` back on port 0, the range's end read in place
-  of its start, and the ports already handed out not skipped. Their results are in the
-  pull request's description.
+  of its start, the ports already handed out not skipped, and the ports never taken
+  back. Their results are in the pull request's description.
 - Not shown: that this was the cause of the two failures. If a replica exits early
   again, its output will say why.
