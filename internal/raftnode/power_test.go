@@ -197,6 +197,13 @@ func (f *powerFS) restore() (lost int64, removed int, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for name := range f.fresh {
+		// A file made since its directory was last synced is gone after the cut, and so
+		// is what was written to it: those bytes were unsynced too.
+		info, err := os.Stat(name)
+		if err != nil {
+			return lost, removed, err
+		}
+		lost += info.Size()
 		if err := os.Remove(name); err != nil {
 			return lost, removed, err
 		}
@@ -295,7 +302,7 @@ func powerCut(t *testing.T, snapshotEvery uint64) {
 		lost, removed = lost+l, removed+r
 	}
 	sw.off.Store(false)
-	t.Logf("%d updates acknowledged; the cut lost %d unsynced bytes and %d files", len(survivors), lost, removed)
+	t.Logf("%d updates acknowledged; the cut lost %d unsynced bytes, counting %d files made since their directory was synced", len(survivors), lost, removed)
 	if lost == 0 {
 		t.Fatal("the cut lost nothing: it did not land where data was unsynced")
 	}
