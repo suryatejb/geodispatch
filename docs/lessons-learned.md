@@ -282,18 +282,22 @@ drafts of these documents. From the first pull request of Phase 0 on, each was m
 after an automated review and a fixed merge gate (CI green, a check of the outline's
 requirements, a planted fault for every new check, and an independent automated review),
 without review by me. The outline says that the core distributed-systems code is written
-by hand; the code that falls under that so far is listed in each pull request. In Phase 1,
-that is the assignment state machine (`internal/assign`) and the replication code: the
+by hand; the code that falls under that so far is listed in each pull request. In Phase
+1, that is the assignment state machine (`internal/assign`) and the replication code: the
 replica's write-ahead log (`internal/raftnode/wal`), the boot-ID marker that keeps it
-closed after a failed write (`internal/raftnode/bootmark`), Raft's storage on the
-log, the replica's loop, the transport between replicas and its snapshots and
-compaction (`internal/raftnode`), and the replica's process (`cmd/assignd`). An AI tool
-wrote all of them. It also wrote the Phase 1 checks, in pull requests still open on
-2026-12-23: the failure test and its checks (`check/history`, #21), the Porcupine model
-(`check/linear`, #22) and the TLA+ model (`spec/Assign.tla`, #23). I decided on
-2026-12-23 that these are not the outline's hand-written simulation harness, which
-belongs to Phase 4. Whether `internal/assign` is kept as it is, although an AI tool
-wrote it, is still my decision to make.
+closed after a failed write (`internal/raftnode/bootmark`), Raft's storage on the log,
+the replica's loop, the transport between replicas and its snapshots and compaction
+(`internal/raftnode`), and the replica's process (`cmd/assignd`). An AI tool wrote all of
+them, and the fix to the replica's loop for a write waiting on a replica that installs a
+snapshot (#28). In pull requests still open when the day session of 2026-12-23 stopped,
+it also wrote more of that replication code: proposal batching with a switch to turn it
+off (`internal/raftnode` and `cmd/assignd`, #29), and the replica's measures of its
+commits and snapshots (`internal/raftnode` and `cmd/assignd`, #30). It also wrote the
+Phase 1 checks: the Porcupine model (`check/linear`, #22, merged), and, open when that
+session stopped, the failure test and its checks (`check/history`, #21) and the TLA+
+model (`spec/Assign.tla`, #23). I decided on 2026-12-23 that these are not the outline's
+hand-written simulation harness, which belongs to Phase 4. Whether `internal/assign` is
+kept as it is, although an AI tool wrote it, is still my decision to make.
 
 ## What I'd do next
 

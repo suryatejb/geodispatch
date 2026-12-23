@@ -3810,6 +3810,104 @@ counts comes when the leader or the term changes, and a restarted follower that 
 an election changes the term. The check and these notes now say "the leader or the
 term".
 
+## 2026-12-23: replica test ports below the ephemeral range
+
+An AI tool wrote this, and I have not reviewed it.
+
+Twice in one day, a replica test failed with "os: process already finished": a replica
+had exited before the test killed it, about a second after it started. Once was in a
+run of the Porcupine check that the AI tool made on my laptop with batching off
+(`2026-12-23/lin-kills-after-258188d`), and once in CI's race job on pull request #29
+(`TestThreeReplicas`). Neither run printed the replica's output, so the cause is not
+shown. The likely one is the way the tests chose ports. `freeAddr` listened on port 0,
+took the port the kernel gave, and closed it, for the replica to bind later. Port 0 is
+served from the ephemeral range (32768 to 60999 on Linux by default), and outgoing
+connections take their source ports from the same range. In the moment between the
+close and the replica's bind, any connection on the machine, the tests' own gRPC
+clients among them, can take that port; the replica then cannot listen, and exits at
+once.
+
+Now `freeAddr` picks a random port from 10,000 up to the start of the machine's
+ephemeral range (read from `/proc/sys/net/ipv4/ip_local_port_range`), skipping any it
+has handed out in this process and not yet taken back (it takes a port back when the
+test that asked for it ends), checks that it can listen on it, and closes it. Below
+the range, no outgoing connection takes a port, so only another listener can: some
+other program on the machine binding that port in the moment between the check and the
+replica's start (the ports of a group stay unbound from their choice until the replicas
+bind them). On a
+machine whose ephemeral range starts below 11,000, every replica test fails, on
+purpose: the tests have no ports to use there, and a skipped test fails CI anyway. In
+`TestThreeReplicas`, a kill sent to a replica that has already exited now fails with how
+that replica exited and all it printed (in #29, the Porcupine check's kill prints the
+replica's output), so if it happens again its cause is shown.
+
+- `TestReplicaPortsAreBelowTheEphemeralRange`: 1,000 addresses from `freeAddr`, each
+  port from 10,000 to just below the range, which the test reads itself (not through
+  the function `freeAddr` uses), and no port twice.
+- `TestReplicaPortsAreTakenBackWhenTheTestEnds`: a port asked for in a subtest is held
+  while the subtest runs, and free again once it ends.
+- Planted faults, each run three times from a clean clone, each run having to fail
+  with the fault's message: `freeAddr` back on port 0, the range's end read in place
+  of its start, the ports already handed out not skipped, and the ports never taken
+  back. Their results are in the pull request's description.
+- Not shown: that this was the cause of the two failures. If a replica exits early
+  again, its output will say why.
+
+## 2026-12-23: where Phase 1 stands, day
+
+An AI tool did this day's work while I was away, and I have not reviewed it. The session
+was planned for ten hours; it stopped after about five, at about 10:40 UTC, at the
+tool's usage limit. The AI tool wrote this entry afterwards, in the next session.
+
+Merged into main since "where Phase 1 stands, night", each after automated review
+without my review: the night's notes (#24); a retry after the heal in the rejoin test
+(#27); a fix to the replica, found by the failure test, so that a write waiting on a
+replica that installs a snapshot is answered (#28); and the Porcupine check (#22). A
+throwaway pull request (#26) showed that the commit-email check refuses a commit with
+another address; it was closed unmerged, as planned.
+
+Open, not merged, when the session stopped:
+
+- **#25 (using less of GitHub Actions) and #30 (the replica's commit and snapshot
+  metrics).** The fourth review round of each, the last my rule allows, found one
+  should-fix item. Each was answered (#25 in a2dafc3, #30 in c8a594b), but no review had
+  seen those answers.
+- **#31 (replica test ports below the ephemeral range).** Its fourth round found no
+  blocker or should-fix item; a lint fix for CI came after it, and no review had seen
+  that fix.
+- **#32, the assignment load generator.** Its first review found seven should-fix items;
+  all were answered, and the second review had not finished when the session stopped. On
+  commit 9a81869, 22 of its 25 planted faults were counted as caught. For each of the
+  other 3, the test failed in all 3 of its runs, but with a message other than the one
+  the fault expected, and those expected messages were the ones in error. Until they are
+  corrected and the faults run again, the 3 don't count as caught.
+- **#21, the failure test** (draft). In the run saved from commit 0b4c9f5, writes were
+  unavailable for 347 ms after the leader was killed, and the new leader was elected
+  after 324 ms. For each client, the test takes the time from the kill to the end of its
+  first write that was started after the kill and answered with a result. Unavailable
+  (347 ms) is the longest of these, the time until every client could write again. The
+  shortest, the first answered write, was 342 ms. The election is the time from the kill
+  to the new leader's first leadership line: the kill and the writes are timed by the
+  test, and the line carries the time the replica wrote it, so the election time comes
+  from two processes reading one machine's clock; the write times come from the test
+  alone. The test's checks, including that no acknowledged assignment was lost, found no
+  problem, and the lagging replica caught up from one snapshot. That is one run of three
+  replica processes on one laptop, not a distribution, and nothing of it ran on AWS. On
+  the CI runner the test fails: in one run there, by the test's own report in its CI
+  log, 2,000 writes took 42.5 s, and a write's tries ended with "proposal dropped (no
+  leader?)". That one run does not show why those writes took so long or why proposals
+  were dropped. CI stayed red after two fix attempts, so it is not merged. I count that
+  as a liveness problem to find before the test is sized to the machine.
+- **#23, the TLA+ model** (draft), now with the settling step. I allowed it two review
+  rounds beyond the usual four. The sixth and last found one should-fix item, still
+  open: the notes' claim that "StaleClients changes nothing in the settling
+  configurations" is not supported by a TLC run.
+- **#29, batching with a switch to turn it off** (draft). My condition for merging it is
+  that the failure test passes in both modes, which needs #21 on main.
+
+Not done: the Phase 1 measurements. They need batching, the metrics and the load
+generator on main first, since I measure only from main.
+
 ## 2026-12-23: an assignment load generator
 
 An AI tool wrote this, and I have not reviewed it.
