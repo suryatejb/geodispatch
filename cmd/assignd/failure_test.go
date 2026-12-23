@@ -75,7 +75,7 @@ type failureMode struct {
 }
 
 // A leadership line, with the time the replica logged it (log.Lmicroseconds).
-var leaderLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is the leader at term (\d+)`)
+var leaderLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is the leader at term (\d+)\n`)
 
 // leaderBetween returns the replica with the highest term among the leadership lines
 // that rs logged after from and before to, and that term; 0, 0 if there are none.
@@ -100,9 +100,9 @@ func leaderBetween(t *testing.T, rs []*replica, from, to time.Time) (id, term ui
 	return id, term
 }
 
-var termLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is at term (\d+)`)
+var termLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is at term (\d+)\n`)
 
-var stepDownLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is no longer the leader at term (\d+)`)
+var stepDownLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is no longer the leader at term (\d+)\n`)
 
 // logged returns, for the lines of rs that match re, the time each was logged, its
 // replica and its term.
@@ -332,6 +332,15 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		waitFor(t, "the lagging replica's snapshot", 20*time.Second, func() bool { return installed() > 0 })
 	}
 	time.Sleep(500 * time.Millisecond)
+	// The lagging replica has caught up: it answers a write, which it does only once it
+	// has applied that write's entry, and every entry before it, on its own state.
+	lagClient := lag.client(t)
+	spare := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
+		return lagClient.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "spare", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
+	})
+	if spare.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK {
+		t.Fatalf("the lagging replica's write before the kill: %v", spare)
+	}
 
 	// All three run. The leader is killed: in the known-bad run, the follower that
 	// did not lag instead.
@@ -354,6 +363,18 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	// Taken after the signal: once it is sent, the process does not run again, so no
 	// write it answers can end the outage.
 	run.Killed, run.KilledAt = victim.id, time.Now()
+	victim.wait(t, 5*time.Second)
+	time.Sleep(2 * time.Second)
+	close(stop)
+	wg.Wait()
+	// The log lines are read only now: a line logged just before the kill may still have
+	// been on its way through the pipe at the kill. The victim's output is complete once
+	// it has exited, and the others have had seconds to arrive. The leader before the
+	// kill is read again: if a newer one shows up, the run is judged against it, and the
+	// check that the leader was killed fails.
+	if id, term := leaderBetween(t, rs, time.Time{}, run.KilledAt); id != run.LeaderAtKill || term != run.TermAtKill {
+		run.LeaderAtKill, run.TermAtKill = id, term
+	}
 	// Was the leader still leading? No replica may have logged a higher term, and the
 	// leader must not have logged stepping down, before the kill.
 	for _, l := range logged(t, rs, termLine) {
@@ -366,10 +387,6 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 			run.LeaderSteppedDown = true
 		}
 	}
-	victim.wait(t, 5*time.Second)
-	time.Sleep(2 * time.Second)
-	close(stop)
-	wg.Wait()
 	run.LaggingInstalls = installed()
 	// A leadership line after the kill, from any replica: the new leader.
 	run.LeaderAfter, run.TermAfter = leaderBetween(t, rs, run.KilledAt, time.Now().Add(time.Second))
@@ -395,7 +412,6 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	// Every acknowledged assignment, sent again with its key, to the lagging replica
 	// only: a replica answers with the result of applying the command on its own state
 	// machine, so these answers come from the state it built from its snapshot.
-	lagClient := lag.client(t)
 	run.ReadBack = map[string]history.Op{}
 	for _, op := range run.Ops {
 		if !op.Acknowledged() {
@@ -460,6 +476,7 @@ func TestStepDownIsLogged(t *testing.T) {
 	}
 	waitFor(t, "a leader", 15*time.Second, func() bool { id, _ := leaderNow(t, rs); return id != 0 })
 	lead, term := leaderNow(t, rs)
+	before := time.Now()
 	for _, r := range rs {
 		if r.id != lead {
 			if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
@@ -470,7 +487,7 @@ func TestStepDownIsLogged(t *testing.T) {
 	}
 	waitFor(t, "the leader's step-down line", 10*time.Second, func() bool {
 		for _, l := range logged(t, rs[lead-1:lead], stepDownLine) {
-			if l.id == lead && l.term >= term {
+			if l.id == lead && l.term >= term && l.at.After(before) {
 				return true
 			}
 		}

@@ -3389,7 +3389,8 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
    refused with any other error stops its client, and the checks report it.
 4. After 1.5 s of load, the stopped follower restarts. The leader has compacted its
    log, so the follower must install a snapshot; the test waits for its "installed a
-   snapshot" line, with the leader still running.
+   snapshot" line, with the leader still running, and then for it to answer a write
+   itself, which it does only once it has applied that write and everything before it.
 5. With all three replicas running, the leader is killed with SIGKILL, and the load
    goes on for 2 s. The kill counts only if no replica had logged a term above the
    leader's, and the leader had not logged stepping down, before it. The two replicas left are a majority, so the time until writes are
@@ -3407,8 +3408,9 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
    assignment back.
 
 `check/history.Check` then reports a problem for each of these: no replica killed; no
-leader known at the kill; the replica killed was not the leader; an election begun, or
-the leader stepped down, before the kill; no leader logged after
+leader known at the kill; the replica killed was not the leader; the term lines missing;
+an election begun, or the leader stepped down, before the kill; no write in flight at the
+kill and none answered in the 200 ms before it (the kill was not under load); no leader logged after
 the kill at a higher term, other than the killed one and the one before (checked apart
 from which replica the test meant to kill); no replica left behind; the lagging replica
 caught up without a snapshot; the read-back served by a replica other than the lagging
@@ -3441,8 +3443,8 @@ check.
 
 ### For this, the replica gained
 
-- two log lines in `internal/raftnode`: when a replica becomes the leader, and when it
-  installs a snapshot;
+- four log lines in `internal/raftnode`: when a replica reaches a new term, becomes the
+  leader, stops being the leader, and installs a snapshot;
 - two `assignd` flags, `-snapshot-every` and `-keep-entries`, passed to the replica's
   config (0 keeps the defaults).
 
@@ -3462,9 +3464,6 @@ check.
   step during the run (the host waking from sleep, a daylight-saving change) could put
   a line on the wrong side of the kill: a false failure or, in principle, a wrong
   leader; it has not happened in the runs so far.
-- That the lagging replica caught up before the kill is not checked directly; it
-  follows from the read-back, which needs it to hold every write committed after the
-  kill.
 
 ### After the first review
 
@@ -3488,3 +3487,13 @@ lines are a problem of their own, and `TestStepDownIsLogged` kills both follower
 leader and requires its step-down line. Known-bad runs must now be flagged with exactly their own
 problems. A read-back must also answer OK, and an assign that succeeds without an
 assignment is a problem.
+
+### After the third review
+
+The third review found that the term and step-down lines were read right after the
+kill, while a line logged just before it could still be in the pipe from the replica:
+they are now read after the victim has exited and the load has stopped, and the leader
+before the kill is read again then. It found that nothing required the kill to happen
+under load: a write must now be in flight at the kill, or answered in the 200 ms before
+it. And it found that "the lagging replica caught up before the kill" was claimed, not
+checked: the lagging replica must now answer a write itself before the kill.

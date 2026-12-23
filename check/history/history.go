@@ -113,8 +113,15 @@ type Report struct {
 	// LongestGap is the longest time between the ends of two consecutive writes
 	// answered with a result (any code), over the whole run.
 	LongestGap time.Duration
-	Problems   []string
+	// SinceLastWrite is the time from the last write answered before the kill to the
+	// kill.
+	SinceLastWrite time.Duration
+	Problems       []string
 }
+
+// LoadWindow is how recently before the kill a write must have been answered, if none
+// was in flight at the kill, for the kill to count as under load.
+const LoadWindow = 200 * time.Millisecond
 
 // Check checks a run.
 func Check(run Run) Report {
@@ -200,6 +207,25 @@ func Check(run Run) Report {
 			problem("the acknowledged assign %s: its assignment %s is gone (now %q)", op.Key, op.AssignmentID, rb.Current)
 		case completed[op.AssignmentID] && rb.CurrentState != "COMPLETED":
 			problem("the acknowledged complete of assignment %s was lost: it is %s", op.AssignmentID, rb.CurrentState)
+		}
+	}
+	// Under load: a write was in flight at the kill, or one was answered just before it.
+	if !run.KilledAt.IsZero() {
+		inFlight := false
+		var lastBefore time.Time
+		for _, op := range ops {
+			if op.Start.Before(run.KilledAt) && op.End.After(run.KilledAt) {
+				inFlight = true
+			}
+			if op.Outcome == OK && op.End.Before(run.KilledAt) {
+				lastBefore = op.End
+			}
+		}
+		if !lastBefore.IsZero() {
+			r.SinceLastWrite = run.KilledAt.Sub(lastBefore)
+		}
+		if !inFlight && (lastBefore.IsZero() || r.SinceLastWrite > LoadWindow) {
+			problem("the kill was not under load: no write in flight, and none answered in the %v before it", LoadWindow)
 		}
 	}
 	if !run.KilledAt.IsZero() {
