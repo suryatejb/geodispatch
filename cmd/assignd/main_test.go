@@ -88,7 +88,7 @@ func freeAddr(t *testing.T) string {
 	handedOut.mu.Lock()
 	defer handedOut.mu.Unlock()
 	for range 100 {
-		port := lowestTestPort + rand.IntN(low-lowestTestPort) //nolint:gosec // G404: not for security
+		port := lowestTestPort + rand.IntN(low-lowestTestPort)
 		if handedOut.ports[port] {
 			continue
 		}
@@ -647,6 +647,9 @@ func TestReplicaPortsAreTakenBackWhenTheTestEnds(t *testing.T) {
 	}
 	t.Run("asks", func(t *testing.T) {
 		_, p, err := net.SplitHostPort(freeAddr(t))
+		if err != nil {
+			t.Fatal(err)
+		}
 		if port, err = strconv.Atoi(p); err != nil {
 			t.Fatal(err)
 		}
