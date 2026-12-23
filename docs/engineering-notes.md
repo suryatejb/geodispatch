@@ -3850,9 +3850,11 @@ before any load is run against it (that is the next pull request).
   70 proposals. The snapshots reported must be those logged, one for one, with the
   same size and time, at least 3, and the last at the index the replica's status gives.
 - `TestMetricsCountTheReplicasOwnWork`: three replica processes, the first serving its
-  metrics, all snapshotting every 20 entries. 30 updates go through the first and 5
-  through the second. The first must count at least 30 `UpdateVehicle` calls answered
-  OK, and no more calls than the tries the test sent it (a try the client gave up on
+  metrics, all snapshotting every 20 entries. After a warm-up update through the first
+  (so that the group has a leader and the first serves), 30 updates go through it and 5
+  through the second, and the first's calls and commits are counted from a read taken
+  after the warm-up. It must count at least 30 `UpdateVehicle` calls answered OK, and
+  no more calls than the tries the test sent it (a try the client gave up on
   can still have been answered OK; with no retry, that is exactly 30); at least as many
   commits, and no more than its `UpdateVehicle` calls; the commits' time within the
   calls'; and as many snapshots as its log says (counted before and after the read,
@@ -3864,8 +3866,8 @@ before any load is run against it (that is the next pull request).
   with an error reported; the snapshot hook not called, given a size of 0, or the
   snapshot not logged; a snapshot's time reported other than the one logged; the
   logged index wrong; `assignd` not passing either hook to raftnode; the commit times
-  recorded in nanoseconds; the snapshot size not recorded; no stats handler on the API
-  server; the method names not known (every call recorded as "other"); and `-metrics`
+  recorded in nanoseconds; the snapshot size not recorded; each call recorded twice; no
+  stats handler on the API server; the method names not known (every call recorded as "other"); and `-metrics`
   taking the name `localhost` for the loopback IP. The check removed altogether is not
   planted: the replica would then listen on every interface for the
   unspecified-address and `:port` cases, and fault runs stay on the loopback address.
@@ -3878,10 +3880,11 @@ a proposal through a follower, the forwarding to the leader is inside the commit
 They don't include the client's own wait, which the load generator measures.
 
 The commit times leave out every proposal that ended without a result: one that timed
-out, was dropped (no leader) or met the replica stopping. A drop or a stop can end at
-once, but a timeout is the slowest a proposal gets, so under load the commit
-histogram's tail reads too low, and more so the more timeouts there are. The call
-times do include them, by status code (the service maps the replica's errors to
-`DEADLINE_EXCEEDED`, `CANCELED`, `UNAVAILABLE`, `INVALID_ARGUMENT` or `INTERNAL`), so a
-measurement reads the commit times next to the calls that failed, and a run with
-failed calls says how many.
+out or was cancelled, was dropped (no leader), lost track of its outcome when the
+leader changed, was too big, or met the replica stopping. A drop or a stop can end at
+once, but a timeout lasts as long as its caller's deadline and a lost outcome about as
+long, so under load the commit histogram's tail reads too low, and more so the more of
+them there are. The call times do include them, by status code: the `code` label is
+`DeadlineExceeded`, `Canceled`, `Unavailable`, `InvalidArgument` or `Internal`, as the
+service maps the replica's errors. So a measurement reads the commit times next to the
+calls that failed, and a run with failed calls says how many.
