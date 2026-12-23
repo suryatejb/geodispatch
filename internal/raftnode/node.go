@@ -651,10 +651,12 @@ func (n *Node) snapshot() error {
 	}
 	n.snapIdx = n.appliedIdx
 	took := time.Since(start)
-	n.cfg.Logf("replica %d took a snapshot at index %d: %d bytes in %v", n.cfg.ID, n.appliedIdx, len(data), took)
+	// Reported before it is logged, so that a reader of the log never sees a snapshot
+	// the measures do not yet count.
 	if n.cfg.OnSnapshot != nil {
 		n.cfg.OnSnapshot(took, len(data))
 	}
+	n.cfg.Logf("replica %d took a snapshot at index %d: %d bytes in %v", n.cfg.ID, n.appliedIdx, len(data), took)
 	return nil
 }
 

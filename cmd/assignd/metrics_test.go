@@ -79,8 +79,12 @@ func TestMetricsCountTheReplicasOwnWork(t *testing.T) {
 		r.start(t, args...)
 	}
 	c1, c2 := rs[0].client(t), rs[1].client(t)
+	sent := 0 // the tries sent to replica 1
 	update := func(c geov1.AssignmentServiceClient, v string) {
 		res := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
+			if c == c1 {
+				sent++
+			}
 			return c.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: v, Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
 		})
 		if res.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK {
@@ -104,33 +108,40 @@ func TestMetricsCountTheReplicasOwnWork(t *testing.T) {
 	}
 	before := tookCount()
 	fams := scrape(t, metricsAddr)
-	// A snapshot's line is written before it is counted, but reaches the test through
-	// the process's output a little later.
+	// A snapshot is counted before its line is written, and the line reaches the test
+	// through the process's output a little later.
 	time.Sleep(200 * time.Millisecond)
 	after := tookCount()
 	calls := histogram(t, fams, "geodispatch_rpc_duration_seconds", map[string]string{"method": geov1.AssignmentService_UpdateVehicle_FullMethodName, "code": "OK"})
 	commits := histogram(t, fams, "geodispatch_commit_duration_seconds", nil)
 	t.Logf("updates through replica 1: %d calls answered OK (%.1f ms in all), %d proposals committed (%.1f ms in all)",
 		calls.GetSampleCount(), calls.GetSampleSum()*1e3, commits.GetSampleCount(), commits.GetSampleSum()*1e3)
-	if calls.GetSampleCount() != 30 {
-		t.Errorf("replica 1 counted %d UpdateVehicle calls answered OK; 30 went through it (and 5 through replica 2)", calls.GetSampleCount())
-	}
-	// Every proposal here comes from an update (the leader's Expire commands are not
-	// proposed through Propose): one for each call answered OK, and at most one for each
-	// call of any outcome (a try whose client gave up can still have been committed).
+	// The UpdateVehicle calls replica 1 handled, of any outcome.
 	var tries uint64
+	var triesSum float64
 	for _, m := range fams["geodispatch_rpc_duration_seconds"].GetMetric() {
 		for _, l := range m.GetLabel() {
 			if l.GetName() == "method" && l.GetValue() == geov1.AssignmentService_UpdateVehicle_FullMethodName {
 				tries += m.GetHistogram().GetSampleCount()
+				triesSum += m.GetHistogram().GetSampleSum()
 			}
 		}
 	}
+	// Each of the 30 updates was answered OK, and a try the client gave up on can still
+	// have been answered OK by the replica, so: at least 30 answered OK, and no more calls
+	// than the tries sent. In a run without retries, that is exactly 30.
+	if ok := calls.GetSampleCount(); ok < 30 || ok > tries || tries > uint64(sent) {
+		t.Errorf("replica 1 counted %d UpdateVehicle calls answered OK and %d in all; 30 went through it in %d tries (and 5 through replica 2)", ok, tries, sent)
+	}
+	// Every proposal here comes from an update (the leader's Expire commands are not
+	// proposed through Propose), and a call answered OK had its proposal answered with a
+	// result: one commit for each call answered OK, at most one for each call, each
+	// timed within its call.
 	if c := commits.GetSampleCount(); c < calls.GetSampleCount() || c > tries {
 		t.Errorf("replica 1 counted %d commits for %d updates answered OK, of %d tried", c, calls.GetSampleCount(), tries)
 	}
-	if commits.GetSampleSum() <= 0 || commits.GetSampleSum() > calls.GetSampleSum() {
-		t.Errorf("the commits took %v s in all, the calls they were made in %v s: a commit is timed within its call", commits.GetSampleSum(), calls.GetSampleSum())
+	if commits.GetSampleSum() <= 0 || commits.GetSampleSum() > triesSum {
+		t.Errorf("the commits took %v s in all, the calls they were made in %v s: a commit is timed within its call", commits.GetSampleSum(), triesSum)
 	}
 	snaps := histogram(t, fams, "geodispatch_snapshot_duration_seconds", nil)
 	var size float64
