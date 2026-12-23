@@ -310,6 +310,25 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	run.LeaderAfter, run.TermAfter = leaderOf(survivors)
 	run.Ops = rec.Ops()
 
+	// The lagging replica now serves the read-back. The third replica is killed, and the
+	// killed one comes back from its disk. Only the lagging replica holds the entries
+	// written after the kill, so it must win the election; every acknowledged assign is
+	// then sent again and applied on the state it built from its snapshot.
+	var third *replica
+	for _, r := range rs {
+		if r != lag && r != victim {
+			third = r
+		}
+	}
+	if err := third.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	third.wait(t, 5*time.Second)
+	victim.start(t, flags...)
+	pair := []*replica{lag, victim}
+	waitFor(t, "a leader for the read-back", 20*time.Second, func() bool { _, tm := leaderOf(pair); return tm > run.TermAfter })
+	run.ReadBackLeader, _ = leaderOf(pair)
+
 	// Every acknowledged assignment, sent again with its key.
 	run.ReadBack = map[string]history.Op{}
 	for _, op := range run.Ops {

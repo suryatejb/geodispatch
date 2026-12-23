@@ -3387,13 +3387,18 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
 4. After 1.5 s of load, the leader is killed with SIGKILL. The load goes on for 2 s.
 5. The stopped follower restarts. It is behind a compacted log, so it must install a
    snapshot: the test waits for its "installed a snapshot" line.
-6. The load stops, and every acknowledged assign is sent again, exactly as it was. It
-   must come back as a retry of the same assignment, with the same fencing token. There
-   is no read API yet; the idempotency key is how the test reads an assignment back.
+6. The load stops. The third replica is killed, and the killed leader comes back from
+   its disk. Only the lagging replica holds the entries written after the kill, so it
+   must win the election, and it then serves the read-back on the state it built from
+   its snapshot. Installing a snapshot is not enough: the state it built must be right.
+7. Every acknowledged assign is sent again, exactly as it was. It must come back as a
+   retry of the same assignment, with the same fencing token. There is no read API
+   yet; the idempotency key is how the test reads an assignment back.
 
 `check/history.Check` then reports a problem for each of these: no replica killed; the
 replica killed was not the leader; no new leader at a higher term; no replica left
-behind; the lagging replica caught up without a snapshot; an acknowledged assign not
+behind; the lagging replica caught up without a snapshot; the read-back served by a
+replica other than the lagging one; an acknowledged assign not
 read back, or read back different; no write answered after the kill; nothing
 acknowledged at all (a run that checked nothing).
 

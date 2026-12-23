@@ -87,6 +87,10 @@ type Run struct {
 	// snapshots it said it installed after its restart.
 	Lagging         uint64
 	LaggingInstalls int
+	// ReadBackLeader is the replica that led while the acknowledged assigns were sent
+	// again: it must be the lagging one, so that the read-back is applied on the state
+	// that replica built from its snapshot.
+	ReadBackLeader uint64
 	// ReadBack holds, for each acknowledged assign's key, the result of sending the
 	// same request again after the run.
 	ReadBack map[string]Op
@@ -123,6 +127,9 @@ func Check(run Run) Report {
 		problem("no replica was left behind")
 	} else if run.LaggingInstalls == 0 {
 		problem("the lagging replica %d caught up without installing a snapshot", run.Lagging)
+	}
+	if run.ReadBackLeader != run.Lagging {
+		problem("the read-back was served by replica %d, not by the lagging replica %d", run.ReadBackLeader, run.Lagging)
 	}
 
 	var last time.Time

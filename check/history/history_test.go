@@ -25,7 +25,7 @@ func good() Run {
 	}
 	return Run{
 		Ops: ops, Killed: 1, KilledAt: at(1000), LeaderAtKill: 1, TermAtKill: 2, LeaderAfter: 2, TermAfter: 3,
-		Lagging: 3, LaggingInstalls: 1,
+		Lagging: 3, LaggingInstalls: 1, ReadBackLeader: 3,
 		ReadBack: map[string]Op{
 			"a": {Outcome: OK, Code: "OK", AssignmentID: "x1", Token: 1, Retried: true},
 			"d": {Outcome: OK, Code: "OK", AssignmentID: "x2", Token: 2, Retried: true},
@@ -62,6 +62,8 @@ func TestKnownBadRunsAreFlagged(t *testing.T) {
 		{"a new leader at the same term", func(r *Run) { r.TermAfter = 2 }, "no new leader after the kill"},
 		{"the replica catches up from the log", func(r *Run) { r.LaggingInstalls = 0 }, "caught up without installing a snapshot"},
 		{"no replica left behind", func(r *Run) { r.Lagging = 0 }, "no replica was left behind"},
+		{"the read-back served by another replica", func(r *Run) { r.ReadBackLeader = 2 }, "not by the lagging replica 3"},
+		{"no leader for the read-back", func(r *Run) { r.ReadBackLeader = 0 }, "served by replica 0"},
 		{"an acknowledgement not read back", func(r *Run) { delete(r.ReadBack, "d") }, "the acknowledged assign d was not read back"},
 		{"an acknowledgement applied afresh", func(r *Run) { r.ReadBack["d"] = Op{Outcome: OK, Code: "OK", AssignmentID: "x3", Token: 3} }, "the acknowledged assign d"},
 		{"the same assignment, not retried", func(r *Run) { rb := r.ReadBack["d"]; rb.Retried = false; r.ReadBack["d"] = rb }, "was lost"},
