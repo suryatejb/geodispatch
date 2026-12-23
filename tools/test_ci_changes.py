@@ -21,6 +21,11 @@ WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 LONG_JOBS = {"test", "long", "fuzz"}
 SKIP_IF = "if: needs.changes.outputs.code != 'false'"
 ALL_JOBS = {"changes", "test", "long", "fuzz", "proto", "lint", "security", "docs", "bench"}
+LONG_JOB_ACTIONS = {
+    "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",  # v7.0.1
+    "./.github/actions/go",
+    "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",  # v7.0.2, failing inputs
+}
 
 
 class RuleTest(unittest.TestCase):
@@ -75,6 +80,12 @@ class GoReadsMarkdownTest(unittest.TestCase):
                'x := "a.mdx"\n'
                'y := "cmd.go"\n')
         self.assertEqual(ci_changes.go_reads_markdown(src), [])
+
+    def test_the_fuzz_script_names_no_markdown(self):
+        # tools/fuzz.sh is the long jobs' one script: searched as Go is.
+        text = (ROOT / "tools" / "fuzz.sh").read_text(encoding="utf-8")
+        lines = [l for l in text.splitlines() if not l.lstrip().startswith("#")]
+        self.assertEqual([l for l in lines if re.search(r"\.md\b", l, re.I)], [])
 
     def test_no_go_file_in_the_repository_reads_markdown(self):
         files = subprocess.run(["git", "ls-files", "-z", "*.go"], cwd=ROOT, capture_output=True,
@@ -321,13 +332,22 @@ class WorkflowTest(unittest.TestCase):
 
     def test_the_long_jobs_run_only_go(self):
         # Skipping them on documentation is sound only while they run nothing but Go
-        # (bash tools/fuzz.sh runs go test). A new kind of step must be decided here.
+        # (bash tools/fuzz.sh runs go test) and use only these actions. A new kind of
+        # step must be decided here.
         for name in LONG_JOBS:
             runs = re.findall(r"(?m)^\s+(?:- )?run:(.*)$", self.jobs[name])
             self.assertTrue(runs, name)
             for line in runs:
                 with self.subTest(job=name, run=line):
                     self.assertRegex(line, r"^ (go test |bash tools/fuzz\.sh )")
+                    bare = re.sub(r"'[^']*'", "''", line)  # a quoted -run pattern may hold |
+                    for chain in ("&&", "||", ";", "$(", "`", ">", "<", '"'):
+                        self.assertNotIn(chain, bare)
+                    for part in bare.split("|")[1:]:
+                        self.assertEqual(part.strip(), "go run ./tools/testgate")
+            for use in re.findall(r"(?m)^\s+(?:- )?uses:\s*(\S+)", self.jobs[name]):
+                with self.subTest(job=name, uses=use):
+                    self.assertIn(use, LONG_JOB_ACTIONS)
 
     def test_the_jobs_are_the_known_ones(self):
         # A new job must be added here, and so decided: wait for changes or always run.

@@ -3,7 +3,9 @@
 #
 #   changes   decides whether test, long and fuzz are needed: they are skipped only when
 #             every changed file is documentation (tools/ci_changes.py, and its tests,
-#             which also check that no Go file can read Markdown); when in doubt they run
+#             which include a text guard against Go code that names Markdown files);
+#             when in doubt they run. If this job fails, the run is red and the three
+#             show as skipped
 #   test      every test without a build tag, with the race detector, then the tests that
 #             need the faultinject tag; a failed or skipped test fails the job
 #   long      tests built with the "long" tag (slow on small machines), and the assignment
@@ -78,7 +80,8 @@ jobs:
   test:
     name: Tests (race detector)
     needs: changes
-    # Skipped only on an explicit "false": an empty or garbled answer runs the job.
+    # Skipped only on an explicit "false" from changes: an empty or garbled answer runs
+    # the job. If changes fails, the job is skipped and the run is red.
     if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -104,7 +107,8 @@ jobs:
   long:
     name: Long tests (race detector)
     needs: changes
-    # Skipped only on an explicit "false": an empty or garbled answer runs the job.
+    # Skipped only on an explicit "false" from changes: an empty or garbled answer runs
+    # the job. If changes fails, the job is skipped and the run is red.
     if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-24.04
     # Locally, on 2 cores, the concurrency test had done 45,710 of its 48,000 writes when
@@ -130,7 +134,8 @@ jobs:
   fuzz:
     name: Fuzzing (30 s per target)
     needs: changes
-    # Skipped only on an explicit "false": an empty or garbled answer runs the job.
+    # Skipped only on an explicit "false" from changes: an empty or garbled answer runs
+    # the job. If changes fails, the job is skipped and the run is red.
     if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

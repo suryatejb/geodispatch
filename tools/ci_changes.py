@@ -2,13 +2,15 @@
 
 Prints "code=true" or "code=false" for $GITHUB_OUTPUT, and the reason on stderr.
 "code=false" only when every changed file is documentation: a Markdown file (*.md, any
-case) that is not under a testdata directory and not in a directory that holds Go
-files. That rests on no Go test reading a Markdown file, which is true today. A text
-guard in tools/test_ci_changes.py (go_reads_markdown) keeps it from changing by
-accident, and the long jobs are checked to run only Go. The bench job, which checks a generated Markdown summary, always runs. In every
-case it can't be sure of, it says "code=true": an event other than a pull request or a
-push, a push with no earlier commit (a new branch), a pull request checked out without
-its merge commit, an empty change, or git failing.
+case) that is not under a testdata directory and not in a directory that holds Go files.
+That rests on nothing the long jobs run reading a Markdown file, which is true today.
+Text guards in tools/test_ci_changes.py keep it from changing by accident: Go files and
+tools/fuzz.sh are searched for names of Markdown files (go_reads_markdown), and the long
+jobs may only run Go and use a fixed set of actions. The bench job, which checks a
+generated Markdown summary, always runs. In every case it can't be sure of, it says
+"code=true": an event other than a pull request or a push, a push with no earlier commit
+(a new branch), a pull request checked out without its merge commit, an empty change, or
+git failing.
 
     python3 tools/ci_changes.py pull_request          # HEAD is the pull request's merge commit
     python3 tools/ci_changes.py push <before-sha>     # HEAD is the pushed commit
@@ -49,7 +51,8 @@ def needs_code_jobs(paths: list[str], go_dirs: set[str] = frozenset()) -> bool:
 # other line is searched whole, comment included, so a doubt counts as a hit.
 # It is a guard against accidents, not a proof. It does not catch a directory walk
 # (os.ReadDir, filepath.WalkDir) that reads every file, a name or suffix built in pieces
-# ("." + ext, or "md" alone), or a raw string spanning lines.
+# ("." + ext, or "md" alone), a raw string spanning lines, or a script that a Go test
+# starts.
 _EMBED = re.compile(r"^\s*//go:embed\b")
 _MD_LITERAL = re.compile(r"(\"[^\"\n]*\.md\b[^\"\n]*\"|`[^`\n]*\.md\b[^`\n]*`)", re.I)
 

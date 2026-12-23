@@ -3374,7 +3374,7 @@ reviewed it.
 
 - **Triggers:** CI runs on every pull request and on every push to `main`, and on
   nothing else. Pushes to `phase0/**` branches no longer start a run of their own; their
-  pull request runs everything anyway. The manual trigger is gone too: a run can still
+  pull request runs every check they need. The manual trigger is gone too: a run can still
   be repeated from its page.
 - **Superseded runs:** a newer push to a pull request cancels the run of the older one
   (the concurrency group was already there). Runs on `main` are not cancelled: each push
@@ -3389,21 +3389,23 @@ reviewed it.
   file is documentation: a Markdown file outside any `testdata` directory and outside
   every directory that holds Go files ([ci_changes.py](../tools/ci_changes.py)). They
   are skipped only on an explicit "false", so an empty or garbled answer runs them. A
-  pull request is compared with the base it is merged into (the first parent of GitHub's merge commit), a push to
-  `main` with the commit before it. In every case it can't be sure of, the jobs run: a
+  pull request is compared with the base it is merged into (the first parent of
+  GitHub's merge commit), a push to `main` with the commit before it. In every case it can't be sure of, the jobs run: a
   push with no earlier commit, an earlier commit it doesn't have, a pull request without
   its merge commit, an empty change, another event, or git failing. Renames count as a
   deletion and an addition, so moving a Go file to a Markdown name still runs them. The
   other jobs (API, Go lint, secrets and vulnerabilities, docs links and workflow lint,
   baseline summary rules) always run: they are short, and the secret scan and link check
   apply to documentation too. The skip is sound only while no Go test reads a Markdown
-  file, which is true today. A text guard in the tests keeps that from changing by
+  file, which is true today. Text guards in the tests keep that from changing by
   accident: no Go file may have a `go:embed` directive (any embedded file could be
-  Markdown) or a string literal naming `.md` (a file, a glob or a suffix); a line that is
-  only a comment is skipped. It is a guard, not a proof: it does not catch a directory
-  walk that reads every file, a name built in pieces, or a raw string spanning lines.
-  The long jobs are also checked to run nothing but `go test` and `tools/fuzz.sh`. The
-  baseline job, which checks a generated Markdown summary, is one of those that always
+  Markdown) or a string literal naming `.md` (a file, a glob or a suffix), and nor may
+  `tools/fuzz.sh`; a line that is only a comment is skipped. The long jobs may run only
+  `go test` (piped only into `go run ./tools/testgate`) and `tools/fuzz.sh`, with no
+  other command chained, and use only the pinned checkout, the repository's Go setup and
+  the pinned artifact upload. These are guards, not a proof: they don't catch a
+  directory walk that reads every file, a name built in pieces, a raw string spanning
+  lines, or a script that a Go test starts. The baseline job, which checks a generated Markdown summary, is one of those that always
   run.
 - **What this gives up**, and the owner's answer that allows it: the weekly schedule
   used to rerun the fuzzers with new random inputs and the race tests with new
@@ -3421,8 +3423,8 @@ reviewed it.
 
 ### Tests
 
-`tools/test_ci_changes.py` runs first in the `changes` job, so a broken decision fails
-the run rather than skipping jobs:
+`tools/test_ci_changes.py` runs first in the `changes` job, so a broken decision makes
+the run red (the three long jobs then show as skipped, not passed):
 
 - the rule: Markdown only skips, any other file runs (also a `.png` in `docs/`, a name
   like `notes.md.go`), no file runs;
@@ -3442,6 +3444,9 @@ the run rather than skipping jobs:
   pull-request runs are cancelled; the jobs are exactly the known nine, so a new one must
   be decided here; the three long jobs wait for `changes` and are skipped only on its
   "false"; every other job has no condition and no `needs:`; the `changes` job runs
-  these tests, has the step id its output names, and publishes the decision; the weekly
-  check is still there with all its steps, and the same govulncheck step still runs in
-  `ci.yml`.
+  these tests, has the step id its output names, and publishes the decision; neither
+  the `changes` job nor the weekly one has `continue-on-error` or a condition on a
+  step; the long jobs run only Go, chain no other command and use only the listed
+  actions; the weekly check is still there with all its steps, and the same govulncheck
+  step still runs in `ci.yml`;
+- a failing listing of the Go directories, which runs the jobs.
