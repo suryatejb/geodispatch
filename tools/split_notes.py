@@ -13,9 +13,13 @@
 #     the "../" added to relative link targets, none of which is inside a fenced block
 #     (``` or ~~~, indented or not) or inline code; a code block marked only by a
 #     four-space indent is not recognised;
+#   - the list is exactly the script's introduction and one line per entry, so nothing
+#     else is kept in docs/engineering-notes.md;
 #   - each entry listed after the moved ones (a newer file) holds one dated heading, the
-#     one its list line names, that is not a moved section's, and holds no moved section
-#     or moved section's heading, so no old section is in two files;
+#     one its list line names, that is not a moved section's; it holds no moved section's
+#     heading and no line of a moved section of 40 characters or more (shorter lines,
+#     such as blank lines or "### Checks", are common to many entries), so no old
+#     section, nor the body of one, is in two files;
 #   - every file in docs/notes/ is listed, and none twice;
 #   - and, as a last check, the old file rebuilt from the header and the moved files is
 #     the same, byte for byte. The checks above imply this one, so no planted fault can
@@ -47,13 +51,25 @@ INDEX_INTRO = [
 ITEM = re.compile(r"^- (\d{4}-\d{2}-\d{2}): \[(.+)\]\(notes/([^)]+)\)$")
 
 
+def fence(ln, open_):
+    """The fence open after ln, given the one open before it (None: none): a line whose
+    text starts with ``` or ~~~, indented or not, opens a fence, and closes only one
+    opened with the same marker."""
+    t = ln.lstrip()
+    mark = "```" if t.startswith("```") else "~~~" if t.startswith("~~~") else None
+    if mark is None:
+        return open_
+    if open_ is None:
+        return mark
+    return None if mark == open_ else open_
+
+
 def sections(lines):
     """Split into header and [(date, title, lines)], ignoring '## ' inside fences."""
-    header, secs, fence = [], [], False
+    header, secs, open_ = [], [], None
     for ln in lines:
-        if ln.startswith("```"):
-            fence = not fence
-        m = None if fence else HEAD.match(ln)
+        was, open_ = open_, fence(ln, open_)
+        m = None if (was or open_) else HEAD.match(ln)
         if m:
             secs.append((m.group(1), m.group(2), [ln]))
         elif secs:
@@ -86,13 +102,13 @@ def shallower(ln):
 
 def in_code(lines):
     """How many link rewrites fall inside a fenced block or inline code."""
-    n, fence = 0, False
+    n, open_ = 0, None
     for ln in lines:
-        if ln.lstrip().startswith(("```", "~~~")):
-            fence = not fence
+        was, open_ = open_, fence(ln, open_)
+        if was != open_:
             continue
         for m in LINK.finditer(ln):
-            if fence or ln[:m.start()].count("`") % 2 == 1:
+            if open_ or ln[:m.start()].count("`") % 2 == 1:
                 n += 1
     return n
 
@@ -164,6 +180,13 @@ def prove(repo, old):
     bad = []
     if new[:k] != old_header:
         bad.append("the header differs from the old file's")
+    if new[k:k + len(INDEX_INTRO)] != INDEX_INTRO:
+        bad.append("the list's introduction differs from the script's")
+    rest = new[k + len(INDEX_INTRO):]
+    stray = [ln for ln in rest[:-1] if not ITEM.match(ln)]
+    if stray or rest[-1:] != [""]:
+        bad.append(f"the list holds {len(stray)} lines that are not list entries, or does not end "
+                   f"with a newline: {stray[:3]}")
     if len(set(names)) != len(names):
         bad.append("a file is listed twice")
     if len(items) < len(old_secs):
@@ -194,7 +217,7 @@ def prove(repo, old):
         bad.append(f"{code} link rewrites fall inside code, where they are not links")
     old_keys = {(d, t) for d, t, _ in old_secs}
     old_heads = {b[0] for _, _, b in old_secs}
-    old_texts = {moved_text(old_secs, i) for i in range(len(old_secs))}
+    old_lines = {deeper(ln) for _, _, b in old_secs for ln in b[1:] if len(ln.strip()) >= 40}
     for m in items[len(old_secs):]:
         date, title, name = m.group(1), m.group(2), m.group(3)
         p = os.path.join(notes, name)
@@ -209,8 +232,12 @@ def prove(repo, old):
             bad.append(f"added {name}: its heading names {own[0][:2]}, its list line {(date, title)}")
         if (date, title) in old_keys:
             bad.append(f"added {name} has the date and title of a moved section")
-        if c in old_texts or any(ln in old_heads for ln in c.split("\n")):
-            bad.append(f"added {name} holds a moved section or a moved section's heading")
+        if any(ln in old_heads for ln in c.split("\n")):
+            bad.append(f"added {name} holds a moved section's heading")
+        same = [ln for ln in c.split("\n") if ln in old_lines]
+        if same:
+            bad.append(f"added {name} holds {len(same)} lines of moved sections (of 40 characters "
+                       f"or more), such as {same[0][:60]!r}")
     unlisted = [f for f in sorted(os.listdir(notes)) if f not in names]
     if unlisted:
         bad.append(f"files in docs/notes not listed: {unlisted}")
