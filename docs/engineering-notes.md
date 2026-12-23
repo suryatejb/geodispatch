@@ -3383,7 +3383,11 @@ wins. After 1.5 s each replica in turn is killed (SIGKILL), restarted 1 s later,
 given 1.5 s before the next. Leadership moves only when the leader goes, so one of the
 three kills hits the leader, unless an election happens on its own in between; calls in
 flight then may be committed with no answer, and their retries are answered as retries,
-which is what the model's retry rules are for. Every try of every call is
+which is what the model's retry rules are for. Some rounds also send calls again on
+purpose: after every fourth round's assign, the same assign again, which must come back
+marked as a retry; after every fourth round's complete, the same complete again, and a
+complete with the token just used under a new key, which must be refused as a stale
+token or a finished assignment. Every try of every call is
 recorded with its start, end and result; a try that failed without a result is recorded
 as having no result. The test needs real contention (at least 20 assignments and 20
 conflicts) and a linearizable history.
@@ -3407,7 +3411,7 @@ Porcupine it ends at the end of time, and each such try multiplies the orders it
 search. My first run had 347 of them; Porcupine did not finish in a minute, and the test
 process reached 5 GB of memory. `linear.Merge` settles the tries that a later answer to
 the same request accounts for (the same kind, vehicle, key, client, expected version and
-token; a vehicle's registration tries count as one request):
+token; a vehicle's registration tries by one client count as one request):
 
 - The earlier tries are dropped. Dropping a try with no result can only make the check
   stricter: a history that is linearizable without it is linearizable with it, the try
@@ -3418,15 +3422,19 @@ token; a vehicle's registration tries count as one request):
   time, and the answer stays as recorded, still checked as a retry.
 - For CONFLICT, STALE_TOKEN and NOT_ACTIVE nothing is put back, and that is exact: no
   earlier try succeeded before the answer (it would have been a retried success), and
-  in the model none can succeed after it (versions only rise, and a refused token stays
-  refused). NOT_FOUND would allow a later success, so dropping there could only cause a
-  false failure; the test never sees it.
+  in the model none can succeed after it, as long as the version it names is at most
+  the vehicle's (versions only rise, and a refused token stays refused). An assign that
+  names a version the vehicle has not reached yet, or a NOT_FOUND, would allow a later
+  success, so dropping there could only cause a false failure, never hide one. The
+  riders name only versions they were told, and the test fails on any NOT_FOUND.
 
-Only tries never answered stay open. In three runs on the final code (about 3,000 calls
-each), none were left after merging, and 2, 1 and 5 answers were retries; the check
-itself took milliseconds, and the whole test process peaked at about 213 MB (maximum
-resident set size from `/usr/bin/time -v`). The count of retried answers is logged, not
-required: one run had a single one, so a minimum would make the test flaky.
+Only tries never answered stay open. In three runs on the third review's answers
+(about 2,700 calls each, 59 to 65 tries with no result), none were left after merging,
+and 277 to 288 answers were retries, most of them the calls sent again on purpose; one
+more run also counted 153 completes refused for a stale token or a finished assignment.
+Before the calls sent again, the kills alone gave 1 to 5 retried answers a run. The
+check itself took milliseconds, and the whole test process peaked at about 214 MB
+(maximum resident set size from `/usr/bin/time -v`).
 
 ### Known-bad inputs
 
@@ -3452,6 +3460,9 @@ required: one run had a single one, so a minimum would make the test flaky.
 - That a kill hit the leader is argued, not checked: `assignd` on main logs no
   elections. The failure test, in its own pull request, adds those log lines and kills
   the leader on purpose.
+- The run must show that a kill hit calls in flight: it fails if no call failed. It
+  also fails if it lasted as long as a lease, and if a rider stopped for lack of an
+  answer before the end.
 - The `Merge` rule for refusals relies on the model's own rules, as noted above: if the
   real service let a refused key succeed later, the history would still be found
   illegal, because the model would refuse it at any point too.
@@ -3478,3 +3489,18 @@ the planted fault that stops marking retries was not caught. Each replica is now
 and restarted in turn. It also asked for the planted bug to be run on the final commit
 with the exact edit recorded (above). Smaller fixes: an illegal history is reported
 before a lack of contention, and a failure to write the saved history fails the test.
+
+### After the third review
+
+The third review found the merge rules sound, and that the fault run on the second
+review's commit still missed `retry-not-marked`: the kills in turn produce a few
+retried answers, but an unmarked retry is illegal only if some rider saw the vehicle
+taken between the first try's commit and the retried answer, and during a failover no
+one gets an answer. So the riders now send some calls again on purpose (above): an
+assign sent again after its success must be marked as a retry in every run. The same
+calls give the history refusals for stale tokens and finished assignments, which before
+came only from hand-built histories, and two planted faults now break the service's
+idempotency lookup and its token check. Each planted fault now names the failure it
+must cause ("not linearizable", for the faults in the service), so that a fault caught
+for another reason is not counted. The test now fails if no call failed, if the run
+lasted as long as a lease, on a NOT_FOUND, and when a rider stops early.

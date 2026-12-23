@@ -2,11 +2,15 @@
 // that some order of the calls, each taking effect at one instant between its start and
 // its end, explains every result the shard gave. The checker is Porcupine; the model
 // here is a sequential description of one vehicle in the assignment state machine,
-// written from the outline's assign flow and not from internal/assign's code.
+// written from the outline's assign flow rather than from reading internal/assign's
+// code.
 //
 // What the model knows of a vehicle: whether it is registered, its version, whether it
 // is available or assigned, the fencing token of its latest assignment, and the results
-// of the idempotency keys that succeeded on it. A call whose outcome is unknown (the
+// of the idempotency keys that succeeded on it. Only a success is remembered: the
+// outline's "returns the original result" is read as the result of the key's success,
+// since a ride request keeps its key while it tries one candidate after another, and a
+// refusal on one must not block the next. A call whose outcome is unknown (the
 // call failed without a result) may have taken effect at any time after it started, or
 // not at all: it is given an end at the end of time, which lets Porcupine place it
 // anywhere after its start, last of all included, where it changes nothing checked.
@@ -249,10 +253,12 @@ func Operations(calls []Call) []porcupine.Operation {
 //
 // For any other answer nothing is put back. That is exact for CONFLICT, STALE_TOKEN
 // and NOT_ACTIVE: no earlier try succeeded before the answer (it would have been a
-// retried success), and in the model none can succeed after it (versions only rise,
-// an assign succeeds only at the version it names, a token refused stays refused). For
-// NOT_FOUND a later success is possible, and dropping can only cause a false failure;
-// the test never sees NOT_FOUND.
+// retried success), and in the model none can succeed after it when the version it
+// names is at most the vehicle's (versions only rise, an assign succeeds only at the
+// version it names, a token refused stays refused). An assign that names a version the
+// vehicle has not reached yet could succeed later; and for NOT_FOUND a later success
+// is possible. In both, dropping can only cause a false failure, never hide one. The
+// test's riders name only versions they were told, and the test fails on any NOT_FOUND.
 //
 // Tries with no result and no later answer stay open to the end of time. Each of those
 // multiplies the orders Porcupine must try, which is why the rest are settled.

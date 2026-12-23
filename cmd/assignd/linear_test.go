@@ -52,12 +52,13 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	var once sync.Once
 	halt := func() { once.Do(func() { close(stop) }); wg.Wait() }
 	t.Cleanup(halt) // also when the test stops early
+	began := time.Now()
 	for c := 1; c <= clients; c++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			v := (c - 1) % vehicles
-			compete(rec, cs, c, fmt.Sprintf("v%d", v), versions[v], stop)
+			compete(t, rec, cs, c, fmt.Sprintf("v%d", v), versions[v], stop)
 		}()
 	}
 	// Leadership moves only when the leader goes, so one of the three kills hits the
@@ -74,10 +75,19 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 		time.Sleep(1500 * time.Millisecond)
 	}
 	halt()
+	// Leases are not modelled: an expiry inside the run would show up as an illegal
+	// history. Every assignment of the run is made after began, with a 30 s lease.
+	if d := time.Since(began); d >= 30*time.Second {
+		t.Fatalf("the run took %v, as long as a lease: an expiry could be in it", d)
+	}
 
 	history := rec.all()
-	var assigned, conflicts, unknown, retried int
+	var assigned, conflicts, unknown, retried, stale int
 	for _, c := range history {
+		if c.Result.Code == "NOT_FOUND" {
+			// Merge's rule for refusals assumes none (see linear.Merge).
+			t.Fatalf("a NOT_FOUND result: %+v", c)
+		}
 		switch {
 		case c.Unknown:
 			unknown++
@@ -87,6 +97,8 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 			retried++
 		case c.Kind == linear.Assign && c.Result.Code == "CONFLICT":
 			conflicts++
+		case c.Kind == linear.Complete && (c.Result.Code == "STALE_TOKEN" || c.Result.Code == "NOT_ACTIVE"):
+			stale++
 		}
 	}
 	open := 0
@@ -108,12 +120,17 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 		}
 	}
 	res, info := linear.Check(history, 20*time.Second) // a history that fails to settle in 20 s fails the test
-	t.Logf("%d calls: %d assignments, %d conflicts, %d with no result, %d answered as retries; Porcupine: %s",
-		len(history), assigned, conflicts, unknown, retried, res)
+	t.Logf("%d calls: %d assignments, %d conflicts, %d with no result, %d answered as retries, %d completes refused for a stale token or a finished assignment; Porcupine: %s",
+		len(history), assigned, conflicts, unknown, retried, stale, res)
 	if dir := os.Getenv("GEODISPATCH_LINEAR_OUT"); dir != "" {
 		if err := porcupine.VisualizePath(linear.Model, info, filepath.Join(dir, "history.html")); err != nil {
 			t.Error(err)
 		}
+	}
+	// The kills must have hit calls in flight: otherwise the history has no tries with
+	// no result, and the fault did not fire.
+	if unknown == 0 {
+		t.Fatal("no call failed: the kills hit no call in flight")
 	}
 	if res == porcupine.Illegal {
 		t.Fatalf("the history is %s: not linearizable", res)
@@ -205,10 +222,24 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 
 // compete runs one rider: assign the vehicle at the version last seen; on a conflict,
 // take the version from the result and try again with a new key; on success, complete.
-func compete(rec *calls, cs []geov1.AssignmentServiceClient, client int, vehicle string, version uint64, stop <-chan struct{}) {
+// Some rounds also send calls again on purpose, so that the history holds answers that
+// the service gives only to retries and to stale tokens: after every fourth round's
+// assign, the same assign again (it must come back marked as a retry); after every
+// fourth round's complete, the same complete again, and a complete with the token just
+// used, under a new key (STALE_TOKEN or NOT_ACTIVE).
+func compete(t *testing.T, rec *calls, cs []geov1.AssignmentServiceClient, client int, vehicle string, version uint64, stop <-chan struct{}) {
+	quit := func(what string) {
+		select {
+		case <-stop:
+		default:
+			t.Errorf("rider %d: no result for %s within 20 s", client, what)
+		}
+	}
 	for n := 1; ; n++ {
-		res := rec.do(client, cs, call{Call: linear.Call{Kind: linear.Assign, Vehicle: vehicle, Key: fmt.Sprintf("c%d-a%d", client, n), Expected: version}}, stop)
+		assign := call{Call: linear.Call{Kind: linear.Assign, Vehicle: vehicle, Key: fmt.Sprintf("c%d-a%d", client, n), Expected: version}}
+		res := rec.do(client, cs, assign, stop)
 		if res == nil {
+			quit("an assign")
 			return
 		}
 		version = res.GetVehicleVersion()
@@ -217,11 +248,25 @@ func compete(rec *calls, cs []geov1.AssignmentServiceClient, client int, vehicle
 			continue
 		}
 		a := res.GetAssignment()
-		done := rec.do(client, cs, call{Call: linear.Call{Kind: linear.Complete, Vehicle: vehicle, Key: fmt.Sprintf("c%d-c%d", client, n), Token: a.GetFencingToken()},
-			assignment: a.GetId()}, stop)
+		if n%4 == 0 && rec.do(client, cs, assign, stop) == nil {
+			quit("an assign sent again")
+			return
+		}
+		complete := call{Call: linear.Call{Kind: linear.Complete, Vehicle: vehicle, Key: fmt.Sprintf("c%d-c%d", client, n), Token: a.GetFencingToken()},
+			assignment: a.GetId()}
+		done := rec.do(client, cs, complete, stop)
 		if done == nil {
+			quit("a complete")
 			return
 		}
 		version = done.GetVehicleVersion()
+		if n%4 == 1 {
+			stale := complete
+			stale.Key = fmt.Sprintf("c%d-s%d", client, n)
+			if rec.do(client, cs, complete, stop) == nil || rec.do(client, cs, stale, stop) == nil {
+				quit("a complete sent again")
+				return
+			}
+		}
 	}
 }
