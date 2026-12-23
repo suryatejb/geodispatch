@@ -3299,3 +3299,54 @@ Open, not merged:
 
 Not started: the failure test, the Porcupine check, the TLA+ model and the Phase 1
 measurements. The outline's section 2 targets still wait for my approval.
+
+## 2026-12-23: loopback addresses only, until TLS
+
+I accepted having no TLS in Phase 1, on the condition that `assignd` refuses any
+address beyond the machine while TLS is off. An AI tool made the change; I have not
+reviewed it.
+
+### The rule
+
+- `assignd` starts only if `-listen` and every address in `-peers` is a loopback IP:
+  in 127.x.x.x, or ::1 (also written as an IPv4-mapped address). It checks this
+  after reading its arguments and before it touches its data directory, and exits
+  with status 1, naming the address.
+- A name is refused, `localhost` included, because a name can resolve to any address.
+  So is the unspecified address (`::`, or its IPv4 form), which listens on every interface.
+- Why: without TLS, anyone who can reach a replica's address can call its API, and Raft
+  trusts every message it receives, so a forged message could change the group's
+  state. On loopback only processes on the same machine can reach it.
+- **TLS is required before any deployment on more than one machine**: kind, EKS, or
+  replicas on two hosts. Building it means mutual TLS between replicas and TLS for
+  clients; the loopback rule is then lifted only when TLS is on.
+
+### Tests
+
+- `TestOnlyLoopbackAddresses`: 127.0.0.1, ::1 and the IPv4-mapped loopback address are
+  accepted; the unspecified address, `localhost`, a name, a documentation IPv6
+  address, an empty host and a link-local address are refused, for `-listen` and for a
+  peer, with the address named.
+- `TestNonLoopbackAddressIsRefused`: the process exits with 1 for a non-loopback
+  `-listen` and for a non-loopback peer, and has not made its log.
+
+### The file systems the log refuses
+
+My answer 9 accepted the refused list, to be documented. `assignd` runs on Linux only.
+It refuses a data directory on any of these file systems, by the magic number
+statfs(2) reports (`notLocal` in `cmd/assignd/mount_linux.go`):
+
+| Kind | File systems | Why |
+|---|---|---|
+| Memory | tmpfs, ramfs | Nothing survives a power cut. |
+| Network | NFS, SMB, CIFS, SMB2, 9P, AFS, kAFS, Coda | Syncing files and directories, and flock(2), don't follow a local disk's rules. |
+| Cluster and parallel | Ceph, Lustre, GPFS, OCFS2, GFS2, OrangeFS, BeeGFS | The same. |
+| User space and hypervisor shares | FUSE (virtiofs reports FUSE too), vboxsf | The same. |
+
+It also refuses a log directory that is the root of a file system, where mkfs leaves
+`lost+found`, which the log would refuse as a file it doesn't know. This also refuses,
+conservatively, a directory bind-mounted from another place. Anything else is
+accepted: ext4, XFS and Btrfs, and also overlay, which is a local file system's layers.
+`TestLogDirNotOnALocalDiskIsRefused` compares the whole list with a copy of this table,
+and runs the refusal for several of them and the acceptance for ext4, XFS, Btrfs and
+overlay.

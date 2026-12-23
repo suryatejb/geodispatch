@@ -108,6 +108,27 @@ func TestParsePeers(t *testing.T) {
 	}
 }
 
+// Until TLS is built, every address is a loopback IP: -listen's and each of -peers'.
+// Anything else, a name included, is refused, naming the address.
+func TestOnlyLoopbackAddresses(t *testing.T) {
+	ok := map[uint64]string{1: "127.0.0.1:5001", 2: "[::1]:5002", 3: "[::ffff:127.0.0.1]:5003"}
+	if err := loopbackOnly("127.0.0.1:50061", ok); err != nil {
+		t.Fatalf("loopback addresses refused: %v", err)
+	}
+	if err := loopbackOnly("[::1]:50061", ok); err != nil {
+		t.Fatalf("-listen on ::1 refused: %v", err)
+	}
+	for _, bad := range []string{"[::]:50061", "localhost:50061", "example.test:50061", "[2001:db8::1]:50061", ":50061", "[fe80::1%lo]:50061"} {
+		if err := loopbackOnly(bad, ok); err == nil || !strings.Contains(err.Error(), "-listen") || !strings.Contains(err.Error(), bad) {
+			t.Errorf("-listen %q: %v", bad, err)
+		}
+		peers := map[uint64]string{1: "127.0.0.1:5001", 2: bad, 3: "127.0.0.1:5003"}
+		if err := loopbackOnly("127.0.0.1:50061", peers); err == nil || !strings.Contains(err.Error(), "replica 2") || !strings.Contains(err.Error(), bad) {
+			t.Errorf("-peers with %q: %v", bad, err)
+		}
+	}
+}
+
 // Each call becomes the command it names, with every field of its request.
 func TestRequestsMapToCommands(t *testing.T) {
 	var got assign.Command

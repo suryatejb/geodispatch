@@ -463,6 +463,24 @@ func TestBadListenAddressIsRefused(t *testing.T) {
 	}
 }
 
+// Without TLS, the process refuses an address beyond the machine, -listen's or a
+// peer's, before it touches its data directory.
+func TestNonLoopbackAddressIsRefused(t *testing.T) {
+	for _, args := range [][]string{
+		{"-listen", "[::]:50061"},
+		{"-peers", "1=127.0.0.1:50071,2=example.test:50072"},
+	} {
+		r := group(t, 1)[0]
+		r.start(t, append([]string{"-new"}, args...)...)
+		if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), "is not a loopback address") {
+			t.Errorf("%v: exit %d, want 1 saying it is not a loopback address; output:\n%s", args, code, r.out)
+		}
+		if _, err := os.Stat(filepath.Join(r.data, "wal")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%v: the refused start made its log (%v)", args, err)
+		}
+	}
+}
+
 type fakeReplica struct {
 	stopErr, err error
 	errAfterStop error // Err once stopped, if set: the replica failed as it stopped
