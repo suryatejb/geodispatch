@@ -159,6 +159,70 @@ func TestPlantedCommitIsRefused(t *testing.T) {
 	r.accepts(r.pr(byCommitter, last)...)
 }
 
+// A pull request is checked against its own base branch, which need not be main.
+func TestPullRequestToAnotherBranch(t *testing.T) {
+	r := newRepo(t)
+	first := r.commit(owner, owner, "first")
+	planted := r.commit(other, owner, "planted")
+	last := r.commit(owner, owner, "last")
+	r.git(nil, "update-ref", "refs/remotes/origin/phase0/x", first)
+	r.git(nil, "update-ref", "refs/remotes/origin/main", last) // main has the planted commit
+	r.refuses(planted, "-event", "pull_request", "-base-ref", "phase0/x", "-head", last)
+	r.accepts("-event", "pull_request", "-base-ref", "main", "-head", last)
+}
+
+// The selection refuses what it can't use before git sees it: a missing commit or
+// branch, a commit that isn't a full ID, a branch name git would read as a range or an
+// option, and an event it doesn't know.
+func TestRevisionsRefuse(t *testing.T) {
+	c := strings.Repeat("a", 40)
+	zeros := strings.Repeat("0", 40)
+	for _, tc := range []struct{ event, ref, baseRef, before, after, head string }{
+		{"pull_request", "", "", "", "", c},
+		{"pull_request", "", "main", "", "", ""},
+		{"pull_request", "", "main", "", "", zeros},
+		{"pull_request", "", "--all", "", "", c},
+		{"pull_request", "", "-main", "", "", c},
+		{"pull_request", "", "main..x", "", "", c},
+		{"pull_request", "", "main...main", "", "", c},
+		{"pull_request", "", "main~0", "", "", c},
+		{"pull_request", "", "main^", "", "", c},
+		{"pull_request", "", "main", "", "", c[:12]},
+		{"pull_request", "", "main", "", "", "--all"},
+		{"push", mainRef, "", zeros, c, ""},
+		{"push", mainRef, "", c, "", ""},
+		{"push", mainRef, "", "--all", c, ""},
+		{"push", "", "", c, c, ""},
+		{"push", "refs/tags/v1", "", c, c, ""},
+		{"schedule", "", "", "", c, ""},
+		{"schedule", mainRef, "", "", "", ""},
+		{"workflow_dispatch", "refs/tags/v1", "", "", c, ""},
+		{"workflow_dispatch", mainRef, "", "", "HEAD", ""},
+		{"merge_group", mainRef, "", "", c, ""},
+		{"pull_request_target", mainRef, "main", c, c, c},
+		{"", mainRef, "", "", c, ""},
+	} {
+		if revs, err := revisions(tc.event, tc.ref, tc.baseRef, tc.before, tc.after, tc.head); err == nil {
+			t.Errorf("%+v: accepted, as %q", tc, revs)
+		}
+	}
+	for _, tc := range []struct {
+		event, ref, baseRef, before, after, head string
+		want                                     []string
+	}{
+		{"pull_request", "", "phase0/x", "", "", c, []string{c, "--not", "refs/remotes/origin/phase0/x"}},
+		{"push", mainRef, "", zeros[:39] + "1", c, "", []string{zeros[:39] + "1.." + c}},
+		{"push", "refs/heads/phase0/x", "", zeros, c, "", []string{c, "--not", "refs/remotes/origin/main"}},
+		{"schedule", mainRef, "", "", c, "", []string{"-1", c}},
+		{"workflow_dispatch", "refs/heads/phase0/x", "", "", c, "", []string{c, "--not", "refs/remotes/origin/main"}},
+	} {
+		revs, err := revisions(tc.event, tc.ref, tc.baseRef, tc.before, tc.after, tc.head)
+		if err != nil || strings.Join(revs, " ") != strings.Join(tc.want, " ") {
+			t.Errorf("%s %s: %q, %v; want %q", tc.event, tc.ref, revs, err, tc.want)
+		}
+	}
+}
+
 // A .mailmap in the repository can't turn a planted address into the owner's.
 func TestMailmapDoesNotHideAnAddress(t *testing.T) {
 	r := newRepo(t)
@@ -206,6 +270,8 @@ func TestNewBranchIsCheckedAgainstMain(t *testing.T) {
 	top := r.commit(owner, owner, "the owner's commit on top")
 	r.refuses(planted, "-event", "push", "-ref", branch, "-before", zeros, "-after", top)
 	r.refuses(planted, "-event", "push", "-ref", branch, "-before", good, "-after", top)
+	// before is ignored off main: a later push still finds a commit an earlier one held.
+	r.refuses(planted, "-event", "push", "-ref", branch, "-before", planted, "-after", top)
 	// A manual run on the branch checks the same commits; on main, only its tip.
 	r.refuses(planted, "-event", "workflow_dispatch", "-ref", branch, "-after", top)
 	r.accepts("-event", "workflow_dispatch", "-ref", mainRef, "-after", top)
@@ -228,17 +294,18 @@ func TestBadArgumentsFail(t *testing.T) {
 		{"-event", "pull_request", "-head", c},
 		{"-event", "pull_request", "-base-ref", "--all", "-head", c},
 		{"-event", "pull_request", "-base-ref", "main..x", "-head", c},
+		// Names git would read as a revision or a range, not a branch.
+		{"-event", "pull_request", "-base-ref", "main~0", "-head", c},
+		{"-event", "pull_request", "-base-ref", "main...main", "-head", c},
 		{"-event", "pull_request", "-base-ref", "-main", "-head", c},
-		{"-event", "pull_request", "-head", c},
 		{"-event", "schedule"},
 		{"-event", "push", "-ref", mainRef, "-before", c, "-after", strings.Repeat("f", 40)},
 		{"-event", "push", "-no-such-flag"},
 		{"-event", "push", "-before", c, "-after", c},
 		{"-event", "push", "-ref", "refs/tags/v1", "-before", c, "-after", c},
-		{"-event", "push", "-ref", mainRef, "-before", strings.Repeat("0", 40), "-after", c},
-		{"-event", "merge_group", "-after", c},
-		{"-event", "pull_request_target", "-base-ref", "main", "-head", c, "-after", c},
-		{"-after", c},
+		{"-event", "merge_group", "-ref", mainRef, "-after", c},
+		{"-event", "pull_request_target", "-ref", mainRef, "-base-ref", "main", "-head", c, "-after", c},
+		{"-ref", mainRef, "-after", c},
 		{"-event", "push", "-ref", mainRef, "-before", "--all", "-after", c},
 		{"-event", "pull_request", "-base-ref", "main", "-head", c[:12]},
 		{"-event", "workflow_dispatch", "-ref", "refs/tags/v1", "-after", c},
@@ -248,7 +315,7 @@ func TestBadArgumentsFail(t *testing.T) {
 			t.Errorf("%v: status %d, want 2:\n%s", args, status, out)
 		}
 	}
-	for _, want := range []string{"", "someone" + "@example.test", "+someone" + noreplyDomain, "12345+" + noreplyDomain} {
+	for _, want := range []string{"", "someone" + "@example.test", "+someone" + noreplyDomain, "12345+" + noreplyDomain, noreplyDomain[1:], "someone" + noreplyDomain, "12345+some one" + noreplyDomain, "12345+\u017fomeone" + noreplyDomain, "x12345+someone" + noreplyDomain} {
 		var out bytes.Buffer
 		if status := run([]string{"-want", want, "-event", "schedule", "-ref", mainRef, "-after", c}, r.dir, &out); status != 2 {
 			t.Errorf("-want %q: status %d, want 2:\n%s", want, status, out.String())

@@ -68,17 +68,22 @@ type commit struct {
 
 // same compares two addresses, ignoring the case of ASCII letters only: Unicode case
 // folding would let a look-alike, such as a long s for an s, pass as the owner's.
-func same(a, b string) bool {
-	lower := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if 'A' <= r && r <= 'Z' {
-				return r + ('a' - 'A')
-			}
-			return r
-		}, s)
-	}
-	return lower(a) == lower(b)
+func same(a, b string) bool { return lower(a) == lower(b) }
+
+// lower lowercases ASCII letters only.
+func lower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, s)
 }
+
+// noreply is the shape of a GitHub noreply address, lowercased: the account's ID, a
+// plus, the account's name, then the domain. It is matched against a lowercased
+// address, because the regexp package's case folding is Unicode's.
+var noreply = regexp.MustCompile(`^[0-9]+\+[a-z0-9-]+` + regexp.QuoteMeta(noreplyDomain) + `$`)
 
 // problems says what is wrong with a commit's addresses, if anything.
 func problems(c commit, want string) []string {
@@ -167,7 +172,9 @@ func revisions(event, ref, baseRef, before, after, head string) ([]string, error
 // commits reads the selected commits from git, in dir.
 func commits(dir string, revs []string) ([]commit, error) {
 	// Replace refs and grafts could show other authors than the commits have, and a
-	// signature check from the user's config would add lines to the output.
+	// signature check from the user's config would add lines to the output. The %ae and
+	// %ce placeholders are never mapped through a .mailmap (only %aE and %cE are);
+	// --no-use-mailmap only makes that explicit.
 	args := append([]string{"--no-replace-objects", "-c", "log.showSignature=false",
 		"log", "--no-use-mailmap", "--format=%H%x00%P%x00%ae%x00%ce"}, revs...)
 	args = append(args, "--")
@@ -209,7 +216,7 @@ func run(args []string, dir string, w io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if !strings.HasSuffix(*want, noreplyDomain) || strings.HasPrefix(*want, "+") || strings.Contains(*want, "+"+noreplyDomain) {
+	if !noreply.MatchString(lower(*want)) {
 		_, _ = fmt.Fprintln(w, "commitemails: -want must be a GitHub noreply address: id+name, then "+noreplyDomain)
 		return 2
 	}

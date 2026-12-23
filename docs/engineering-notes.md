@@ -2688,9 +2688,10 @@ already fetches the whole history.
   request's. A push to main is checked for the pushed commits (before..after). A push
   to any other branch is checked for every commit main doesn't have, which also covers
   a new branch and a force-push. The weekly run and a manual run on main check main's
-  tip; a manual run on another branch checks what main doesn't have. Any other event is
-  refused, so a trigger added later can't pass by checking the wrong commits. So d5a3f53, which is already on main, fails no run. A history scan would have
-  failed every run until that commit was gone.
+  tip; a manual run on another branch checks what main doesn't have. So d5a3f53, which
+  is already on main, fails no run; a scan of the whole history would have failed every
+  run until that commit was gone. Any other event is refused, so a trigger added later
+  can't pass by checking the wrong commits.
 - **GitHub's merges.** When a pull request is merged with a merge commit, GitHub makes
   the commit and records its own noreply address as the committer. Those commits
   are accepted only if they are merges of exactly two commits and their author is my
@@ -2701,10 +2702,16 @@ already fetches the whole history.
   required, and GitHub's merge commit is first checked after it is on main. GitHub's
   author address on that commit comes from my account's email settings. So my account
   keeps "Keep my email addresses private" and "Block command line pushes that expose my
-  email" on, and the check is what catches a mistake that gets past them.
+  email" on, and the check is what catches a mistake that gets past them. If I rewrite
+  main to remove d5a3f53, the push that does it fails the check with status 2: the
+  commit main pointed to before is gone, so its range can't be read. The run after it
+  passes.
 - **Exact comparison.** Addresses are compared ignoring the case of ASCII letters only.
-  Unicode case folding would let a look-alike (a long s for an s) pass. `git log` runs
-  with `--no-use-mailmap`, so a `.mailmap` in a pull request can't rename an address.
+  Unicode case folding would let a look-alike (a long s for an s) pass. The addresses
+  are read with git's `%ae` and `%ce`, which a `.mailmap` never changes (only `%aE` and
+  `%cE` follow it), so a `.mailmap` in a pull request can't rename an address;
+  `--no-use-mailmap` only makes that explicit. `-want` must be shaped like a noreply
+  address: digits, a plus, a name, then the domain.
   Every commit ID must be a full ID, and the base branch a plain name, so that git can
   never read a value as an option. Replace refs and grafts are ignored.
 - **It checks itself.** CI runs the tool and the workflow from the commit it checks, so
