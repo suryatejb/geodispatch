@@ -1,0 +1,189 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+// owner stands in for the owner's noreply address; other is a planted one, on a
+// domain reserved for tests.
+const (
+	owner = "12345+someone" + noreplyDomain
+	other = "planted" + "@example.test"
+)
+
+func TestProblems(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		c    commit
+		want int
+	}{
+		{"the owner's address as both", commit{parents: 1, author: owner, committer: owner}, 0},
+		{"the owner's address in other case", commit{parents: 1, author: strings.ToUpper(owner), committer: owner}, 0},
+		{"another author", commit{parents: 1, author: other, committer: owner}, 1},
+		{"another committer", commit{parents: 1, author: owner, committer: other}, 1},
+		{"another author and committer", commit{parents: 1, author: other, committer: other}, 2},
+		{"a merge GitHub made", commit{parents: 2, author: owner, committer: github}, 0},
+		{"a merge GitHub made for another author", commit{parents: 2, author: other, committer: github}, 1},
+		{"GitHub as the committer of a plain commit", commit{parents: 1, author: owner, committer: github}, 1},
+		{"GitHub as the committer of a first commit", commit{parents: 0, author: owner, committer: github}, 1},
+		{"no author address", commit{parents: 1, author: "", committer: owner}, 1},
+	} {
+		if got := problems(tc.c, owner); len(got) != tc.want {
+			t.Errorf("%s: %d problems %q, want %d", tc.name, len(got), got, tc.want)
+		}
+	}
+}
+
+// repo is a throwaway git repository whose commits name their addresses.
+type repo struct {
+	t   *testing.T
+	dir string
+}
+
+func newRepo(t *testing.T) *repo {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatal("the test needs git:", err)
+	}
+	r := &repo{t: t, dir: t.TempDir()}
+	r.git(nil, "init", "-q", "-b", "main")
+	return r
+}
+
+// git runs git in the repository, with no user or system configuration.
+func (r *repo) git(env []string, args ...string) string {
+	r.t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = r.dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "HOME="+r.dir)
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		r.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func who(author, committer string) []string {
+	return []string{"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=" + author, "GIT_COMMITTER_NAME=c", "GIT_COMMITTER_EMAIL=" + committer}
+}
+
+// commit makes a commit with these addresses and returns its SHA.
+func (r *repo) commit(author, committer, msg string) string {
+	r.t.Helper()
+	r.git(who(author, committer), "commit", "-q", "--allow-empty", "-m", msg)
+	return r.git(nil, "rev-parse", "HEAD")
+}
+
+// check runs the tool in the repository.
+func (r *repo) check(args ...string) (int, string) {
+	r.t.Helper()
+	var out bytes.Buffer
+	status := run(append([]string{"-want", owner}, args...), r.dir, &out)
+	return status, out.String()
+}
+
+// refuses runs the tool and wants it to refuse the planted commit, without printing the
+// planted address.
+func (r *repo) refuses(planted string, args ...string) {
+	r.t.Helper()
+	status, out := r.check(args...)
+	if status != 1 || !strings.Contains(out, "commit "+planted) {
+		r.t.Errorf("%v: status %d, want 1 naming %s:\n%s", args, status, planted, out)
+	}
+	if strings.Contains(out, other) {
+		r.t.Errorf("%v: the output prints the refused address:\n%s", args, out)
+	}
+}
+
+func (r *repo) accepts(args ...string) {
+	r.t.Helper()
+	if status, out := r.check(args...); status != 0 {
+		r.t.Errorf("%v: status %d, want 0:\n%s", args, status, out)
+	}
+}
+
+// A commit with another author or committer is refused on every event, and the
+// owner's own commits around it are accepted.
+func TestPlantedCommitIsRefused(t *testing.T) {
+	r := newRepo(t)
+	first := r.commit(owner, owner, "first")
+	good := r.commit(owner, owner, "good")
+	r.accepts("-event", "push", "-before", first, "-after", good)
+	r.accepts("-event", "pull_request", "-base", first, "-head", good)
+
+	byAuthor := r.commit(other, owner, "planted author")
+	r.refuses(byAuthor, "-event", "push", "-before", good, "-after", byAuthor)
+	r.refuses(byAuthor, "-event", "pull_request", "-base", first, "-head", byAuthor)
+	r.refuses(byAuthor, "-event", "workflow_dispatch", "-after", byAuthor)
+
+	byCommitter := r.commit(owner, other, "planted committer")
+	r.refuses(byCommitter, "-event", "push", "-before", byAuthor, "-after", byCommitter)
+	r.refuses(byCommitter, "-event", "schedule", "-after", byCommitter)
+
+	// A planted commit deep in the range is found, not only the newest.
+	last := r.commit(owner, owner, "after the planted ones")
+	r.refuses(byAuthor, "-event", "pull_request", "-base", first, "-head", last)
+	r.refuses(byCommitter, "-event", "pull_request", "-base", first, "-head", last)
+	r.refuses(byAuthor, "-event", "push", "-before", first, "-after", last)
+	r.accepts("-event", "workflow_dispatch", "-after", last)
+}
+
+// A merge GitHub made is accepted with GitHub as its committer, but a plain commit with
+// GitHub as its committer is not.
+func TestGitHubMerges(t *testing.T) {
+	r := newRepo(t)
+	base := r.commit(owner, owner, "base")
+	r.git(nil, "checkout", "-q", "-b", "feature")
+	r.commit(owner, owner, "feature")
+	r.git(nil, "checkout", "-q", "main")
+	r.commit(owner, owner, "main moves on")
+	r.git(who(owner, github), "merge", "-q", "--no-ff", "-m", "Merge pull request", "feature")
+	merge := r.git(nil, "rev-parse", "HEAD")
+	r.accepts("-event", "push", "-before", base, "-after", merge)
+
+	plain := r.commit(owner, github, "GitHub as the committer, not a merge")
+	r.refuses(plain, "-event", "push", "-before", merge, "-after", plain)
+}
+
+// A new branch is checked for the commits main does not have, so an older commit on
+// main is not checked again.
+func TestNewBranchIsCheckedAgainstMain(t *testing.T) {
+	r := newRepo(t)
+	r.commit(other, other, "an old commit on main")
+	onMain := r.commit(owner, owner, "main")
+	r.git(nil, "update-ref", "refs/remotes/origin/main", onMain)
+	good := r.commit(owner, owner, "the new branch")
+	r.accepts("-event", "push", "-before", strings.Repeat("0", 40), "-after", good)
+	planted := r.commit(other, owner, "planted on the new branch")
+	r.refuses(planted, "-event", "push", "-before", strings.Repeat("0", 40), "-after", planted)
+}
+
+// Missing or bad arguments, and a commit git can't find, fail with status 2: the check
+// never passes on what it could not read.
+func TestBadArgumentsFail(t *testing.T) {
+	r := newRepo(t)
+	c := r.commit(owner, owner, "first")
+	for _, args := range [][]string{
+		{"-event", "push", "-before", c},
+		{"-event", "pull_request", "-base", c},
+		{"-event", "pull_request", "-head", c},
+		{"-event", "schedule"},
+		{"-event", "push", "-before", c, "-after", strings.Repeat("f", 40)},
+		{"-event", "push", "-no-such-flag"},
+	} {
+		if status, out := r.check(args...); status != 2 {
+			t.Errorf("%v: status %d, want 2:\n%s", args, status, out)
+		}
+	}
+	for _, want := range []string{"", "someone" + "@example.test", "+someone" + noreplyDomain, "12345+" + noreplyDomain} {
+		var out bytes.Buffer
+		if status := run([]string{"-want", want, "-event", "schedule", "-after", c}, r.dir, &out); status != 2 {
+			t.Errorf("-want %q: status %d, want 2:\n%s", want, status, out.String())
+		}
+	}
+}

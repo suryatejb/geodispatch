@@ -2668,3 +2668,41 @@ The nits:
 - Snapshots and compaction (and installing a snapshot a replica is sent), the gRPC
   transport, `cmd/assignd`, and the boot-ID marker's use in it.
 - A count of the messages `Step` drops.
+
+## 2026-12-23: a check that commits use my noreply address
+
+One commit on main (d5a3f53, a merge) was made with a private address instead of my
+GitHub noreply address. I'll deal with that commit myself; history is not rewritten
+here. This check stops it happening again. An AI tool wrote it, and I have not reviewed
+it.
+
+### How it works
+
+`tools/commitemails` reads the commits CI is checking and fails if one has an author or
+committer address other than my noreply address. It runs in the security job, which
+already fetches the whole history.
+
+- **Which commits.** A pull request is checked for its own commits (base..head), and a
+  push for the pushed ones (before..after). A new branch is checked for the commits main
+  doesn't have. Any other event (the weekly run, a manual run) checks the one commit it
+  runs on. So d5a3f53, which is already on main, fails no run. A history scan would have
+  failed every run until that commit was gone.
+- **GitHub's merges.** When a pull request is merged with a merge commit, GitHub makes
+  the commit and records its own noreply address as the committer. Those commits
+  are accepted only if they are merge commits (two parents) and their author is my
+  address. A plain commit with GitHub as its committer is refused.
+- **No address in the repo or the log.** My address contains my account name, so it is
+  not written in the repo: CI builds it from GitHub's context (`repository_owner_id` and
+  `repository_owner`). The tool never prints an address it refuses, because CI logs are
+  public. It names the commit and says which address is wrong.
+- **It fails closed.** A missing argument, an unreadable commit or a git error is exit
+  status 2, never a pass.
+
+### How it is checked
+
+The tests build throwaway repositories with planted commits made with another address,
+as the author and as the committer. They check every event, a planted commit deep in a
+range, GitHub's merges, a new branch, bad arguments, and that the refused address is not
+printed. Each rule has a planted fault in the tool, and the run is saved with this pull
+request's evidence. The tool was also run on this repository's real history: it refuses
+d5a3f53 and accepts the commits since.

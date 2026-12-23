@@ -10,8 +10,10 @@
 #             Go code is what buf generates from it
 #   lint      golangci-lint, go.mod and go.sum are tidy, and nothing needs cgo (the
 #             race detector in the test job still uses it)
-#   security  secret scan of the whole history (gitleaks), and known vulnerabilities the
-#             code can reach (govulncheck); accepted ones are in .vulnaccept
+#   security  secret scan of the whole history (gitleaks), known vulnerabilities the
+#             code can reach (govulncheck; accepted ones are in .vulnaccept), and that
+#             every commit checked was made with the owner's noreply address
+#             (tools/commitemails)
 #   docs      Markdown links, and a lint of this workflow (actionlint)
 #   bench     the tests of the baseline's summary rules and of its runner, shellcheck on
 #             the runner, and a check that the committed summary is what summarize.py makes
@@ -182,6 +184,20 @@ jobs:
       - name: Reachable vulnerabilities (govulncheck)
         if: ${{ !cancelled() }} # also when the secret scan has failed
         run: govulncheck -format json ./... | go run ./tools/vulngate .vulnaccept
+      - name: Commits use the owner's noreply address
+        if: ${{ !cancelled() }}
+        # The address is built from GitHub's context, so no account name is written here.
+        # A pull request is checked for its own commits, a push for the pushed ones.
+        env:
+          OWNER: ${{ github.repository_owner }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          go run ./tools/commitemails -want "$OWNER_ID+$OWNER"@users.noreply.github.com
+          -event "$GITHUB_EVENT_NAME" -before "$BEFORE" -after "$AFTER" -base "$BASE" -head "$HEAD"
 
   docs:
     name: Docs links and workflow lint
