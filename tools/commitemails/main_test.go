@@ -223,6 +223,28 @@ func TestRevisionsRefuse(t *testing.T) {
 	}
 }
 
+// A replace ref can't make a planted commit look like the owner's.
+func TestReplaceRefDoesNotHideAnAddress(t *testing.T) {
+	r := newRepo(t)
+	first := r.commit(owner, owner, "first")
+	planted := r.commit(other, other, "planted")
+	copied := r.git(who(owner, owner), "commit-tree", planted+"^{tree}", "-p", first, "-m", "the owner's copy")
+	r.git(nil, "replace", planted, copied)
+	r.refuses(planted, r.pr(first, planted)...)
+}
+
+// The owner's address may come with capitals, as GitHub gives the account's name.
+func TestCapitalsInTheOwnersAddress(t *testing.T) {
+	r := newRepo(t)
+	first := r.commit(owner, owner, "first")
+	good := r.commit(owner, owner, "good")
+	var out bytes.Buffer
+	args := append([]string{"-want", "12345+SomeOne" + noreplyDomain}, r.pr(first, good)...)
+	if status := run(args, r.dir, &out); status != 0 {
+		t.Errorf("status %d, want 0:\n%s", status, out.String())
+	}
+}
+
 // A .mailmap in the repository can't turn a planted address into the owner's.
 func TestMailmapDoesNotHideAnAddress(t *testing.T) {
 	r := newRepo(t)
@@ -315,7 +337,9 @@ func TestBadArgumentsFail(t *testing.T) {
 			t.Errorf("%v: status %d, want 2:\n%s", args, status, out)
 		}
 	}
-	for _, want := range []string{"", "someone" + "@example.test", "+someone" + noreplyDomain, "12345+" + noreplyDomain, noreplyDomain[1:], "someone" + noreplyDomain, "12345+some one" + noreplyDomain, "12345+\u017fomeone" + noreplyDomain, "x12345+someone" + noreplyDomain} {
+	for _, want := range []string{"", "someone" + "@example.test", "+someone" + noreplyDomain, "12345+" + noreplyDomain, noreplyDomain[1:], "someone" + noreplyDomain, "12345+some one" + noreplyDomain, "12345+\u017fomeone" + noreplyDomain, "x12345+someone" + noreplyDomain,
+		// The Kelvin sign, which Unicode lowercases to an ASCII k.
+		"12345+\u212aelvin" + noreplyDomain} {
 		var out bytes.Buffer
 		if status := run([]string{"-want", want, "-event", "schedule", "-ref", mainRef, "-after", c}, r.dir, &out); status != 2 {
 			t.Errorf("-want %q: status %d, want 2:\n%s", want, status, out.String())

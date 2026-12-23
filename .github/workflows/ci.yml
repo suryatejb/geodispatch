@@ -189,8 +189,9 @@ jobs:
         # The address is built from GitHub's default variables, so no account name is
         # written here or echoed in the step's log. A pull request is checked for the
         # commits its base branch lacks, a push to main for the pushed ones, and a push
-        # to another branch for every commit main lacks. It finds a wrong address but
-        # can't stop one: GitHub's own merge commit is checked once it is on main.
+        # to a phase0/** branch for every commit main lacks; other branches only once a
+        # pull request is open. It finds a wrong address but can't stop one: GitHub's own
+        # merge commit is checked once it is on main.
         env:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.pull_request.head.sha || github.sha }}

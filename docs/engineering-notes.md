@@ -2686,8 +2686,9 @@ already fetches the whole history.
   base branch, as CI fetched it, doesn't have. The base commit GitHub recorded with the
   event can be older, and then main's own later commits would count as the pull
   request's. A push to main is checked for the pushed commits (before..after). A push
-  to any other branch is checked for every commit main doesn't have, which also covers
-  a new branch and a force-push. The weekly run and a manual run on main check main's
+  to a `phase0/**` branch, the only other branches push CI runs on, is checked for
+  every commit main doesn't have, which also covers a new branch and a force-push. Any
+  other branch is checked only once a pull request is open for it. The weekly run and a manual run on main check main's
   tip; a manual run on another branch checks what main doesn't have. So d5a3f53, which
   is already on main, fails no run; a scan of the whole history would have failed every
   run until that commit was gone. Any other event is refused, so a trigger added later
@@ -2702,10 +2703,14 @@ already fetches the whole history.
   required, and GitHub's merge commit is first checked after it is on main. GitHub's
   author address on that commit comes from my account's email settings. So my account
   keeps "Keep my email addresses private" and "Block command line pushes that expose my
-  email" on, and the check is what catches a mistake that gets past them. If I rewrite
-  main to remove d5a3f53, the push that does it fails the check with status 2: the
-  commit main pointed to before is gone, so its range can't be read. The run after it
-  passes.
+  email" on, and the check is what catches a mistake that gets past them. A branch
+  pushed without a pull request (other than `phase0/**`) is never checked: my flow
+  pushes a branch before opening its pull request, so that first push is checked only
+  when the pull request opens. If I rewrite main to remove d5a3f53, the push that does
+  it usually fails the check with status 2, because the commit main pointed to before
+  is gone and its range can't be read; if another branch still holds that commit, the
+  rewritten commits are checked instead. Either way it fails closed, and the run after
+  it passes.
 - **Exact comparison.** Addresses are compared ignoring the case of ASCII letters only.
   Unicode case folding would let a look-alike (a long s for an s) pass. The addresses
   are read with git's `%ae` and `%ce`, which a `.mailmap` never changes (only `%aE` and
@@ -2713,7 +2718,8 @@ already fetches the whole history.
   `--no-use-mailmap` only makes that explicit. `-want` must be shaped like a noreply
   address: digits, a plus, a name, then the domain.
   Every commit ID must be a full ID, and the base branch a plain name, so that git can
-  never read a value as an option. Replace refs and grafts are ignored.
+  never read a value as an option. Replace refs are ignored, so a replacement can't
+  stand in for a commit (CI doesn't fetch them, so this is for local runs).
 - **It checks itself.** CI runs the tool and the workflow from the commit it checks, so
   a change that broke them would be checked by the broken version. The check guards
   against mistakes, not against someone who can push.
@@ -2731,10 +2737,9 @@ as the author and as the committer. They check every event, a planted commit dee
 range, GitHub's merges, a new branch, bad arguments, and that the refused address is not
 printed. Each rule has a planted fault in the tool; the runs are saved in the evidence
 directory for 2026-12-23 (`proofs-emails*`, the last on this pull request's final
-commit). The tool was also run on this repository's real history, saved in
-`emails-real-history`: as pushes, bddbf6a..dd50776 and a7bd366..dd50776 (both hold
-d5a3f53) are refused, and dd50776..a921c03, the 42 commits since with GitHub's merges
-among them, is accepted. That run used the tool before the second review; its rules for
-a push to main are unchanged since. Two hardening steps have no planted fault: ignoring
-replace refs and turning off signature output, because no test repository can make
-either one matter.
+commit). The tool was also run on this repository's real history, built from this pull
+request's last code change, and saved in `emails-real-history-2`: as pushes to main,
+bddbf6a..dd50776 and a7bd366..dd50776 (both hold d5a3f53) are refused, and
+dd50776..787d495, the 54 commits since with GitHub's merges among them, is accepted; so
+is a weekly run on 787d495. The output holds no address. Turning off signature output has no planted fault: it
+only matters with a signing key in the user's git config.
