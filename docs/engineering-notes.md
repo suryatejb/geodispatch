@@ -3324,9 +3324,10 @@ reviewed it.
 ### Tests
 
 - `TestOnlyLoopbackAddresses`: 127.0.0.1, ::1 and the IPv4-mapped loopback address are
-  accepted; the unspecified address, `localhost`, a name, a documentation IPv6
-  address, an empty host and a link-local address are refused, for `-listen` and for a
-  peer, with the address named.
+  accepted. Refused, for `-listen` and for a peer, with the address named: the
+  unspecified address, `localhost`, a name, a documentation IPv6 address, a private
+  (unique local) IPv6 address, an empty host, and link-local addresses with and
+  without a zone.
 - `TestNonLoopbackAddressIsRefused`: the process exits with 1 for a non-loopback
   `-listen` and for a non-loopback peer, and has not made its log.
 

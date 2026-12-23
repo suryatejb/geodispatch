@@ -118,7 +118,7 @@ func TestOnlyLoopbackAddresses(t *testing.T) {
 	if err := loopbackOnly("[::1]:50061", ok); err != nil {
 		t.Fatalf("-listen on ::1 refused: %v", err)
 	}
-	for _, bad := range []string{"[::]:50061", "localhost:50061", "example.test:50061", "[2001:db8::1]:50061", ":50061", "[fe80::1%lo]:50061"} {
+	for _, bad := range []string{"[::]:50061", "localhost:50061", "example.test:50061", "[2001:db8::1]:50061", "[fd00::1]:50061", ":50061", "[fe80::1]:50061", "[fe80::1%lo]:50061"} {
 		if err := loopbackOnly(bad, ok); err == nil || !strings.Contains(err.Error(), "-listen") || !strings.Contains(err.Error(), bad) {
 			t.Errorf("-listen %q: %v", bad, err)
 		}
