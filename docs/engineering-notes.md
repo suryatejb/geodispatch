@@ -3809,3 +3809,65 @@ after it. It also found that the leader-change check claimed too much: the answe
 counts comes when the leader or the term changes, and a restarted follower that starts
 an election changes the term. The check and these notes now say "the leader or the
 term".
+
+## 2026-12-23: the replica's own measures
+
+An AI tool wrote this, and I have not reviewed it.
+
+Phase 1 measures commit latency, assignments per second and snapshot time. As in
+Phase 0, the server's own times decide, so the replica now measures them itself,
+before any load is run against it (that is the next pull request).
+
+- `raftnode.Config.OnCommitted` is told, for each proposal answered with a result, how
+  long it took from `Propose`'s call to the result: the wait to be taken by the
+  replica's loop, Raft's commit (a quorum's log writes and syncs) and the apply on this
+  replica. A proposal that ends with an error is not reported. It is the commit
+  latency as the replica that proposed sees it, apply included.
+- `raftnode.Config.OnSnapshot` is told of each snapshot the replica takes (not one it
+  installs from the leader): how long it took, from encoding the state machine to
+  compacting the log, and its size. The replica also logs each one: "replica N took a
+  snapshot at index I: B bytes in D".
+- `assignd -metrics <loopback host:port>` serves them at `/metrics`, with each API
+  call's time: `geodispatch_rpc_duration_seconds{method,code}` (the name and buckets
+  indexd uses, from a gRPC stats handler that times a call from its arrival),
+  `geodispatch_commit_duration_seconds`, `geodispatch_snapshot_duration_seconds` and
+  `geodispatch_snapshot_bytes`. Empty, the default, serves none. Like the other
+  addresses, it must be a loopback IP until TLS is built.
+- `assignd -snapshot-every` and `-keep-entries` set raftnode's `SnapshotEvery` and
+  `KeepEntries` (0: their defaults, 10,000 and 5,000), so that a test or a measurement
+  can make snapshots happen. These two lines are the same as in pull request #21, which
+  needs them too.
+
+### How it is checked
+
+- `TestOnCommittedTimesEachAnsweredProposal`: one replica whose log syncs each take at
+  least 20 ms. Each of 20 proposals must be reported once, at 20 ms or more (a time
+  taken after the commit would be shorter), and a proposal to the stopped replica,
+  ending with `ErrStopped`, must not be reported. In a run the AI tool made under
+  `-race`, each took about 42 ms: two syncs.
+- `TestOnSnapshotReportsEachSnapshotTaken`: one replica snapshotting every 20 entries,
+  70 proposals. The snapshots reported must be those logged, one for one, with the
+  same size and time, at least 3, and the last at the index the replica's status gives.
+- `TestMetricsCountTheReplicasOwnWork`: three replica processes, the first serving its
+  metrics, all snapshotting every 20 entries. 30 updates go through the first and 5
+  through the second. The first must count exactly 30 `UpdateVehicle` calls answered
+  OK, as many commits, a commit time within the calls' time, and as many snapshots as
+  its log says (counted before and after the read, since the leader's Expire commands
+  keep adding entries), with a size.
+- `-metrics` beyond the machine (the unspecified IPv4 address, or a name) is refused before the data
+  directory is touched, and `-metrics :port` is refused.
+- Planted faults, each run three times from a clean clone, each run having to fail
+  with the fault's message: the commit timed from after its result; a proposal ending
+  with an error reported; the snapshot hook not called, given a size of 0, or the
+  snapshot not logged; `assignd` not passing either hook to raftnode; no stats handler
+  on the API server; the method names not known (every call recorded as "other"); and
+  `-metrics` taking the name `localhost` for the loopback IP. The check removed altogether is not
+  planted: the replica would then listen on every interface for the unspecified-address
+  and `:port` cases, and fault runs stay on the loopback address. Their results are in the pull
+  request's description.
+
+### What these numbers are not
+
+They are the replica's view: no network between the client and the replica, and, for
+a proposal through a follower, the forwarding to the leader is inside the commit time.
+They don't include the client's own wait, which the load generator measures.
