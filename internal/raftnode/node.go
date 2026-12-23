@@ -152,6 +152,10 @@ type Status struct {
 // rulesFile is where StateDir keeps the timing rules.
 const rulesFile = "assign-rules.json"
 
+// maxSizePerMsg bounds the entries Raft batches in one message, beyond the first: a
+// message holds at most max(one entry, maxSizePerMsg) of entries.
+const maxSizePerMsg = 1 << 20
+
 // envelopeHead is the size of the proposer's ID, nonce and sequence number.
 const envelopeHead = 24
 
@@ -210,7 +214,7 @@ func Start(cfg Config) (*Node, error) {
 	}
 	rn, err := raft.NewRawNode(&raft.Config{
 		ID: cfg.ID, ElectionTick: 10, HeartbeatTick: 1, Storage: st,
-		MaxSizePerMsg: 1 << 20, MaxInflightMsgs: 256, CheckQuorum: true, PreVote: true,
+		MaxSizePerMsg: maxSizePerMsg, MaxInflightMsgs: 256, CheckQuorum: true, PreVote: true,
 		Logger: &raft.DefaultLogger{Logger: cfg.RaftLog},
 	})
 	if err != nil {
