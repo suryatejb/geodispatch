@@ -26,7 +26,7 @@ func canned() string {
 
 func fromCanned(t *testing.T, extra ...string) Run {
 	t.Helper()
-	lines, err := ParseLog(canned()+strings.Join(extra, "\n"), time.UTC)
+	lines, err := ParseLog(canned()+strings.Join(append(extra, ""), "\n"), time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,5 +103,18 @@ func TestParseLogRefusesAChangedFormat(t *testing.T) {
 	lines, err := ParseLog("unrelated\nassignd 1: "+logAt(0)+" replica 1 stops: closed\n", time.UTC)
 	if err != nil || len(lines) != 0 {
 		t.Errorf("other lines: %v, %v", lines, err)
+	}
+}
+
+// A replica's output is read while it is written, so its last line may be only a part:
+// "term 1" out of "term 12", or a line too short to match. Such a part is left for the
+// next read.
+func TestParseLogLeavesAPartLine(t *testing.T) {
+	full := "assignd 2: " + logAt(5) + " replica 2 is at term 3\n"
+	for _, part := range []string{"assignd 2: " + logAt(6) + " replica 2 is at term", "assignd 2: " + logAt(6) + " replica 2 is at term 1"} {
+		lines, err := ParseLog(full+part, time.UTC)
+		if err != nil || len(lines) != 1 || lines[0].N != 3 {
+			t.Errorf("%q: %v, %v", part, lines, err)
+		}
 	}
 }

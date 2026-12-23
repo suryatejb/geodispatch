@@ -48,7 +48,11 @@ var kinds = map[string]LineKind{
 // error, so that a change in the format can't make the checks see nothing.
 func ParseLog(out string, loc *time.Location) ([]Line, error) {
 	var lines []Line
-	for i, s := range strings.Split(out, "\n") {
+	parts := strings.Split(out, "\n")
+	// The text after the last newline is a line still being written: it is left for the
+	// next read, so that a part of a line is not taken for a line.
+	parts = parts[:len(parts)-1]
+	for i, s := range parts {
 		m := logLine.FindStringSubmatch(strings.TrimSuffix(s, "\r"))
 		if m == nil {
 			if strings.Contains(s, " replica ") && (strings.Contains(s, " is the leader at term") ||

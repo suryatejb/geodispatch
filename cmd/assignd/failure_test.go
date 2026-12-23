@@ -234,17 +234,41 @@ func cycle(s *shard, rec *history.Recorder, client int, vehicle string, version 
 // replicas running, the leader is killed, and the load goes on: the time to the first
 // answered write is the failover. Last, the lagging replica is made to serve the
 // read-back.
+// lagWrites is how many writes are answered while a follower is stopped. The
+// leader's appends to it are not all lost: the transport queues messages for a peer
+// that is down (up to 1,024) and Raft keeps up to 256 appends in flight, so after the
+// restart the queued ones arrive, in order. Each holds at most the entries proposed
+// since the one before: with the four clients, each with one call open, and the
+// leader's lease expiry, at most 5. So they reach at most 256 * 5 = 1,280 entries past
+// the replica's last, and with 2,000 writes answered, each an entry, the leader's log
+// starts (100 kept, a snapshot every 20) well past that: the replica must install a
+// snapshot. (Waiting 1.5 s, and then for 300 writes, was too few: the queued appends
+// covered the gap, the replica caught up without a snapshot, and the test stopped
+// waiting for one.)
+const lagWrites = 2000
+
+// answered counts the operations the shard answered.
+func answered(rec *history.Recorder) int {
+	n := 0
+	for _, op := range rec.Ops() {
+		if op.Outcome == history.OK {
+			n++
+		}
+	}
+	return n
+}
+
 func runFailure(t *testing.T, mode failureMode) history.Run {
 	const clients = 4
 	snapEvery := "20"
 	if mode.noSnapshots {
 		snapEvery = "1000000"
 	}
-	// The leader keeps 100 entries before each snapshot: the lagging replica, stopped
-	// for 1.5 s under load, misses several hundred, so it must install a snapshot, and
-	// it then has a little time to take the entries after it before the next one. (With
-	// 5, under -race on 2 CPUs, it installed snapshot after snapshot, 52 in 15 s, and
-	// never caught up.)
+	// The leader keeps 100 entries before each snapshot, and the lagging replica stays
+	// stopped until lagWrites writes are answered (see lagWrites), so it must install a
+	// snapshot; it then has a little time to take the entries after it before the next
+	// one. (With 5 kept, under -race on 2 CPUs, it installed snapshot after snapshot, 52
+	// in 15 s, and never caught up.)
 	flags := []string{"-snapshot-every", snapEvery, "-keep-entries", "100"}
 	rs := group(t, 3)
 	for _, r := range rs {
@@ -301,8 +325,14 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	}()
 
 	// Under load, the leader snapshots and compacts; then the follower restarts, far
-	// behind, and catches up while the leader runs.
-	time.Sleep(1500 * time.Millisecond)
+	// behind, and catches up while the leader runs. It stays stopped for a count of
+	// answered writes, not a time, so that the snapshot is needed however fast the
+	// machine is.
+	stoppedAt := time.Now()
+	waitFor(t, fmt.Sprintf("%d writes answered while a follower is stopped", lagWrites), 60*time.Second, func() bool {
+		return answered(rec) >= lagWrites
+	})
+	t.Logf("the follower restarts after %d writes were answered, %v after it stopped", answered(rec), time.Since(stoppedAt).Round(time.Millisecond))
 	lagRestarted := time.Now()
 	lag.start(t, flags...)
 	installed := func() int { return strings.Count(lag.out.String(), "installed a snapshot at index") }

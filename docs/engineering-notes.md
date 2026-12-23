@@ -3546,8 +3546,10 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
    until it has a result; each try has 300 ms and is a recorded operation. A call
    refused with any other error, UNKNOWN included (the replica never sends it), stops
    its client, and the checks report it.
-4. After 1.5 s of load, the stopped follower restarts. The leader has compacted its
-   log, so the follower must install a snapshot; the test waits for its "installed a
+4. Once 2,000 writes have been answered under load, the stopped follower restarts. The
+   leader, which keeps 100 entries and snapshots every 20, has compacted its log past
+   anything the follower can still get from the appends queued for it (below), so the
+   follower must install a snapshot; the test waits for its "installed a
    snapshot" line, with the leader still running, and then for it to answer a write
    itself, which it does only once it has applied that write and everything before it.
 5. With all three replicas running, the leader is killed with SIGKILL, and the load
@@ -3698,8 +3700,24 @@ found its first try applied and was refused. Three causes, each fixed:
   pull request (#28): they now get an unknown outcome at once.
 - With 5 entries kept before each snapshot, the restarted replica under `-race` kept
   falling behind again while it installed one: 52 snapshots in 15 s in one run. The
-  leader now keeps 100. The replica still misses several hundred entries while it is
-  stopped, so it must still install a snapshot, and the test still fails if it does not.
+  leader now keeps 100, and the replica still has to install a snapshot (next).
+
+The second CI run failed too, in the run where the leader is never killed: the replica
+did not install a snapshot within 20 s, and it failed the same way on my laptop under
+`-race` on 2 CPUs, in about one run in three, also with a wait for 300 answered writes
+in place of the fixed 1.5 s. Logging each message on both ends of the transport, in a
+throwaway copy, showed why: the restarted replica got only appends and heartbeats, and
+no append was rejected. The leader's transport queues the messages for a peer that is
+down (up to 1,024), and Raft keeps up to 256 appends in flight; after the restart the
+queued appends arrive in order, and when they reach past the start of the leader's
+log, the replica catches up from them, and needs no snapshot. With four clients, each
+with one call open, and the leader's lease expiry, an append holds at most 5 entries,
+so the queued ones reach at most 1,280 entries past the replica's last. The test now
+waits for 2,000 answered writes, each an entry, which puts the start of the leader's log
+(100 kept, a snapshot every 20) well past that. The planted fault that restarts the
+replica at once (`lag-writes-none`) shows the wait is what makes the snapshot needed.
+That queue is safe for Raft (the appends are in order and from the leader's term) and
+is not changed here.
 - The test sent that write again after a try timed out, and refused STALE_SEQ, which the
   second try gets when the first was applied. Now a try with an unknown outcome is sent
   again, the same write, and STALE_SEQ counts only after such a try.
