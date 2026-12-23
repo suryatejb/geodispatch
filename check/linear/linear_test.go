@@ -74,7 +74,8 @@ func TestLegalHistories(t *testing.T) {
 			reg(0, 1),
 			assign(1, "a", 1, 2, 3, ok(2, 1)), complete(1, "c", 1, 4, 5, ok(3, 1)),
 			assign(2, "b", 3, 6, 7, ok(4, 2)),
-			complete(3, "c2", 1, 8, 9, Result{Code: "STALE_TOKEN", Version: 4, Token: 1}) // another client holding the old token,
+			complete(3, "c2", 1, 8, 9, Result{Code: "STALE_TOKEN", Version: 4, Token: 1}), // another client holding the old token
+			complete(2, "c3", 2, 10, 11, ok(5, 2)),                                        // the current holder completes
 		}},
 	} {
 		if res := check(t, c.calls); res != porcupine.Ok {
