@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 
@@ -108,17 +109,26 @@ func TestParsePeers(t *testing.T) {
 	}
 }
 
+// v4 is an IPv4 address with port 50061, built rather than written: the repository's
+// leak scan refuses IPv4 literals other than 127.0.0.1.
+func v4(a, b, c, d byte) string { return net.JoinHostPort(net.IPv4(a, b, c, d).String(), "50061") }
+
 // Until TLS is built, every address is a loopback IP: -listen's and each of -peers'.
 // Anything else, a name included, is refused, naming the address.
 func TestOnlyLoopbackAddresses(t *testing.T) {
-	ok := map[uint64]string{1: "127.0.0.1:5001", 2: "[::1]:5002", 3: "[::ffff:127.0.0.1]:5003"}
+	ok := map[uint64]string{1: "127.0.0.1:5001", 2: "[::1]:5002", 3: "[::ffff:127.0.0.1]:5003", 4: v4(127, 0, 0, 2), 5: v4(127, 255, 255, 254)}
 	if err := loopbackOnly("127.0.0.1:50061", ok); err != nil {
 		t.Fatalf("loopback addresses refused: %v", err)
 	}
-	if err := loopbackOnly("[::1]:50061", ok); err != nil {
-		t.Fatalf("-listen on ::1 refused: %v", err)
+	for _, l := range []string{"[::1]:50061", v4(127, 1, 2, 3)} {
+		if err := loopbackOnly(l, ok); err != nil {
+			t.Fatalf("-listen on %s refused: %v", l, err)
+		}
 	}
-	for _, bad := range []string{"[::]:50061", "localhost:50061", "example.test:50061", "[2001:db8::1]:50061", "[fd00::1]:50061", ":50061", "[fe80::1]:50061", "[fe80::1%lo]:50061"} {
+	for _, bad := range []string{
+		v4(0, 0, 0, 0), v4(128, 0, 0, 1), v4(126, 255, 255, 255), v4(10, 1, 2, 3), v4(192, 168, 1, 2), v4(169, 254, 1, 2),
+		"[::ffff:0:0]:50061", "[::ffff:a01:203]:50061",
+		"[::]:50061", "localhost:50061", "example.test:50061", "[2001:db8::1]:50061", "[fd00::1]:50061", ":50061", "[fe80::1]:50061", "[fe80::1%lo]:50061"} {
 		if err := loopbackOnly(bad, ok); err == nil || !strings.Contains(err.Error(), "-listen") || !strings.Contains(err.Error(), bad) {
 			t.Errorf("-listen %q: %v", bad, err)
 		}

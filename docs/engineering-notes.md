@@ -3317,19 +3317,25 @@ reviewed it.
 - Why: without TLS, anyone who can reach a replica's address can call its API, and Raft
   trusts every message it receives, so a forged message could change the group's
   state. On loopback only processes on the same machine can reach it.
-- **TLS is required before any deployment on more than one machine**: kind, EKS, or
-  replicas on two hosts. Building it means mutual TLS between replicas and TLS for
+- **TLS is required before any deployment on more than one machine**, and in fact
+  before any deployment where the replicas don't share one network namespace: kind
+  (one machine, but a pod each), EKS, or replicas on two hosts. Building it means mutual TLS between replicas and TLS for
   clients; the loopback rule is then lifted only when TLS is on.
 
 ### Tests
 
-- `TestOnlyLoopbackAddresses`: 127.0.0.1, ::1 and the IPv4-mapped loopback address are
-  accepted. Refused, for `-listen` and for a peer, with the address named: the
-  unspecified address, `localhost`, a name, a documentation IPv6 address, a private
-  (unique local) IPv6 address, an empty host, and link-local addresses with and
-  without a zone.
+- `TestOnlyLoopbackAddresses`: 127.0.0.1, other 127.x.x.x addresses, ::1 and the
+  IPv4-mapped loopback address are accepted. Refused, for `-listen` and for a peer,
+  with the address named: the unspecified address in both forms, addresses just
+  outside 127.x.x.x, private and link-local IPv4 addresses, IPv4-mapped forms of
+  non-loopback addresses, `localhost`, a name, a documentation IPv6 address, a private
+  (unique local) IPv6 address, an empty host, and link-local IPv6 addresses with and
+  without a zone. The IPv4 addresses are built in the test, since the repository's leak
+  scan refuses IPv4 literals other than 127.0.0.1.
 - `TestNonLoopbackAddressIsRefused`: the process exits with 1 for a non-loopback
-  `-listen` and for a non-loopback peer, and has not made its log.
+  `-listen` (IPv6 and IPv4) and for a non-loopback peer, and has made neither its log
+  nor its state directory.
+- The help of `-listen` and `-peers` states the rule.
 
 ### The file systems the log refuses
 
@@ -3346,8 +3352,10 @@ statfs(2) reports (`notLocal` in `cmd/assignd/mount_linux.go`):
 
 It also refuses a log directory that is the root of a file system, where mkfs leaves
 `lost+found`, which the log would refuse as a file it doesn't know. This also refuses,
-conservatively, a directory bind-mounted from another place. Anything else is
+conservatively, a directory bind-mounted from another file system and a btrfs
+subvolume; a bind mount within one file system is accepted. Any other file system is
 accepted: ext4, XFS and Btrfs, and also overlay, which is a local file system's layers.
-`TestLogDirNotOnALocalDiskIsRefused` compares the whole list with a copy of this table,
-and runs the refusal for several of them and the acceptance for ext4, XFS, Btrfs and
-overlay.
+`TestLogDirNotOnALocalDiskIsRefused` compares the code's list with a second copy of it
+in the test, runs the refusal for every one of them, and the acceptance for ext4, XFS,
+Btrfs and overlay. Nothing checks this table against the code; it was compared by hand
+on 2026-12-23 (19 file systems).

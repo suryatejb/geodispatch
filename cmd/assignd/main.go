@@ -6,7 +6,8 @@
 // -listen defaults to 127.0.0.1; -peers has no default. Every address must be a loopback
 // address (127.x.x.x or ::1, written as an IP, not a name): the replicas don't use
 // TLS yet, so they must not listen or connect beyond the machine. TLS comes before any
-// deployment on more than one machine. A replica is started with -new only the first
+// deployment where the replicas don't share one network namespace (kind, EKS, two
+// hosts). A replica is started with -new only the first
 // time, when the group is created; after that it restarts from its log, and a lost log
 // refuses the start (a lost replica is replaced, not restarted empty).
 //
@@ -53,8 +54,8 @@ type options struct {
 func defineFlags(fs *flag.FlagSet) *options {
 	o := &options{}
 	fs.Uint64Var(&o.id, "id", 0, "this replica's ID, one of -peers")
-	fs.StringVar(&o.peers, "peers", "", "every replica of the group as id=host:port, comma-separated: the addresses Raft's messages go to")
-	fs.StringVar(&o.listen, "listen", "127.0.0.1:50061", "gRPC address of AssignmentService")
+	fs.StringVar(&o.peers, "peers", "", "every replica of the group as id=host:port, comma-separated: the addresses Raft's messages go to; each a loopback IP (127.x.x.x or ::1) until TLS is built")
+	fs.StringVar(&o.listen, "listen", "127.0.0.1:50061", "gRPC address of AssignmentService; a loopback IP (127.x.x.x or ::1) until TLS is built")
 	fs.StringVar(&o.data, "data", "", "the replica's data directory: the log in wal/, the state in state/; on a local disk, not the root of a volume")
 	fs.StringVar(&o.tmpfs, "tmpfs-dir", "/dev/shm/geodispatch", "a directory on a tmpfs, for the marker that outlives the process but not the machine")
 	fs.BoolVar(&o.isNew, "new", false, "create the group: only at the replica's first start")

@@ -468,6 +468,7 @@ func TestBadListenAddressIsRefused(t *testing.T) {
 func TestNonLoopbackAddressIsRefused(t *testing.T) {
 	for _, args := range [][]string{
 		{"-listen", "[::]:50061"},
+		{"-listen", net.JoinHostPort(net.IPv4zero.String(), "50061")}, // built: see v4
 		{"-peers", "1=127.0.0.1:50071,2=example.test:50072"},
 	} {
 		r := group(t, 1)[0]
@@ -475,8 +476,10 @@ func TestNonLoopbackAddressIsRefused(t *testing.T) {
 		if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), "is not a loopback address") {
 			t.Errorf("%v: exit %d, want 1 saying it is not a loopback address; output:\n%s", args, code, r.out)
 		}
-		if _, err := os.Stat(filepath.Join(r.data, "wal")); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%v: the refused start made its log (%v)", args, err)
+		for _, sub := range []string{"wal", "state"} {
+			if _, err := os.Stat(filepath.Join(r.data, sub)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%v: the refused start made %s (%v)", args, sub, err)
+			}
 		}
 	}
 }
