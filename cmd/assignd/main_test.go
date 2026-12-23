@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -71,15 +73,49 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 }
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
-// freeAddr returns a 127.0.0.1 address that was free a moment ago.
+// freeAddr returns a loopback address that was free a moment ago, with a port below the
+// machine's ephemeral range. The kernel hands out a port for ":0" from that range, and
+// outgoing connections take their source ports from it too: after the test closes its
+// listener, any connection on the machine (the tests' own gRPC clients among them) can
+// take the port before the replica binds it, and the replica then cannot listen and
+// exits at once. Below the range, only another listener can take it.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	low := ephemeralLow(t)
+	for range 100 {
+		port := lowestTestPort + rand.IntN(low-lowestTestPort) //nolint:gosec // G404: not for security
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			continue // taken
+		}
+		addr := l.Addr().String()
+		_ = l.Close()
+		return addr
+	}
+	t.Fatalf("no free port found below %d in 100 tries", low)
+	return ""
+}
+
+// lowestTestPort is the lowest port freeAddr uses: below it are the ports of common
+// services.
+const lowestTestPort = 10000
+
+// ephemeralLow returns the first port of the machine's ephemeral range.
+func ephemeralLow(t *testing.T) int {
+	t.Helper()
+	data, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().String()
+	fields := strings.Fields(string(data))
+	if len(fields) != 2 {
+		t.Fatalf("ip_local_port_range is %q, want two ports", data)
+	}
+	low, err := strconv.Atoi(fields[0])
+	if err != nil || low < lowestTestPort+1000 {
+		t.Fatalf("the ephemeral range starts at %q: the tests need it to start at %d or above, so that they have ports below it", fields[0], lowestTestPort+1000)
+	}
+	return low
 }
 
 // tmpfsDir is a directory for the boot-ID marker on /dev/shm, a tmpfs on Linux.
@@ -210,7 +246,7 @@ func TestThreeReplicas(t *testing.T) {
 		t.Fatalf("assign: %v", first)
 	}
 	if err := rs[0].cmd.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatal(err)
+		t.Fatalf("killing replica 1: %v; its output:\n%s", err, rs[0].out)
 	}
 	rs[0].wait(t, 5*time.Second)
 	again := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
@@ -223,7 +259,7 @@ func TestThreeReplicas(t *testing.T) {
 	// all three restart from their logs.
 	for _, r := range rs[1:] {
 		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
-			t.Fatal(err)
+			t.Fatalf("killing replica %d: %v; its output:\n%s", r.id, err, r.out)
 		}
 		r.wait(t, 5*time.Second)
 	}
@@ -533,6 +569,20 @@ func TestStopRoutesUnsafeThroughTheMarker(t *testing.T) {
 		}, func(string, ...any) {})
 		if got != c.want || called != c.marker {
 			t.Errorf("%s: status %d, marker %v; want %d, %v", c.name, got, called, c.want, c.marker)
+		}
+	}
+}
+
+// The replicas' ports are below the machine's ephemeral range, where no outgoing
+// connection takes one, and at or above lowestTestPort.
+func TestReplicaPortsAreBelowTheEphemeralRange(t *testing.T) {
+	low := ephemeralLow(t)
+	for range 200 {
+		addr := freeAddr(t)
+		_, p, err := net.SplitHostPort(addr)
+		port, _ := strconv.Atoi(p)
+		if err != nil || port < lowestTestPort || port >= low {
+			t.Fatalf("freeAddr gave %s: want a port from %d to %d, below the ephemeral range", addr, lowestTestPort, low-1)
 		}
 	}
 }
