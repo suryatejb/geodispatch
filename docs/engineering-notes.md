@@ -3828,18 +3828,23 @@ clients among them, can take that port; the replica then cannot listen, and exit
 once.
 
 Now `freeAddr` picks a random port from 10,000 up to the start of the machine's
-ephemeral range (read from `/proc/sys/net/ipv4/ip_local_port_range`), checks that it
-can listen on it, and closes it. Below the range, no outgoing connection takes a port,
-so only another listener can, such as another test picking the same port in the same
-moment (a few ports in flight out of about 22,000) or a service started at that
-moment. A test refuses to run on a machine whose ephemeral range starts below 11,000.
-A kill sent to a replica that has already exited now fails with that replica's output,
-as the Porcupine check's kills do in #29, so if it happens again its cause is printed.
+ephemeral range (read from `/proc/sys/net/ipv4/ip_local_port_range`), skipping any it
+has already handed out in this process, checks that it can listen on it, and closes it.
+Below the range, no outgoing connection takes a port, so only another listener can: a
+test in another package's process picking the same port while its replicas start (the
+ports of a group stay unbound from their choice until the replicas bind them: a few in
+flight at a time, out of about 22,000), or a service started at that moment. On a
+machine whose ephemeral range starts below 11,000, every replica test fails, on
+purpose: the tests have no ports to use there, and a skipped test fails CI anyway. In
+`TestThreeReplicas`, a kill sent to a replica that has already exited now fails with how
+that replica exited and all it printed (the Porcupine check's kills do the same in
+#29), so if it happens again its cause is shown.
 
-- `TestReplicaPortsAreBelowTheEphemeralRange`: 200 addresses from `freeAddr`, each
-  port from 10,000 to just below the range.
+- `TestReplicaPortsAreBelowTheEphemeralRange`: 1,000 addresses from `freeAddr`, each
+  port from 10,000 to just below the range, which the test reads itself (not through
+  the function `freeAddr` uses), and no port twice.
 - Planted faults, each run three times from a clean clone, each run having to fail
-  with the fault's message: `freeAddr` back on port 0, and the range's end read in
-  place of its start. Their results are in the pull request's description.
+  with the fault's message: `freeAddr` back on port 0, the range's end read in place
+  of its start, and the ports already handed out not skipped. Their results are in the pull request's description.
 - Not shown: that this was the cause of the two failures. If a replica exits early
   again, its output will say why.
