@@ -8,11 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -31,9 +30,10 @@ import (
 // assignment is sent again with its idempotency key and must come back as the same
 // assignment, and the write unavailability is measured. check/history checks the run.
 //
-// The two known-bad runs are run for real, and the checks must flag each: one where the
-// "kill" hits the other follower, so the leader is never killed; one where snapshots
-// are so rare that the lagging replica catches up from the log.
+// The three known-bad runs are run for real, and the checks must flag each with exactly
+// its own problems: one where the "kill" hits the other follower, so the leader is never
+// killed; one where snapshots are so rare that the lagging replica catches up from the
+// log; one where the clients pause before the kill, so it is not under load.
 func TestFailureLeaderKilledUnderLoad(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -43,12 +43,13 @@ func TestFailureLeaderKilledUnderLoad(t *testing.T) {
 		{"leader killed", failureMode{}, nil},
 		{"known bad: the leader is never killed", failureMode{killFollower: true}, []string{"the leader was not killed", "no new leader after the kill"}},
 		{"known bad: the lagging replica catches up from the log", failureMode{noSnapshots: true}, []string{"caught up without installing a snapshot"}},
+		{"known bad: the kill is not under load", failureMode{idleAtKill: true}, []string{"the kill was not under load"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			run := runFailure(t, c.mode)
 			rep := history.Check(run)
-			t.Logf("%d ops: %d assignments acknowledged, %d outcomes unknown, %d refused; unavailable %v after the kill; longest gap %v; problems: %q",
-				rep.Total, rep.Acknowledged, rep.Unknown, rep.Failed, rep.Unavailable, rep.LongestGap, rep.Problems)
+			t.Logf("%d ops: %d assignments acknowledged, %d outcomes unknown, %d refused; new leader's line %v after the kill; first write answered %v after it, every client %v after it (each: %v); longest gap %v; problems: %q",
+				rep.Total, rep.Acknowledged, rep.Unknown, rep.Failed, rep.Election, rep.FirstAnswered, rep.Unavailable, rep.Resume, rep.LongestGap, rep.Problems)
 			saveReport(t, c.name, run, rep)
 			if c.want == nil && len(rep.Problems) != 0 {
 				t.Fatalf("problems: %q", rep.Problems)
@@ -72,66 +73,32 @@ func TestFailureLeaderKilledUnderLoad(t *testing.T) {
 type failureMode struct {
 	killFollower bool // kill a follower instead of the leader
 	noSnapshots  bool // snapshots too rare for the lagging replica to need one
+	idleAtKill   bool // the clients pause from before the kill until after it
 }
 
-// A leadership line, with the time the replica logged it (log.Lmicroseconds).
-var leaderLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is the leader at term (\d+)\n`)
-
-// leaderBetween returns the replica with the highest term among the leadership lines
-// that rs logged after from and before to, and that term; 0, 0 if there are none.
-func leaderBetween(t *testing.T, rs []*replica, from, to time.Time) (id, term uint64) {
+// lines reads the lines the checks need from every replica's output so far.
+func lines(t *testing.T, rs []*replica) []history.Line {
 	t.Helper()
+	var all []history.Line
 	for _, r := range rs {
-		for _, m := range leaderLine.FindAllStringSubmatch(r.out.String(), -1) {
-			at, err := time.ParseInLocation("2006/01/02 15:04:05.000000", m[1], time.Local)
-			if err != nil {
-				t.Fatalf("replica %d: %q: %v", r.id, m[0], err)
-			}
-			i, err1 := strconv.ParseUint(m[2], 10, 64)
-			tm, err2 := strconv.ParseUint(m[3], 10, 64)
-			if err1 != nil || err2 != nil {
-				t.Fatalf("replica %d: %q", r.id, m[0])
-			}
-			if at.After(from) && at.Before(to) && tm > term {
-				id, term = i, tm
-			}
+		ls, err := history.ParseLog(r.out.String(), time.Local)
+		if err != nil {
+			t.Fatalf("replica %d's log: %v", r.id, err)
 		}
+		all = append(all, ls...)
 	}
-	return id, term
-}
-
-var termLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is at term (\d+)\n`)
-
-var stepDownLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is no longer the leader at term (\d+)\n`)
-
-// logged returns, for the lines of rs that match re, the time each was logged, its
-// replica and its term.
-func logged(t *testing.T, rs []*replica, re *regexp.Regexp) (lines []struct {
-	at       time.Time
-	id, term uint64
-}) {
-	t.Helper()
-	for _, r := range rs {
-		for _, m := range re.FindAllStringSubmatch(r.out.String(), -1) {
-			at, err := time.ParseInLocation("2006/01/02 15:04:05.000000", m[1], time.Local)
-			id, err1 := strconv.ParseUint(m[2], 10, 64)
-			tm, err2 := strconv.ParseUint(m[3], 10, 64)
-			if err != nil || err1 != nil || err2 != nil {
-				t.Fatalf("replica %d: %q", r.id, m[0])
-			}
-			lines = append(lines, struct {
-				at       time.Time
-				id, term uint64
-			}{at, id, tm})
-		}
-	}
-	return lines
+	return all
 }
 
 // leaderNow is the replica with the highest term among every leadership line so far.
 func leaderNow(t *testing.T, rs []*replica) (id, term uint64) {
 	t.Helper()
-	return leaderBetween(t, rs, time.Time{}, time.Now().Add(time.Second))
+	for _, l := range lines(t, rs) {
+		if l.Kind == history.Leader && l.N > term {
+			id, term = l.Replica, l.N
+		}
+	}
+	return id, term
 }
 
 func waitFor(t *testing.T, what string, within time.Duration, ok func() bool) {
@@ -145,34 +112,30 @@ func waitFor(t *testing.T, what string, within time.Duration, ok func() bool) {
 	}
 }
 
-// shard sends each call to one replica, and moves to the next when a call's outcome is
-// unknown or refused for want of a leader.
+// shard is the replicas' clients. Each test client sends its calls to one replica, and
+// moves to the next when a call's outcome is unknown or refused for want of a leader;
+// each keeps its own place, so one client's retries don't move another.
 type shard struct {
-	mu   sync.Mutex
 	cs   []geov1.AssignmentServiceClient
-	next int
 	reqs sync.Map // idempotency key -> *geov1.AssignRequest, to send each again as it was
+
+	paused   atomic.Bool  // set: clients make no new call
+	inFlight atomic.Int64 // calls started and not yet ended
 }
 
-func (s *shard) client() geov1.AssignmentServiceClient {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.cs[s.next%len(s.cs)]
-}
+// tryTimeout bounds each try of a call. It is short, so that a try sent to the killed
+// leader, or caught in the election, is given up and sent elsewhere soon after the new
+// leader is there, and the outage measured is the shard's, not the client's wait.
+const tryTimeout = 300 * time.Millisecond
 
-func (s *shard) rotate() {
-	s.mu.Lock()
-	s.next++
-	s.mu.Unlock()
-}
-
-// outcome sorts an error from a call: nil is OK; UNAVAILABLE, DEADLINE_EXCEEDED,
-// CANCELED and UNKNOWN leave the outcome open; anything else is a refusal.
+// outcome sorts an error from a call: nil is OK; UNAVAILABLE, DEADLINE_EXCEEDED and
+// CANCELED leave the outcome open; anything else is a refusal. UNKNOWN is one too: the
+// replica never sends it, so it means something the test does not expect.
 func outcome(err error) history.Outcome {
 	switch status.Code(err) {
 	case codes.OK:
 		return history.OK
-	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.Unknown:
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
 		return history.Unknown
 	default:
 		return history.Failed
@@ -195,6 +158,7 @@ func resultOp(op history.Op, res *geov1.AssignmentResult) history.Op {
 // (the checks report it).
 func cycle(s *shard, rec *history.Recorder, client int, vehicle string, version uint64, stop <-chan struct{}) {
 	n := 0
+	next := client // the replica this client sends to
 	call := func(kind, key string, f func(ctx context.Context, c geov1.AssignmentServiceClient) (*geov1.AssignmentResult, error)) *geov1.AssignmentResult {
 		for {
 			select {
@@ -202,11 +166,17 @@ func cycle(s *shard, rec *history.Recorder, client int, vehicle string, version 
 				return nil
 			default:
 			}
+			if s.paused.Load() {
+				time.Sleep(5 * time.Millisecond)
+				continue
+			}
+			s.inFlight.Add(1)
 			op := history.Op{Client: client, Kind: kind, Vehicle: vehicle, Key: key, Start: time.Now()}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			res, err := f(ctx, s.client())
+			ctx, cancel := context.WithTimeout(context.Background(), tryTimeout)
+			res, err := f(ctx, s.cs[next%len(s.cs)])
 			cancel()
 			op.End, op.Outcome = time.Now(), outcome(err)
+			s.inFlight.Add(-1)
 			if err == nil {
 				op = resultOp(op, res)
 			}
@@ -217,7 +187,7 @@ func cycle(s *shard, rec *history.Recorder, client int, vehicle string, version 
 			if op.Outcome == history.Failed {
 				return nil
 			}
-			s.rotate()
+			next++
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
@@ -281,7 +251,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	versions := make([]uint64, clients)
 	for i := range clients {
 		upd := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
-			return s.client().UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: fmt.Sprintf("v%d", i), Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
+			return s.cs[i%len(s.cs)].UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: fmt.Sprintf("v%d", i), Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
 		})
 		if upd.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK {
 			t.Fatalf("registering vehicle %d: %v", i, upd)
@@ -324,6 +294,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	// Under load, the leader snapshots and compacts; then the follower restarts, far
 	// behind, and catches up while the leader runs.
 	time.Sleep(1500 * time.Millisecond)
+	lagRestarted := time.Now()
 	lag.start(t, flags...)
 	installed := func() int { return strings.Count(lag.out.String(), "installed a snapshot at index") }
 	if mode.noSnapshots {
@@ -357,6 +328,13 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 			}
 		}
 	}
+	if mode.idleAtKill {
+		// The known-bad run: no call in flight, and none answered for well over the
+		// load window, when the leader is killed.
+		s.paused.Store(true)
+		waitFor(t, "the clients to pause", 5*time.Second, func() bool { return s.inFlight.Load() == 0 })
+		time.Sleep(2 * history.LoadWindow)
+	}
 	if err := victim.cmd.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -364,32 +342,19 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	// write it answers can end the outage.
 	run.Killed, run.KilledAt = victim.id, time.Now()
 	victim.wait(t, 5*time.Second)
+	if mode.idleAtKill {
+		time.Sleep(history.LoadWindow)
+		s.paused.Store(false)
+	}
 	time.Sleep(2 * time.Second)
 	close(stop)
 	wg.Wait()
 	// The log lines are read only now: a line logged just before the kill may still have
 	// been on its way through the pipe at the kill. The victim's output is complete once
-	// it has exited, and the others have had seconds to arrive. The leader before the
-	// kill is read again: if a newer one shows up, the run is judged against it, and the
-	// check that the leader was killed fails.
-	if id, term := leaderBetween(t, rs, time.Time{}, run.KilledAt); id != run.LeaderAtKill || term != run.TermAtKill {
-		run.LeaderAtKill, run.TermAtKill = id, term
-	}
-	// Was the leader still leading? No replica may have logged a higher term, and the
-	// leader must not have logged stepping down, before the kill.
-	for _, l := range logged(t, rs, termLine) {
-		if l.at.Before(run.KilledAt) && l.term > run.HighestTermAtKill {
-			run.HighestTermAtKill = l.term
-		}
-	}
-	for _, l := range logged(t, rs, stepDownLine) {
-		if l.id == run.LeaderAtKill && l.term >= run.TermAtKill && l.at.Before(run.KilledAt) {
-			run.LeaderSteppedDown = true
-		}
-	}
-	run.LaggingInstalls = installed()
-	// A leadership line after the kill, from any replica: the new leader.
-	run.LeaderAfter, run.TermAfter = leaderBetween(t, rs, run.KilledAt, time.Now().Add(time.Second))
+	// it has exited, and the others have had seconds to arrive. The leader at the kill
+	// is read again from them: if a newer one shows up, the run is judged against it,
+	// and the check that the leader was killed fails.
+	run.FromLogs(lines(t, rs), lagRestarted)
 	run.Ops = rec.Ops()
 
 	// The lagging replica now serves the read-back. The third replica is killed, and the
@@ -436,17 +401,23 @@ func saveReport(t *testing.T, name string, run history.Run, rep history.Report) 
 	if dir == "" {
 		return
 	}
+	resumeMs := map[int]float64{}
+	for c, d := range rep.Resume {
+		resumeMs[c] = float64(d) / 1e6
+	}
 	b, err := json.MarshalIndent(struct {
-		Name                      string
-		Killed, LeaderAtKill      uint64
-		TermAtKill                uint64
-		LeaderAfter, TermAfter    uint64
-		Lagging                   uint64
-		LaggingInstalls           int
-		Report                    history.Report
-		UnavailableMs, LongestGap float64
+		Name                        string
+		Killed, LeaderAtKill        uint64
+		TermAtKill                  uint64
+		LeaderAfter, TermAfter      uint64
+		Lagging                     uint64
+		LaggingInstalls             int
+		Report                      history.Report
+		ElectionMs, FirstAnsweredMs float64
+		UnavailableMs, LongestGapMs float64
+		ResumeMs                    map[int]float64
 	}{name, run.Killed, run.LeaderAtKill, run.TermAtKill, run.LeaderAfter, run.TermAfter, run.Lagging, run.LaggingInstalls, rep,
-		float64(rep.Unavailable) / 1e6, float64(rep.LongestGap) / 1e6}, "", "  ")
+		float64(rep.Election) / 1e6, float64(rep.FirstAnswered) / 1e6, float64(rep.Unavailable) / 1e6, float64(rep.LongestGap) / 1e6, resumeMs}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,8 +457,8 @@ func TestStepDownIsLogged(t *testing.T) {
 		}
 	}
 	waitFor(t, "the leader's step-down line", 10*time.Second, func() bool {
-		for _, l := range logged(t, rs[lead-1:lead], stepDownLine) {
-			if l.id == lead && l.term >= term && l.at.After(before) {
+		for _, l := range lines(t, rs[lead-1:lead]) {
+			if l.Kind == history.StepDown && l.Replica == lead && l.N >= term && l.At.After(before) {
 				return true
 			}
 		}

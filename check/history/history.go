@@ -10,6 +10,7 @@ package history
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -88,9 +89,11 @@ type Run struct {
 	// Either means the replica taken for the leader may not have been leading.
 	HighestTermAtKill uint64
 	LeaderSteppedDown bool
-	// The leader with the highest term once the run is over.
+	// The leader with the highest term logged after the kill, and when the first
+	// leadership line after the kill at a higher term than TermAtKill was logged.
 	LeaderAfter uint64
 	TermAfter   uint64
+	ElectedAt   time.Time
 	// The replica stopped before the load and restarted after the kill, and how many
 	// snapshots it said it installed after its restart.
 	Lagging         uint64
@@ -107,9 +110,15 @@ type Run struct {
 // Report is the outcome of the checks.
 type Report struct {
 	Acknowledged, Unknown, Failed, Total int
-	// Unavailable is the time from the kill to the end of the first write that was
-	// started after the kill and acknowledged with a result.
-	Unavailable time.Duration
+	// Resume holds, for each client that made a call before the kill, the time from the
+	// kill to the end of its first write that was started after the kill and answered
+	// with a result. Unavailable is the longest of them: the time until every client
+	// could write again. FirstAnswered is the shortest.
+	Resume        map[int]time.Duration
+	Unavailable   time.Duration
+	FirstAnswered time.Duration
+	// Election is the time from the kill to the new leader's first leadership line.
+	Election time.Duration
 	// LongestGap is the longest time between the ends of two consecutive writes
 	// answered with a result (any code), over the whole run.
 	LongestGap time.Duration
@@ -175,15 +184,25 @@ func Check(run Run) Report {
 	}
 	var last time.Time
 	first := time.Time{}
+	resumed := map[int]time.Time{} // each client's first write started after the kill and answered
+	before := map[int]bool{}       // the clients that made a call before the kill
 	for _, op := range ops {
+		if !run.KilledAt.IsZero() && op.Start.Before(run.KilledAt) {
+			before[op.Client] = true
+		}
 		switch op.Outcome {
 		case OK:
 			if !last.IsZero() && op.End.Sub(last) > r.LongestGap {
 				r.LongestGap = op.End.Sub(last)
 			}
 			last = op.End
-			if !run.KilledAt.IsZero() && !op.Start.Before(run.KilledAt) && first.IsZero() {
-				first = op.End
+			if !run.KilledAt.IsZero() && !op.Start.Before(run.KilledAt) {
+				if first.IsZero() {
+					first = op.End
+				}
+				if _, ok := resumed[op.Client]; !ok {
+					resumed[op.Client] = op.End
+				}
 			}
 		case Unknown:
 			r.Unknown++
@@ -232,7 +251,26 @@ func Check(run Run) Report {
 		if first.IsZero() {
 			problem("no write was answered after the kill")
 		} else {
-			r.Unavailable = first.Sub(run.KilledAt)
+			r.FirstAnswered = first.Sub(run.KilledAt)
+		}
+		r.Resume = map[int]time.Duration{}
+		clients := slices.Sorted(maps.Keys(before))
+		for _, c := range clients {
+			at, ok := resumed[c]
+			if !ok {
+				problem("client %d had no write answered after the kill", c)
+				continue
+			}
+			r.Resume[c] = at.Sub(run.KilledAt)
+			r.Unavailable = max(r.Unavailable, r.Resume[c])
+		}
+		// No write can be committed between the kill of the leader and the election of
+		// the next one, so none started after the kill can be answered before it.
+		if !run.ElectedAt.IsZero() {
+			r.Election = run.ElectedAt.Sub(run.KilledAt)
+			if !first.IsZero() && first.Before(run.ElectedAt) {
+				problem("a write started after the kill was answered %v after it, before the new leader's line at %v", r.FirstAnswered, r.Election)
+			}
 		}
 	}
 	if r.Failed > 0 {

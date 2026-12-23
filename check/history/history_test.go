@@ -25,7 +25,7 @@ func good() Run {
 		{Kind: "assign", Key: "e", Start: at(1600), End: at(1610), Outcome: OK, Code: "CONFLICT"},
 	}
 	return Run{
-		Ops: ops, Killed: 1, KilledAt: at(1000), LeaderAtKill: 1, TermAtKill: 2, HighestTermAtKill: 2, LeaderAfter: 2, TermAfter: 3,
+		Ops: ops, Killed: 1, KilledAt: at(1000), LeaderAtKill: 1, TermAtKill: 2, HighestTermAtKill: 2, LeaderAfter: 2, TermAfter: 3, ElectedAt: at(1250),
 		Lagging: 3, LaggingInstalls: 1, ReadBackLeader: 3,
 		ReadBack: map[string]Op{
 			"a": {Outcome: OK, Code: "OK", AssignmentID: "x1", Token: 1, Retried: true, Current: "x1", CurrentState: "COMPLETED"},
@@ -47,6 +47,50 @@ func TestAGoodRunPasses(t *testing.T) {
 	}
 	if r.LongestGap != 890*time.Millisecond { // from the assign at 10 to the complete at 900
 		t.Errorf("longest gap %v, want 890ms", r.LongestGap)
+	}
+	if r.Election != 250*time.Millisecond || r.FirstAnswered != 400*time.Millisecond || r.Resume[0] != 400*time.Millisecond {
+		t.Errorf("election %v, first answered %v, resume %v; want 250ms, 400ms, client 0 at 400ms", r.Election, r.FirstAnswered, r.Resume)
+	}
+}
+
+// The outage lasts until every client that was writing before the kill has had a write
+// started after it answered; one that never resumes is a problem.
+func TestEveryClientMustResume(t *testing.T) {
+	run := good()
+	run.Ops = append(run.Ops,
+		Op{Client: 1, Kind: "update", Start: at(500), End: at(510), Outcome: OK, Code: "OK"},
+		Op{Client: 1, Kind: "update", Start: at(1010), End: at(1900), Outcome: OK, Code: "OK"},
+		Op{Client: 2, Kind: "update", Start: at(990), End: at(1300), Outcome: Unknown},
+	)
+	r := Check(run)
+	if r.Unavailable != 900*time.Millisecond || r.FirstAnswered != 400*time.Millisecond {
+		t.Errorf("unavailable %v, first answered %v; want 900ms (client 1), 400ms", r.Unavailable, r.FirstAnswered)
+	}
+	if r.Resume[0] != 400*time.Millisecond || r.Resume[1] != 900*time.Millisecond {
+		t.Errorf("resume %v", r.Resume)
+	}
+	if want := "client 2 had no write answered after the kill"; !slices.Contains(r.Problems, want) || len(r.Problems) != 1 {
+		t.Errorf("problems %q, want only %q", r.Problems, want)
+	}
+	// A client that only started after the kill does not count as stopped by it.
+	run = good()
+	run.Ops = append(run.Ops, Op{Client: 3, Kind: "update", Start: at(1700), End: at(1710), Outcome: Unknown})
+	if r := Check(run); len(r.Problems) != 0 {
+		t.Errorf("a client that began after the kill: problems %q", r.Problems)
+	}
+}
+
+// No write started after the kill can be answered before the new leader is elected.
+func TestAWriteAnsweredBeforeTheElectionIsFlagged(t *testing.T) {
+	run := good()
+	run.ElectedAt = at(1450)
+	r := Check(run)
+	if len(r.Problems) != 1 || !strings.Contains(r.Problems[0], "before the new leader's line") {
+		t.Errorf("problems %q", r.Problems)
+	}
+	run.ElectedAt = at(1400) // answered at the same instant: not before
+	if r := Check(run); len(r.Problems) != 0 {
+		t.Errorf("answered as the leader was elected: problems %q", r.Problems)
 	}
 }
 
