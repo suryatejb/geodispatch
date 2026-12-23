@@ -3570,11 +3570,12 @@ targets still wait for my approval.
 
 Added later on 2026-12-23, after I answered the night's questions: GitHub Actions runs
 again, because the repository is now public. #18 was merged after a fifth automated
-review of only its last fix, an exception to my four-round rule that I approved; I did
-not review it. #19 was brought up to date with main, passed CI and its planted faults
-again on that commit, and was merged. I decided that the Phase 1 checks are not the
-hand-written simulation harness (recorded in lessons-learned), and I approved the switch
-to turn batching off. I made the two gateway rules TLC found Phase 2 requirements: when
-a try's outcome is unknown, the gateway settles it in that group with a definitive step
-for the same idempotency key (for example a committed abort) before it tries another
-group. Later entries record what follows.
+review of only its last fix, an exception to my four-round rule that I approved. #19 was
+brought up to date with main; it passed CI, and its planted faults were run again on
+that commit and all caught. Both were merged after automated review; I did not review
+either. I decided that the Phase 1 checks are not the hand-written simulation harness
+(recorded in lessons-learned), and I approved the switch to turn batching off. I made
+the two gateway rules TLC found Phase 2 requirements. To meet them, when a try's outcome
+is unknown, the gateway settles it in that group with a definitive step for the same
+idempotency key (for example a committed abort) before it tries another group. Later
+entries record what follows.
