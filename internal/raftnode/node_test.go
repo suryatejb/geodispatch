@@ -55,6 +55,10 @@ type cluster struct {
 	fs     map[uint64]wal.FS
 
 	proposeTimeout time.Duration // for replicas started from now on; 0: the default
+	// snapshotEvery and keepEntries are the replicas' SnapshotEvery and KeepEntries;
+	// 0: the defaults. wrap, if set, wraps each replica's transport.
+	snapshotEvery, keepEntries uint64
+	wrap                       func(Transport) Transport
 }
 
 // newCluster starts three new replicas. expire is how often the leader proposes an
@@ -66,7 +70,7 @@ func newCluster(t *testing.T, seed uint64, rules assign.Config, expire time.Dura
 }
 
 // newClusterOn is newCluster with each replica's log on the file system fs gives.
-func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Duration, fs func(id uint64) wal.FS) *cluster {
+func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Duration, fs func(id uint64) wal.FS, opts ...func(*cluster)) *cluster {
 	t.Helper()
 	net := NewMemNet()
 	c := &cluster{t: t, ids: []uint64{1, 2, 3}, net: net, faults: NewFaults(net, seed), rules: rules, expire: expire,
@@ -74,6 +78,9 @@ func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Du
 	for _, id := range c.ids {
 		c.dirs[id] = t.TempDir()
 		c.fs[id] = fs(id)
+	}
+	for _, o := range opts {
+		o(c)
 	}
 	t.Cleanup(func() {
 		for _, id := range c.ids {
@@ -92,9 +99,14 @@ func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Du
 }
 
 func (c *cluster) config(id uint64, isNew bool) Config {
+	var tr Transport = c.faults
+	if c.wrap != nil {
+		tr = c.wrap(tr)
+	}
 	return Config{ID: id, Peers: c.ids, New: isNew, LogDir: filepath.Join(c.dirs[id], "wal"),
-		StateDir: filepath.Join(c.dirs[id], "state"), FS: c.fs[id], Rules: c.rules, Transport: c.faults,
-		Tick: testTick, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.t.Logf}
+		StateDir: filepath.Join(c.dirs[id], "state"), FS: c.fs[id], Rules: c.rules, Transport: tr,
+		Tick: testTick, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.t.Logf,
+		SnapshotEvery: c.snapshotEvery, KeepEntries: c.keepEntries}
 }
 
 func (c *cluster) start(id uint64, isNew bool) error {
@@ -971,38 +983,260 @@ func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 	}
 }
 
-// A snapshot Raft hands the replica stops it with ErrSnapshot, before the snapshot is
-// made durable: installing one is not supported yet, and applying later commands
-// without it would make this replica's state differ from the others'.
-func TestSnapshotIsRefused(t *testing.T) {
-	c := newCluster(t, 16, assign.DefaultConfig, never)
-	lead := c.leader()
-	c.propose(lead, update("first"))
-	c.settle(1)
-	f := follower(c, lead)
-	s, _ := c.nodes[f].Status()
-	snap := &pb.Snapshot{Data: []byte("state"), Metadata: &pb.SnapshotMetadata{Index: proto.Uint64(100), Term: proto.Uint64(s.Term),
-		ConfState: &pb.ConfState{Voters: c.ids}}}
-	c.nodes[f].Step(&pb.Message{Type: pb.MessageType_MsgSnap.Enum(), From: proto.Uint64(lead), To: proto.Uint64(f),
-		Term: proto.Uint64(s.Term), Snapshot: snap})
-	select {
-	case <-c.nodes[f].Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("the replica handed a snapshot still runs")
-	}
-	if err := c.nodes[f].Err(); !errors.Is(err, ErrSnapshot) {
-		t.Fatalf("the replica stopped with %v, want ErrSnapshot", err)
-	}
-	c.net.Leave(f)
-	c.nodes[f] = nil
-	st, err := OpenStorage(wal.OS{}, filepath.Join(c.dirs[f], "wal"), false)
+// A snapshot a leader sends that the replica can't restore stops it with
+// ErrBadSnapshot, before the snapshot reaches its log: one whose data does not decode,
+// one made with other timing rules, and one whose data holds another configuration
+// than its metadata.
+func TestBadSnapshotIsRefused(t *testing.T) {
+	// The first subtest is TestSnapshotIsRefused as it was before snapshots could be
+	// installed, unchanged but for the error's name: ErrSnapshot became ErrBadSnapshot.
+	t.Run("undecodable", func(t *testing.T) {
+		c := newCluster(t, 16, assign.DefaultConfig, never)
+		lead := c.leader()
+		c.propose(lead, update("first"))
+		c.settle(1)
+		f := follower(c, lead)
+		s, _ := c.nodes[f].Status()
+		snap := &pb.Snapshot{Data: []byte("state"), Metadata: &pb.SnapshotMetadata{Index: proto.Uint64(100), Term: proto.Uint64(s.Term),
+			ConfState: &pb.ConfState{Voters: c.ids}}}
+		c.nodes[f].Step(&pb.Message{Type: pb.MessageType_MsgSnap.Enum(), From: proto.Uint64(lead), To: proto.Uint64(f),
+			Term: proto.Uint64(s.Term), Snapshot: snap})
+		select {
+		case <-c.nodes[f].Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the replica handed a snapshot still runs")
+		}
+		if err := c.nodes[f].Err(); !errors.Is(err, ErrBadSnapshot) {
+			t.Fatalf("the replica stopped with %v, want ErrBadSnapshot", err)
+		}
+		c.net.Leave(f)
+		c.nodes[f] = nil
+		st, err := OpenStorage(wal.OS{}, filepath.Join(c.dirs[f], "wal"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		if got, _ := st.Snapshot(); got.GetMetadata().GetIndex() != 0 {
+			t.Fatalf("the refused snapshot reached the log: index %d", got.GetMetadata().GetIndex())
+		}
+	})
+	other := assign.DefaultConfig
+	other.Lease *= 2
+	m, err := assign.New(other)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = st.Close() }()
-	if got, _ := st.Snapshot(); got.GetMetadata().GetIndex() != 0 {
-		t.Fatalf("the refused snapshot reached the log: index %d", got.GetMetadata().GetIndex())
+	otherRules, err := encodeSnapshot(&pb.ConfState{Voters: []uint64{1, 2, 3}}, m.Snapshot())
+	if err != nil {
+		t.Fatal(err)
 	}
+	m, err = assign.New(assign.DefaultConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherConf, err := encodeSnapshot(&pb.ConfState{Voters: []uint64{1, 2}}, m.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"other rules": otherRules, "other configuration": otherConf} {
+		t.Run(name, func(t *testing.T) {
+			c := newCluster(t, 16, assign.DefaultConfig, never)
+			lead := c.leader()
+			c.propose(lead, update("first"))
+			c.settle(1)
+			f := follower(c, lead)
+			s, _ := c.nodes[f].Status()
+			snap := &pb.Snapshot{Data: data, Metadata: &pb.SnapshotMetadata{Index: proto.Uint64(100), Term: proto.Uint64(s.Term),
+				ConfState: &pb.ConfState{Voters: c.ids}}}
+			c.nodes[f].Step(&pb.Message{Type: pb.MessageType_MsgSnap.Enum(), From: proto.Uint64(lead), To: proto.Uint64(f),
+				Term: proto.Uint64(s.Term), Snapshot: snap})
+			select {
+			case <-c.nodes[f].Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("the replica handed a bad snapshot still runs")
+			}
+			if err := c.nodes[f].Err(); !errors.Is(err, ErrBadSnapshot) {
+				t.Fatalf("the replica stopped with %v, want ErrBadSnapshot", err)
+			}
+			c.net.Leave(f)
+			c.nodes[f] = nil
+			st, err := OpenStorage(wal.OS{}, filepath.Join(c.dirs[f], "wal"), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			if got, _ := st.Snapshot(); got.GetMetadata().GetIndex() != 0 {
+				t.Fatalf("the refused snapshot reached the log: index %d", got.GetMetadata().GetIndex())
+			}
+		})
+	}
+}
+
+// The envelope is JSON, which escapes <, >, & and U+2028 inside the machine's bytes and
+// compacts them: a state holding them still restores to the same state.
+func TestSnapshotWithCharactersJSONEscapes(t *testing.T) {
+	m, err := assign.New(assign.DefaultConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "<v&1>\u2028\u2029"
+	c := update(id)
+	c.At = 1
+	if _, err := m.Apply(1, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.Vehicle(id); !ok {
+		t.Fatal("the update was not applied")
+	}
+	cs := &pb.ConfState{Voters: []uint64{1, 2, 3}}
+	data, err := encodeSnapshot(cs, m.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := restore(assign.DefaultConfig, &pb.Snapshot{Data: data, Metadata: &pb.SnapshotMetadata{Index: proto.Uint64(1), Term: proto.Uint64(1), ConfState: cs}})
+	if err != nil {
+		t.Fatalf("restoring: %v", err)
+	}
+	if _, ok := got.Vehicle(id); !ok {
+		t.Error("the vehicle is not in the restored state")
+	}
+	if !bytes.Equal(got.Snapshot(), m.Snapshot()) {
+		t.Error("the restored state differs from the one snapshotted")
+	}
+}
+
+// A snapshot's data is versioned: a later format, or a field this version does not
+// know, is refused; the configuration and the machine's bytes come back as they went.
+func TestSnapshotDataFormat(t *testing.T) {
+	cs := &pb.ConfState{Voters: []uint64{3, 1, 2}, Learners: []uint64{4}}
+	b, err := encodeSnapshot(cs, []byte(`{"m":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, machine, err := decodeSnapshot(b)
+	if err != nil || !sameConf(got, cs) || string(machine) != `{"m":1}` {
+		t.Fatalf("round trip: %v, %s, %v", got, machine, err)
+	}
+	for _, bad := range []string{`{"format":2,"voters":[1],"machine":{}}`, `{"format":0,"voters":[1],"machine":{}}`,
+		`{"format":1,"voters":[1],"machine":{},"extra":1}`, `not json`,
+		`{"format":1,"voters":[1],"machine":{}}{"format":1}`, `{"format":1,"voters":[1],"machine":{}} x`} {
+		if _, _, err := decodeSnapshot([]byte(bad)); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
+	}
+	if sameConf(cs, &pb.ConfState{Voters: []uint64{1, 2}}) || !sameConf(cs, &pb.ConfState{Voters: []uint64{1, 2, 3}, Learners: []uint64{4}}) {
+		t.Error("sameConf compares members wrongly")
+	}
+	// Each part of a configuration counts on its own: two that differ only in it differ.
+	base := pb.ConfState{Voters: []uint64{1, 2, 3}}
+	for name, other := range map[string]*pb.ConfState{
+		"learners":        {Voters: base.Voters, Learners: []uint64{4}},
+		"outgoing voters": {Voters: base.Voters, VotersOutgoing: []uint64{1, 2}},
+		"next learners":   {Voters: base.Voters, LearnersNext: []uint64{5}},
+		"auto leave":      {Voters: base.Voters, AutoLeave: proto.Bool(true)},
+	} {
+		if sameConf(&base, other) || sameConf(other, &base) {
+			t.Errorf("sameConf ignores the %s", name)
+		}
+		b, err := encodeSnapshot(other, []byte(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := decodeSnapshot(b); err != nil || !sameConf(got, other) {
+			t.Errorf("the %s do not survive the round trip: %v, %v", name, got, err)
+		}
+	}
+}
+
+// snapshotted starts a cluster that snapshots every 20 entries, keeping 5.
+func snapshotted(c *cluster) { c.snapshotEvery, c.keepEntries = 20, 5 }
+
+// lagBehindASnapshot stops a follower, then commits 100 updates without it, until the
+// leader's log no longer holds the entries it lacks. It returns the follower.
+func lagBehindASnapshot(t *testing.T, c *cluster) uint64 {
+	t.Helper()
+	lag := follower(c, c.leader())
+	c.stop(lag)
+	for i := range 100 {
+		c.proposeRetrying(update(fmt.Sprint("v", i)))
+	}
+	c.settle(100)
+	lead := c.leader()
+	if s, _ := c.nodes[lead].Status(); s.Snapshot < 80 {
+		t.Fatalf("after 100 commands the leader's latest snapshot is at %d", s.Snapshot)
+	}
+	if fi, _ := c.nodes[lead].st.FirstIndex(); fi < 50 {
+		t.Fatalf("the leader's log still starts at %d: it was not compacted", fi)
+	}
+	return lag
+}
+
+// A replica that fell behind the leader's compacted log catches up from a snapshot,
+// and ends with the same state as the others. Every replica restarted then starts from
+// its own snapshot, its log beginning after it, and the group goes on.
+func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
+	c := newClusterOn(t, 21, assign.DefaultConfig, never, func(uint64) wal.FS { return wal.OS{} }, snapshotted)
+	lag := lagBehindASnapshot(t, c)
+	if err := c.start(lag, false); err != nil {
+		t.Fatal(err)
+	}
+	c.settle(100)
+	if s, _ := c.nodes[lag].Status(); s.Installed == 0 {
+		t.Fatalf("replica %d caught up without a snapshot", lag)
+	}
+	for _, m := range c.stopAndCompare() {
+		if m.AppliedIndex() != 100 {
+			t.Fatalf("a replica applied %d commands, want 100", m.AppliedIndex())
+		}
+	}
+	for _, id := range c.ids {
+		if err := c.start(id, false); err != nil {
+			t.Fatal(err)
+		}
+		if s, _ := c.nodes[id].Status(); s.Snapshot == 0 || s.Applied < 80 {
+			t.Fatalf("replica %d restarted from snapshot %d with %d commands applied", id, s.Snapshot, s.Applied)
+		}
+		// On disk: the first segment, holding the log from entry 1, was compacted away,
+		// the lagging replica's by its install (or a snapshot it took after it).
+		if _, err := os.Stat(filepath.Join(c.dirs[id], "wal", fmt.Sprintf("%016x.wal", 1))); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("replica %d restarted with its first segment still on disk (%v)", id, err)
+		}
+	}
+	c.proposeRetrying(update("after"))
+	c.settle(101)
+	c.stopAndCompare()
+}
+
+// A snapshot lost on its way to the follower is sent again: the leader learns that
+// it was sent, probes the follower, and finds it still behind.
+func TestLostSnapshotIsSentAgain(t *testing.T) {
+	var dropped atomic.Bool
+	drop := func(next Transport) Transport {
+		return transportFunc(func(msgs []*pb.Message) {
+			kept := msgs[:0:0]
+			for _, m := range msgs {
+				if m.GetType() == pb.MessageType_MsgSnap && dropped.CompareAndSwap(false, true) {
+					continue
+				}
+				kept = append(kept, m)
+			}
+			next.Send(kept)
+		})
+	}
+	c := newClusterOn(t, 22, assign.DefaultConfig, never, func(uint64) wal.FS { return wal.OS{} }, snapshotted,
+		func(c *cluster) { c.wrap = drop })
+	lag := lagBehindASnapshot(t, c)
+	if err := c.start(lag, false); err != nil {
+		t.Fatal(err)
+	}
+	c.settle(100)
+	if !dropped.Load() {
+		t.Fatal("no snapshot was sent, so none was lost")
+	}
+	if s, _ := c.nodes[lag].Status(); s.Installed == 0 {
+		t.Fatalf("replica %d caught up without a snapshot", lag)
+	}
+	c.stopAndCompare()
 }
 
 // A new replica's first start, cut short after its log is created and closed but before
@@ -1055,4 +1289,31 @@ func TestCutShortNewStartCanBeRedone(t *testing.T) {
 	if _, err := os.Stat(stale.LogDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the refused new start left a log directory: %v", err)
 	}
+}
+
+// A state too large for a message to a follower is not snapshotted: the replica goes
+// on, its log uncompacted, rather than take a snapshot no follower could receive.
+func TestTooLargeStateIsNotSnapshotted(t *testing.T) {
+	// Restored after the cluster's own cleanup has stopped every replica, which reads it.
+	old := maxSnapshot
+	t.Cleanup(func() { maxSnapshot = old })
+	maxSnapshot = 100
+	c := newClusterOn(t, 23, assign.DefaultConfig, never, func(uint64) wal.FS { return wal.OS{} }, snapshotted)
+	for i := range 30 {
+		c.proposeRetrying(update(fmt.Sprint("v", i)))
+	}
+	c.settle(30)
+	for _, id := range c.ids {
+		s, _ := c.nodes[id].Status()
+		if s.Snapshot != 0 {
+			t.Errorf("replica %d took a snapshot at %d of a state over the limit", id, s.Snapshot)
+		}
+		if s.Refused < 20 { // a snapshot is due every 20 entries: one was tried and refused
+			t.Errorf("replica %d never refused a snapshot (last refused at %d)", id, s.Refused)
+		}
+		if first, _ := c.nodes[id].st.FirstIndex(); first != 1 {
+			t.Errorf("replica %d compacted its log to %d without a snapshot", id, first)
+		}
+	}
+	c.stopAndCompare()
 }
