@@ -226,13 +226,15 @@ func TestRidesKeepEachVehicleInOneRide(t *testing.T) {
 	}
 	rep := r.Report()
 	t.Logf("%+v; at most %d vehicles in a ride at once", rep, f.maxInRide)
-	if len(errs) > 0 || rep.Completed != 400 || len(rep.Failures) != 0 || rep.FreeAtEnd != 4 {
-		t.Fatalf("errors %v; report %+v: want 400 rides completed, no failure, 4 vehicles free", errs[:min(len(errs), 3)], rep)
-	}
+	// The keys first: a key used again makes the rides fail too, and the failure should
+	// name the cause.
 	for k, n := range f.keys {
 		if n != 1 {
 			t.Fatalf("key %s used %d times", k, n)
 		}
+	}
+	if len(errs) > 0 || rep.Completed != 400 || len(rep.Failures) != 0 || rep.FreeAtEnd != 4 {
+		t.Fatalf("errors %v; report %+v: want 400 rides completed, no failure, 4 vehicles free", errs[:min(len(errs), 3)], rep)
 	}
 	if len(f.keys) != 800 {
 		t.Fatalf("%d keys, want 800 (an assign and a complete for each ride)", len(f.keys))
