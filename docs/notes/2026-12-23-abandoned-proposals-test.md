@@ -24,8 +24,10 @@ leader change in that run is not known. A lead, inferred and not shown: just bef
 change, around the term 2 election, all three replicas logged a log write and sync of 29
 to 31 ms and 30 ms between two ticks, against a 10 ms tick and an election timeout of 10
 ticks, so their loops were slowed, likely by slow syncs on a loaded CI runner. The
-times on those log lines say nothing about when things happened: testgate holds a
-test's output and prints it only once the test has failed.
+times on those log lines are when testgate printed them, not when they were logged:
+testgate holds a test's output and prints it only once the test has failed (the test
+ran 0.65 s; its lines span 0.10 s). Only their order and the durations they report can
+be used.
 
 Run 100 times under -race on two CPUs with four busy loops, on #21's commit f864da3 and
 on main as of c05522d (before #35 and #23 merged)
@@ -52,8 +54,11 @@ forgotten, which the first test still does.
 
 It does not make `TestAbandonedProposalsAreForgotten` immune to a leader change. If the
 leader changes while that test runs, it still fails: with "the leader changed; the
-proposal's outcome is unknown" if a proposal is waiting at that moment, or at its own
-check that the leader stayed the same. What the fix rules out is a forwarded proposal
+proposal's outcome is unknown" if a proposal is waiting at that moment; with "the
+proposal was dropped" if the follower knows no leader when it proposes (between a term
+change and the new leader's first message, or while it seeks votes after missing
+heartbeats, even with no change of leader in the end); or at its own check that the
+leader stayed the same. What the fix rules out is a forwarded proposal
 being committed, so a failure now names the leader change instead of a commit that should
 not have happened. Inferred, not checked against a log: the cut now also loses the
 follower's votes, so an election that the follower's vote decides can no longer be won
@@ -70,7 +75,7 @@ open problem of their own, listed in the evening entry of 2026-12-23.
 ### Checks
 
 - Planted faults in the new test, each alone, 3 runs each, from a clean copy
-  (`evidence/2026-12-23/proofs-abandon4-*`):
+  (`evidence/2026-12-23/proofs-abandon5-20261223T2254Z`, on 9244d92, 7 of 7):
   - with the old single-link cut, and with the helper cutting only the link to the
     follower's leader of the moment, it fails with "a proposal forwarded to the new
     leader over a cut link was committed, want the deadline";
@@ -85,9 +90,10 @@ open problem of their own, listed in the evening entry of 2026-12-23.
     again".
 - The helper the tests wait on for a leader, `c.leader()`, compared a replica's leader
   with the leader only for the replicas it read after the leader, so it could return
-  while the cut replica, read first, still named the old leader. It now reads every
-  status first and requires every replica to name the same leader. The whole package
-  passed 3 times under -race with it.
+  while the cut replica, read before the new leader, still named the old leader. It now
+  reads every status first and requires every replica to name the same leader. With
+  it, the whole package, all 44 of its tests, passed 5 times of 5 under -race on two
+  CPUs with four busy loops
+  (`evidence/2026-12-23/package-load-9244d92-20261223T2306Z`).
 - The three tests, 100 runs each under -race on two CPUs with four busy loops, all passed
-  (`evidence/2026-12-23/abandoned-load-*`; the run on the final commit is the one that
-  counts).
+  on 9244d92 (`evidence/2026-12-23/abandoned-load-9244d92-20261223T2256Z`).
