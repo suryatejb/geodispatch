@@ -3809,3 +3809,62 @@ after it. It also found that the leader-change check claimed too much: the answe
 counts comes when the leader or the term changes, and a restarted follower that starts
 an election changes the term. The check and these notes now say "the leader or the
 term".
+
+## 2026-12-23: an assignment load generator
+
+An AI tool wrote this, and I have not reviewed it.
+
+Phase 1 measures assignments per second, commit latency and snapshot time. `cmd/assignload`
+sends the assignments, open loop, as `cmd/loadgen` sends updates and queries: the same
+schedules (evenly spaced or Poisson, from a seed), the same dispatcher, recorder and
+validity rules, latency from each request's scheduled time, and the same HDR log.
+
+- Before the run it registers `-vehicles` vehicles (2,000 by default) as available, each
+  retried until answered. Every vehicle, rider and key carries the run's ID, so that runs
+  against the same group don't meet; a vehicle that already exists stops the run.
+- Each scheduled request is one ride: an `Assign` of a free vehicle, at the version the
+  generator last saw it at, to a new rider with a new idempotency key. Once it is
+  answered OK, the ride is completed at once in the background (`Complete`, with its own
+  key, retried with that key if the outcome is unknown), and the vehicle is free again at
+  the version the complete answered with. A vehicle is in at most one ride at a time.
+- Only the assign is measured. The completes are counted; their server time is in the
+  server's metrics, by method.
+- An assign that finds every vehicle in a ride is not sent and fails as
+  `FailedPrecondition`; an assign refused (for example `CONFLICT`) fails as `Aborted`. A
+  vehicle whose assign or complete failed or was refused leaves the free ones for good:
+  its state is no longer what the generator knows.
+- A run is valid only if the generator sent at least 99% of its schedule in the measured
+  window, every measured assign was answered OK, no assign found every vehicle in a ride,
+  every ride was completed, and every vehicle was free at the end. With `-metrics`, the
+  replica's Raft term and whether it leads must also be the same at both ends of the
+  window, when it serves them: a change means an election, and the run measured a
+  failover, not the steady state.
+
+`internal/loadgen`'s reader of the server's metrics now also reads, when served,
+histograms without labels (`geodispatch_commit_duration_seconds` and
+`geodispatch_snapshot_duration_seconds`) for the window, and gauges at both ends
+(`geodispatch_raft_is_leader`, `geodispatch_raft_term`, `geodispatch_snapshot_bytes`);
+each time gains its mean. `assignd` serves none of these on main yet: the measures are in
+pull request #30, and the Raft gauges are to follow it. Until then a run against `assignd`
+gives the generator's numbers only.
+
+### How it is checked
+
+- `TestRidesKeepEachVehicleInOneRide`: 400 rides on 4 vehicles, against a fake service
+  that keeps versions, tokens and the vehicles' rides as the real one does, and refuses
+  an assign that expects another version or finds the vehicle in a ride. Every ride must
+  be completed with no failure, all 4 vehicles free at the end, and all 800 keys new.
+- `TestRidesWithoutAFreeVehicle`, `TestRidesCountFailures` and `TestSetUpVehicles`: the
+  assign not sent, each kind of failure counted with its vehicle kept out, an update
+  retried after `Unavailable`, and a vehicle left from another run refused.
+- `TestWatchServerReadsOtherHistogramsAndGauges` and `TestWatchServerWithoutOtherMeasures`:
+  only the window counted, with means; gauges at both ends; a term or leadership change a
+  problem; a gauge that reads NaN (a stopped replica's term) left out; and a server
+  without these, such as `indexd`, reporting none of them.
+- `TestCheckRefusesBadSettings`: the settings a run can't use.
+- Planted faults, each run three times from a clean clone, each run having to fail with
+  the fault's message: listed with their results in the pull request's description.
+- A short run by the AI tool against three local `assignd` replicas on the loopback
+  address, from an uncommitted build: 100 assigns/s for 15 s, all 1,500 rides completed,
+  valid. The measurements themselves are made from committed builds and saved as
+  evidence.
