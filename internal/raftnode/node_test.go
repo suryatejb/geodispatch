@@ -1093,6 +1093,25 @@ func TestSnapshotDataFormat(t *testing.T) {
 	if sameConf(cs, &pb.ConfState{Voters: []uint64{1, 2}}) || !sameConf(cs, &pb.ConfState{Voters: []uint64{1, 2, 3}, Learners: []uint64{4}}) {
 		t.Error("sameConf compares members wrongly")
 	}
+	// Each part of a configuration counts on its own: two that differ only in it differ.
+	base := pb.ConfState{Voters: []uint64{1, 2, 3}}
+	for name, other := range map[string]*pb.ConfState{
+		"learners":        {Voters: base.Voters, Learners: []uint64{4}},
+		"outgoing voters": {Voters: base.Voters, VotersOutgoing: []uint64{1, 2}},
+		"next learners":   {Voters: base.Voters, LearnersNext: []uint64{5}},
+		"auto leave":      {Voters: base.Voters, AutoLeave: proto.Bool(true)},
+	} {
+		if sameConf(&base, other) || sameConf(other, &base) {
+			t.Errorf("sameConf ignores the %s", name)
+		}
+		b, err := encodeSnapshot(other, []byte(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := decodeSnapshot(b); err != nil || !sameConf(got, other) {
+			t.Errorf("the %s do not survive the round trip: %v, %v", name, got, err)
+		}
+	}
 }
 
 // snapshotted starts a cluster that snapshots every 20 entries, keeping 5.
