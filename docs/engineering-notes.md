@@ -3605,9 +3605,8 @@ key gets the first result if there was one, and an update finds the first applie
 (STALE_SEQ) if it was. The service sends the error as UNAVAILABLE, the code that says
 to retry. It is a separate error from `ErrOutcomeUnknown` because that one means the
 leader or the term changed. Over gRPC both are UNAVAILABLE with the error's text as the
-message, so a client that counts leader changes, as the linearizability run in the open
-pull request #22 is meant to, must match the text of `ErrOutcomeUnknown` and not only
-the code. A proposal waiting through an install that also changes the term gets the new
+message, so a client that counts leader changes must match the text of
+`ErrOutcomeUnknown` and not only the code. A proposal waiting through an install that also changes the term gets the new
 error; either says the outcome is unknown.
 
 ### How it is checked
@@ -3624,9 +3623,10 @@ the vehicle assigned once, by that key, on every replica. The test also fails if
 follower moved, or a command was answered, while it was held back. `TestErrorsMapToCodes`
 checks the code the service sends. Known-bad inputs, each planted in a clean copy: no
 answer on an install (the test's 10 s pass), the wrong error, no mapping (the service
-sends INTERNAL), the hold that holds nothing back, an answer on every batch and not only
-on an install, the install not counted, updates that do not refuse a repeated sequence
-number, and keys that are not remembered.
+sends INTERNAL), the hold that holds nothing back, an answer on every batch of a
+replica that is not the leader and not only on an install, the install not counted,
+updates that do not refuse a repeated sequence number, and an assign sent again whose
+key is not looked up.
 
 A risk the fix does not remove: a replica that keeps installing snapshots, as the
 failure test's did under `-race` with 5 entries kept, now answers each write through it
