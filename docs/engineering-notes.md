@@ -3832,10 +3832,11 @@ Open, not merged:
   items; all were answered, and the second review had not finished when the session
   stopped. Three of its planted faults failed their tests with other messages than the
   ones named, which were wrong, so they do not count as caught yet.
-- **#21, the failure test** (draft). In local runs, writes were unavailable for 324 to
-  347 ms after the leader was killed, no acknowledged assignment was lost, and the
-  lagging replica caught up from one snapshot. That is three replica processes on one
-  laptop, not a distribution, and nothing of it ran on AWS. On the CI runner it fails:
+- **#21, the failure test** (draft). In the run saved from its latest code, writes were
+  unavailable for 347 ms after the leader was killed (the new leader was elected after
+  324 ms), no acknowledged assignment was lost, and the lagging replica caught up from
+  one snapshot. That is one run of three replica processes on one laptop, not a
+  distribution, and nothing of it ran on AWS. On the CI runner it fails:
   writes are slow there, and a write's tries end with the proposal dropped. I count that
   as a liveness problem to find before the test is sized to the machine.
 - **#23, the TLA+ model** (draft), now with the settling step: its last review round
