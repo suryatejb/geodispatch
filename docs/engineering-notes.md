@@ -3810,6 +3810,288 @@ counts comes when the leader or the term changes, and a restarted follower that 
 an election changes the term. The check and these notes now say "the leader or the
 term".
 
+## 2026-12-23: replica test ports below the ephemeral range
+
+An AI tool wrote this, and I have not reviewed it.
+
+Twice in one day, a replica test failed with "os: process already finished": a replica
+had exited before the test killed it, about a second after it started. Once was in a
+run of the Porcupine check that the AI tool made on my laptop with batching off
+(`2026-12-23/lin-kills-after-258188d`), and once in CI's race job on pull request #29
+(`TestThreeReplicas`). Neither run printed the replica's output, so the cause is not
+shown. The likely one is the way the tests chose ports. `freeAddr` listened on port 0,
+took the port the kernel gave, and closed it, for the replica to bind later. Port 0 is
+served from the ephemeral range (32768 to 60999 on Linux by default), and outgoing
+connections take their source ports from the same range. In the moment between the
+close and the replica's bind, any connection on the machine, the tests' own gRPC
+clients among them, can take that port; the replica then cannot listen, and exits at
+once.
+
+Now `freeAddr` picks a random port from 10,000 up to the start of the machine's
+ephemeral range (read from `/proc/sys/net/ipv4/ip_local_port_range`), skipping any it
+has handed out in this process and not yet taken back (it takes a port back when the
+test that asked for it ends), checks that it can listen on it, and closes it. Below
+the range, no outgoing connection takes a port, so only another listener can: some
+other program on the machine binding that port in the moment between the check and the
+replica's start (the ports of a group stay unbound from their choice until the replicas
+bind them). On a
+machine whose ephemeral range starts below 11,000, every replica test fails, on
+purpose: the tests have no ports to use there, and a skipped test fails CI anyway. In
+`TestThreeReplicas`, a kill sent to a replica that has already exited now fails with how
+that replica exited and all it printed (in #29, the Porcupine check's kill prints the
+replica's output), so if it happens again its cause is shown.
+
+- `TestReplicaPortsAreBelowTheEphemeralRange`: 1,000 addresses from `freeAddr`, each
+  port from 10,000 to just below the range, which the test reads itself (not through
+  the function `freeAddr` uses), and no port twice.
+- `TestReplicaPortsAreTakenBackWhenTheTestEnds`: a port asked for in a subtest is held
+  while the subtest runs, and free again once it ends.
+- Planted faults, each run three times from a clean clone, each run having to fail
+  with the fault's message: `freeAddr` back on port 0, the range's end read in place
+  of its start, the ports already handed out not skipped, and the ports never taken
+  back. Their results are in the pull request's description.
+- Not shown: that this was the cause of the two failures. If a replica exits early
+  again, its output will say why.
+
+## 2026-12-23: where Phase 1 stands, day
+
+An AI tool did this day's work while I was away, and I have not reviewed it. The session
+was planned for ten hours; it stopped after about five, at about 10:40 UTC, at the
+tool's usage limit. The AI tool wrote this entry afterwards, in the next session.
+
+Merged into main since "where Phase 1 stands, night", each after automated review
+without my review: the night's notes (#24); a retry after the heal in the rejoin test
+(#27); a fix to the replica, found by the failure test, so that a write waiting on a
+replica that installs a snapshot is answered (#28); and the Porcupine check (#22). A
+throwaway pull request (#26) showed that the commit-email check refuses a commit with
+another address; it was closed unmerged, as planned.
+
+Open, not merged, when the session stopped:
+
+- **#25 (using less of GitHub Actions) and #30 (the replica's commit and snapshot
+  metrics).** The fourth review round of each, the last my rule allows, found one
+  should-fix item. Each was answered (#25 in a2dafc3, #30 in c8a594b), but no review had
+  seen those answers.
+- **#31 (replica test ports below the ephemeral range).** Its fourth round found no
+  blocker or should-fix item; a lint fix for CI came after it, and no review had seen
+  that fix.
+- **#32, the assignment load generator.** Its first review found seven should-fix items;
+  all were answered, and the second review had not finished when the session stopped. On
+  commit 9a81869, 22 of its 25 planted faults were counted as caught. For each of the
+  other 3, the test failed in all 3 of its runs, but with a message other than the one
+  the fault expected, and those expected messages were the ones in error. Until they are
+  corrected and the faults run again, the 3 don't count as caught.
+- **#21, the failure test** (draft). In the run saved from commit 0b4c9f5, writes were
+  unavailable for 347 ms after the leader was killed, and the new leader was elected
+  after 324 ms. For each client, the test takes the time from the kill to the end of its
+  first write that was started after the kill and answered with a result. Unavailable
+  (347 ms) is the longest of these, the time until every client could write again. The
+  shortest, the first answered write, was 342 ms. The election is the time from the kill
+  to the new leader's first leadership line: the kill and the writes are timed by the
+  test, and the line carries the time the replica wrote it, so the election time comes
+  from two processes reading one machine's clock; the write times come from the test
+  alone. The test's checks, including that no acknowledged assignment was lost, found no
+  problem, and the lagging replica caught up from one snapshot. That is one run of three
+  replica processes on one laptop, not a distribution, and nothing of it ran on AWS. On
+  the CI runner the test fails: in one run there, by the test's own report in its CI
+  log, 2,000 writes took 42.5 s, and a write's tries ended with "proposal dropped (no
+  leader?)". That one run does not show why those writes took so long or why proposals
+  were dropped. CI stayed red after two fix attempts, so it is not merged. I count that
+  as a liveness problem to find before the test is sized to the machine.
+- **#23, the TLA+ model** (draft), now with the settling step. I allowed it two review
+  rounds beyond the usual four. The sixth and last found one should-fix item, still
+  open: the notes' claim that "StaleClients changes nothing in the settling
+  configurations" is not supported by a TLC run.
+- **#29, batching with a switch to turn it off** (draft). My condition for merging it is
+  that the failure test passes in both modes, which needs #21 on main.
+
+Not done: the Phase 1 measurements. They need batching, the metrics and the load
+generator on main first, since I measure only from main.
+
+## 2026-12-23: the lagging-snapshot test's 101 commands
+
+An AI tool wrote this, and I have not reviewed it.
+
+On 2026-12-23 at 06:30 UTC, CI's race job failed
+`TestLaggingReplicaCatchesUpFromASnapshot` on a change to the notes alone: "a replica
+applied 101 commands, want 100" (`2026-12-23/flake-lagging`). The test, which took
+0.98 s in that run, stops a follower, sends 100 updates, and checks that every replica
+ends having applied exactly 100 commands. I asked for one thing to be ruled out before
+anything else: a command applied twice.
+
+The test can send a 101st command itself. Its updates went through `proposeRetrying`,
+which sends the same update again when a try's outcome is unknown: when the try's 500 ms
+(50 ticks) run out, or when the leader changes while it waits (`ErrOutcomeUnknown`). In
+either case the first try can already be in the leader's log, and still be committed.
+The try sent after it is then a second entry. The first is applied and updates the
+vehicle. The second finds the seq already applied and is refused (`STALE_SEQ`), which
+`proposeRetrying` accepts after an unknown outcome. The vehicle is right, and the log
+holds 101 commands. From outside, the test cannot tell a first try in the log from one
+that never got there: both end with the same error.
+
+The state machine's own guard does not rule out a double apply: raftnode numbers the
+commands it hands the machine itself, so an entry raftnode applied twice would reach the
+machine as a new command, and be refused as `STALE_SEQ` in the same way. What rules it
+out, in a reproduction, is a log of each apply. The AI tool ran this on my laptop, on
+main with a diagnostic patch that was never committed. The patch made one log sync,
+before the 51st update, take 700 ms longer, and logged every try of that update, and
+every apply of it with its Raft entry. Under the race detector, in 20 runs
+(`2026-12-23/flake101-mechanism2-20261223T1746Z`), the update's first try ran out of time
+every time, and no try ended with `ErrOutcomeUnknown` (a leader change). In 15 runs the
+try sent again was refused, the update was in two Raft entries on both running replicas,
+and both replicas applied 101 commands. In the other 5 it was answered `OK`, the update
+was in one entry, and they applied 100. No replica applied the same entry twice in any
+run. An earlier set of 10 runs without the race detector, and without the entry log, gave
+both outcomes: 2 applied 101 commands and 8 applied 100
+(`2026-12-23/flake101-mechanism-20261223T1740Z`).
+
+What happened on CI is inferred, not shown: the failed run printed nothing else. Only the
+time-out path is reproduced, and a 500 ms wait fits in that run's 0.98 s only just. (A run
+here took 1.23 to 1.35 s, its 700 ms stall included; runs without the stall were not
+timed.) The leader-change path needs no 500 ms wait, only an election. Either way, by
+inference, the 101st command is the test's own retry, and the fix below covers both
+paths. The failure did not come back on my laptop without the stall: the test passed 100
+times under the race detector on two CPUs shared with four busy loops
+(`flake101-load1-20261223T1731Z`), and 200 times on one CPU shared with six
+(`flake101-load2-20261223T1733Z`). Those runs had the diagnostic patch, which adds a
+little work to every apply.
+
+The fix is in the test, and the check stays as it is. `lagBehindASnapshot`, which both
+lagging-snapshot tests use, now sends each update once through `c.propose`, as
+`TestReplicasAgree` does for its exact count. That helper sends again only an update
+Raft dropped, which leaves no entry. Any other error, a time-out or a leader change
+included, fails the test there with its reason. So the count of 100 is exact. The tests
+are stricter than before. A leader change while an update waits, or a try that takes 5 s,
+now fails them, where it was absorbed before. (A leader change between two updates does
+not: the old leader forwards the next one.) Such a failure says what happened, instead of
+showing up later as a 101st command. On the branch itself, from a clean copy, the two
+lagging-snapshot tests and the new test each passed 100 times under the race detector on
+one CPU shared with six busy loops (`2026-12-23/lagcount-load-b64070f-20261223T1748Z`).
+That run was before the last changes to the new test, which end the wait early when the
+first try ends, give the try its own 30 s deadline (it used to end after the cluster's
+`ProposeTimeout`), check the leader, term and applied count before the try is given up
+instead of after, and change comments. They leave the lagging-snapshot tests as they
+were. The pull request's description gives the same load run on the final commit.
+
+- `TestAnUpdateSentAgainWhileInFlightIsAppliedOnce` pins the mechanism without timing.
+  While it drops the followers' acknowledgements of appends (their heartbeats keep the
+  leader in place), it proposes an update and gives the try up once the leader waits on
+  it. A replica waits on a proposal once Raft took it, which on the leader means into its
+  log, and the test then checks that the leader, the term and the applied count did not
+  move. Then the acknowledgements flow again and the same update is sent again. It must
+  be refused as `STALE_SEQ`, the replicas must apply exactly two commands more, and the
+  vehicle must be held as updated once.
+- Planted faults, each run three times from a clean clone, each run having to fail with
+  the fault's message: the machine taking an update whose seq is not above the last (the
+  update sent again applied twice); the machine changing a vehicle while it refuses a
+  stale update; one command more in the lagging replica's log than the 100 updates;
+  raftnode applying each committed entry a second time, as the next command; the
+  lagging tests' updates all naming the same vehicle (the second refused); the hold
+  dropping nothing, so the try commits; a given-up try answered as an unknown outcome
+  instead of canceled; the hold dropping the heartbeats' answers too, with a wait of 60
+  ticks before the check, so the leader steps down; the leader never reporting the try
+  as waiting; the first update refused; and the count before the try read before the
+  first update, so the applied count moves while held. Their results are in the pull
+  request's description.
+- The same retry can make other tests' exact checks wrong. The tests that use
+  `proposeRetrying` are `TestReplicasAgreeOverABadNetwork`, `TestMessagesFollowTheLog`,
+  `TestCutOffLeaderStepsDown`, `TestAProposalCoveredByASnapshotIsAnswered`,
+  `TestTooLargeStateIsNotSnapshotted`, and the lagging-snapshot test for its last update.
+  After their retries, the first five check the commands applied only as lower bounds
+  (`settle`). The one exact check among them, in
+  `TestAProposalCoveredByASnapshotIsAnswered`, is on the replica held back, which applies
+  nothing while the retries run. The lagging-snapshot test's last check is a lower bound
+  too (`settle(101)`). `proposeRetrying` stays in those tests.
+  The exact counts are in `TestReplicasAgree` (40, through `c.propose`), the
+  lagging-snapshot test (100) and the new test.
+
+## 2026-12-23: an assignment load generator
+
+An AI tool wrote this, and I have not reviewed it.
+
+Phase 1 measures assignments per second, commit latency and snapshot time. `cmd/assignload`
+sends the assignments, open loop, as `cmd/loadgen` sends updates and queries: the same
+schedules (evenly spaced or Poisson, from a seed), the same dispatcher, recorder and
+validity rules, latency from each request's scheduled time, and the same HDR log.
+
+- Before the run it registers `-vehicles` vehicles (2,000 by default) as available, each
+  retried until answered, each try with the next seq: an update retried with the same seq
+  after the first was applied would be answered `STALE_SEQ`. Every vehicle, rider and key
+  carries the run's ID, so that runs against the same group don't meet; a vehicle that
+  already exists stops the run.
+- Each scheduled request is one ride: an `Assign` of a free vehicle, at the version the
+  generator last saw it at, to a new rider with a new idempotency key. Once it is
+  answered OK, the ride is completed at once in the background (`Complete`, with its own
+  key, retried with that key if the outcome is unknown), and the vehicle is free again at
+  the version the complete answered with. A vehicle is in at most one ride at a time.
+- Only the assign is measured. The completes are counted, with their rate in the
+  measured window next to the assigns'; their server time is in the server's metrics, by
+  method. Each ride is two commands to the group, and the completes are not bounded by
+  `-max-in-flight`: they compete with the assigns, so the assign rate is half the
+  command rate, and the server's commit time covers both. Each result says so in its
+  `notes`.
+- An assign that finds every vehicle in a ride is not sent and fails as
+  `FailedPrecondition`; an assign refused (for example `CONFLICT`) fails as `Aborted`. A
+  vehicle whose assign or complete failed or was refused leaves the free ones for good:
+  its state is no longer what the generator knows.
+- A run is valid only if the generator sent at least 99% of its schedule in the measured
+  window, every measured assign was answered OK, no assign found every vehicle in a ride,
+  every ride was completed, and every vehicle was free at the end. With `-metrics`, the
+  replica's Raft term and whether it leads must also be the same at both ends of the
+  window: a change means an election, and the run measured a failover, not the steady
+  state. A gauge served at one end only, or read as NaN, makes that check incomplete,
+  and the run invalid. A server that serves neither gauge leaves the check undone: the
+  run can still be valid, and the result says so in `raft_checks` ("not served"). No
+  `assignd` serves them yet (see below), so until then a valid run has had no election
+  check.
+- The server is read from the end of the warm-up to after the run's drain and its
+  completes, so its window ends later than the generator's: an election just after the
+  schedule's end still makes the run invalid. The result gives both read times.
+
+`internal/loadgen`'s reader of the server's metrics now also reads, when served,
+histograms without labels (`geodispatch_commit_duration_seconds` and
+`geodispatch_snapshot_duration_seconds`) for the window, and gauges at both ends
+(`geodispatch_raft_is_leader`, `geodispatch_raft_term`, `geodispatch_snapshot_bytes`);
+each time gains its mean. `assignd` serves none of these on main yet: the measures are in
+pull request #30, and the Raft gauges are to follow it. Until then a run against `assignd`
+gives the generator's numbers only.
+
+### How it is checked
+
+- `TestRidesKeepEachVehicleInOneRide`: 400 rides on 4 vehicles, against a fake service
+  that follows the API's description (not the service's code): seqs, versions, tokens,
+  the vehicles' rides, and each key's first result replayed with `retried` set. It
+  refuses an assign that expects another version or finds the vehicle in a ride. Every
+  ride must be completed with no failure, all 4 vehicles free at the end, and all 800
+  keys new. The fake holds the completes until an assign has found every vehicle in a
+  ride, so that wait happens however the senders are scheduled.
+- `TestRidesWithoutAFreeVehicle`, `TestRidesCountFailures` and `TestSetUpVehicles`: the
+  assign not sent, each kind of failure counted with its vehicle kept out, an update
+  retried after `Unavailable`, and a vehicle left from another run refused.
+- `TestSetUpVehiclesAfterALostReply` and `TestRidesRetryACompleteWithItsKey`: an update
+  or a complete applied whose answer was lost. The update is retried with the next seq;
+  the complete with the same key, and the vehicle comes back at the version the replayed
+  result gives, so its next assign is accepted. The second test also counts the completes
+  only inside the window asked for, at both bounds (`CompletedBetween`), with the time
+  between the two rides taken after the clock has moved past the first complete.
+- `TestWatchServerReadsOtherHistogramsAndGauges`, `TestRaftChecks` and
+  `TestWatchServerWithoutOtherMeasures`: only the window counted, with means; gauges at
+  both ends; a new term alone and a lost leadership alone, each a problem with its own
+  message; a term that reads NaN at the end (a stopped replica's) left out, and the
+  check incomplete; and a server without these, such as `indexd`, reporting none of
+  them, with the check "not served".
+- `TestCheckRefusesBadSettings` and `TestInvalidBecause`: the settings a run can't use,
+  and each reason a run is invalid, alone.
+- `TestCompletesInWindow`: the completes counted from the end of the warm-up to the end
+  of the run, and their rate over that window.
+- Planted faults, each run three times from a clean clone, each run having to fail with
+  the fault's message: listed with their results in the pull request's description.
+- A short run by the AI tool against three local `assignd` replicas on the loopback
+  address, from an uncommitted build, without `-metrics`: 100 assigns/s for 15 s, all
+  1,500 rides completed, valid by the generator's rules only (no server times, no
+  election check). It shows the parts work together, nothing more. The measurements
+  themselves are made from committed builds and saved as evidence.
+
 ## 2026-12-23: the TLA+ model of the assign protocol
 
 An AI tool wrote this, and I have not reviewed it.
