@@ -29,9 +29,10 @@ type fakeAssign struct {
 	keys        map[string]int // idempotency keys seen, with how often
 	// Hooks, each nil for none: an error before the state is touched.
 	updateErr, assignErr, completeErr func() error
-	// holdAssign, if set, is waited on by every assign before it answers.
-	holdAssign chan struct{}
-	maxInRide  int // the most vehicles in a ride at once
+	// holdAssign and holdComplete, if set, are waited on by every assign or complete
+	// before it answers.
+	holdAssign, holdComplete chan struct{}
+	maxInRide                int // the most vehicles in a ride at once
 }
 
 type fakeVehicle struct {
@@ -98,6 +99,9 @@ func (f *fakeAssign) Complete(_ context.Context, in *pb.CompleteRequest, _ ...gr
 			return nil, err
 		}
 	}
+	if f.holdComplete != nil {
+		<-f.holdComplete
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keys[in.GetIdempotencyKey()]++
@@ -128,10 +132,14 @@ func setUp(t *testing.T, f *fakeAssign, n int) *Rides {
 
 // Many rides on few vehicles: each assign expects the version its vehicle is at, no
 // vehicle is in two rides at once, every ride is completed, and every vehicle is free
-// at the end; every key is new.
+// at the end; every key is new. Completes are held until an assign has found every
+// vehicle in a ride, so the run always has a wait for a free vehicle, however the
+// senders are scheduled.
 func TestRidesKeepEachVehicleInOneRide(t *testing.T) {
 	f := newFakeAssign()
 	r := setUp(t, f, 4)
+	f.holdComplete = make(chan struct{})
+	var release sync.Once
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
@@ -140,6 +148,7 @@ func TestRidesKeepEachVehicleInOneRide(t *testing.T) {
 			for {
 				err := r.Send(context.Background())
 				if errors.Is(err, ErrNoFreeVehicle) {
+					release.Do(func() { close(f.holdComplete) })
 					time.Sleep(time.Millisecond) // all in a ride: try again
 					continue
 				}
