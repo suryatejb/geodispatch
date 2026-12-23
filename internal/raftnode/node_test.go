@@ -1273,13 +1273,15 @@ func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 	c.stopAndCompare()
 }
 
-// A try whose time runs out after it reached the leader's log is still committed. The
+// A try whose caller gives up after it reached the leader's log is still committed. The
 // same update sent again is a second entry, applied as a refusal (STALE_SEQ), so the
 // vehicle is updated once and the replicas apply one command more than the updates
 // that took effect. That is how a test that sends such a try again counts 101 commands
 // for 100 updates (see lagBehindASnapshot). Here the commit is held up by dropping the
 // followers' acknowledgements of appends, while their heartbeats keep the leader in
-// place; on a slow machine a log sync or the scheduler can hold it up just the same.
+// place, and the caller gives up only once the leader holds the try as a proposal it
+// waits on, so no timing decides the outcome; on a slow machine a log sync or the
+// scheduler can hold the commit up past a try's time just the same.
 func TestAnUpdateSentAgainWhileInFlightIsAppliedOnce(t *testing.T) {
 	var holding atomic.Bool // while set, no acknowledgement of an append reaches anyone
 	hold := func(next Transport) Transport {
@@ -1295,17 +1297,34 @@ func TestAnUpdateSentAgainWhileInFlightIsAppliedOnce(t *testing.T) {
 	}
 	c := newClusterOn(t, 24, assign.DefaultConfig, never, func(uint64) wal.FS { return wal.OS{} }, func(c *cluster) { c.wrap = hold })
 	lead := c.leader()
-	c.propose(lead, update("first"))
+	if res := c.propose(lead, update("first")); res.Code != assign.OK {
+		t.Fatalf("the first update: %+v", res)
+	}
 	c.settle(1)
 	before, _ := c.nodes[lead].Status()
 
+	// The first try: proposed, and given up once the leader waits on it, which it does
+	// only after Raft took it into the leader's log.
 	cmd := update("car")
 	holding.Store(true)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*testTick)
-	_, err := c.nodes[lead].Propose(ctx, cmd)
+	ctx, cancel := context.WithCancel(context.Background())
+	tried := make(chan error, 1)
+	go func() {
+		_, err := c.nodes[lead].Propose(ctx, cmd)
+		tried <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(testTick) {
+		if s, _ := c.nodes[lead].Status(); s.Waiting == before.Waiting+1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("the leader did not take the first try within 10 s: %v", <-tried)
+		}
+	}
 	cancel()
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the first try, with no append acknowledged, ended with %v; want its time to run out", err)
+	if err := <-tried; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the first try, given up with no append acknowledged, ended with %v; want it canceled", err)
 	}
 	if s, _ := c.nodes[lead].Status(); s.Lead != lead || s.Term != before.Term || s.Applied != before.Applied {
 		t.Fatalf("while the acknowledgements were held: %+v; before: %+v", s, before)
