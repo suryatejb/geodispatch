@@ -140,7 +140,9 @@ func (c *cluster) running() []uint64 {
 	return out
 }
 
-// leader waits until one of the given replicas leads and the others follow it.
+// leader waits until one of the given replicas leads and every one of them, the leader
+// too, names it the leader. It reads every status first and compares them after, so a
+// replica read before the leader is held to the same leader as one read after it.
 func (c *cluster) leader(among ...uint64) uint64 {
 	c.t.Helper()
 	if len(among) == 0 {
@@ -149,7 +151,7 @@ func (c *cluster) leader(among ...uint64) uint64 {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		var lead uint64
-		agree := true
+		named := make([]uint64, 0, len(among))
 		for _, id := range among {
 			s, ok := c.nodes[id].Status()
 			if !ok {
@@ -158,11 +160,15 @@ func (c *cluster) leader(among ...uint64) uint64 {
 			if s.IsLeader {
 				lead = id
 			}
-			if s.Lead == 0 || (lead != 0 && s.Lead != lead) {
+			named = append(named, s.Lead)
+		}
+		agree := lead != 0
+		for _, l := range named {
+			if l != lead {
 				agree = false
 			}
 		}
-		if lead != 0 && agree {
+		if agree {
 			return lead
 		}
 		time.Sleep(testTick)
@@ -856,15 +862,16 @@ func TestTooBigIsRefused(t *testing.T) {
 }
 
 // A proposal whose caller stopped waiting is forgotten. The proposals are a follower's,
-// forwarded to the leader over a link that loses them: the leader does not change, so
-// only the expire tick's sweep can forget them.
+// forwarded over links that lose them (to every other replica, so that a leader change
+// cannot carry them): the leader does not change, so only the expire tick's sweep can
+// forget them.
 func TestAbandonedProposalsAreForgotten(t *testing.T) {
 	c := newCluster(t, 12, assign.DefaultConfig, 20*testTick)
 	lead := c.leader()
 	c.propose(lead, update("first"))
 	c.settle(1)
 	f := follower(c, lead)
-	c.faults.Cut(f, lead)
+	c.cutOff(f)
 	for i := range 5 {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*testTick)
 		if _, err := c.nodes[f].Propose(ctx, update(fmt.Sprint("lost", i))); !errors.Is(err, context.DeadlineExceeded) {
@@ -881,6 +888,52 @@ func TestAbandonedProposalsAreForgotten(t *testing.T) {
 	}
 }
 
+// A follower cut off from every other replica loses the proposals it forwards whichever
+// replica leads. Here the leadership moves to the third replica first (as etcd Raft's
+// leadership transfer does it, with MsgTimeoutNow), so the follower forwards to a replica
+// other than the leader it had when it was cut off; its proposals still end at their
+// deadline. (That they are then forgotten is the test above's.)
+func TestForwardsAreLostWhicheverReplicaLeads(t *testing.T) {
+	c := newCluster(t, 14, assign.DefaultConfig, never)
+	lead := c.leader()
+	c.propose(lead, update("first"))
+	c.settle(1) // the same log everywhere, so the third replica can win the election
+	f := follower(c, lead)
+	var other uint64
+	for _, id := range c.ids {
+		if id != lead && id != f {
+			other = id
+		}
+	}
+	c.cutOff(f)
+	s, _ := c.nodes[other].Status()
+	c.nodes[other].Step(&pb.Message{Type: pb.MessageType_MsgTimeoutNow.Enum(), From: proto.Uint64(lead),
+		To: proto.Uint64(other), Term: proto.Uint64(s.Term)})
+	moved := func() bool { s, _ := c.nodes[other].Status(); return s.IsLeader }
+	for deadline := time.Now().Add(10 * time.Second); !moved(); time.Sleep(testTick) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the leadership did not move to replica %d within 10 s", other)
+		}
+	}
+	if got := c.leader(); got != other { // every replica, the cut one too, names the new leader
+		t.Fatalf("replica %d leads after the move, not %d", got, other)
+	}
+	for i := range 5 {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*testTick)
+		_, err := c.nodes[f].Propose(ctx, update(fmt.Sprint("lost", i)))
+		switch {
+		case err == nil:
+			t.Fatal("a proposal forwarded to the new leader over a cut link was committed, want the deadline")
+		case !errors.Is(err, context.DeadlineExceeded):
+			t.Fatalf("a proposal over a cut link ended with %v, want the deadline (a leader change or a drop, not a leak)", err)
+		}
+		cancel()
+	}
+	if s, _ := c.nodes[f].Status(); s.Lead != other {
+		t.Fatalf("the leader changed again (to %d) between or after the proposals", s.Lead)
+	}
+}
+
 // follower returns a running replica other than lead.
 func follower(c *cluster, lead uint64) uint64 {
 	for _, id := range c.running() {
@@ -892,8 +945,20 @@ func follower(c *cluster, lead uint64) uint64 {
 	return 0
 }
 
+// cutOff loses everything f sends to every other replica, whichever of them leads, so
+// that a proposal f forwards is lost even if the leader changes. f still hears the
+// others, so it knows who leads. Cutting only the link to the leader of the moment is not
+// enough: after a leader change, f forwards to the new leader over a link that works.
+func (c *cluster) cutOff(f uint64) {
+	for _, id := range c.ids {
+		if id != f {
+			c.faults.Cut(f, id)
+		}
+	}
+}
+
 // A proposal with no deadline of its own ends after ProposeTimeout: here a follower's,
-// forwarded over a link that loses it.
+// forwarded over links that lose it (cutOff).
 func TestProposeTimeoutBoundsAWait(t *testing.T) {
 	c := newCluster(t, 13, assign.DefaultConfig, never)
 	lead := c.leader()
@@ -904,7 +969,7 @@ func TestProposeTimeoutBoundsAWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.leader()
-	c.faults.Cut(f, lead)
+	c.cutOff(f)
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() {
@@ -1209,15 +1274,25 @@ func snapshotted(c *cluster) { c.snapshotEvery, c.keepEntries = 20, 5 }
 
 // lagBehindASnapshot stops a follower, then commits 100 updates without it, until the
 // leader's log no longer holds the entries it lacks. It returns the follower.
+//
+// Each update is proposed once, and sent again only if Raft dropped it, which leaves
+// no entry: so the log then holds exactly 100 commands, which the lagging-snapshot test
+// checks. A try sent again after its time ran out (as proposeRetrying does) can find
+// the first one already in the leader's log: both entries can then be committed, the
+// second applied as a refusal (STALE_SEQ), and the replicas apply 101 commands. A try
+// whose outcome is unknown fails the test here instead.
 func lagBehindASnapshot(t *testing.T, c *cluster) uint64 {
 	t.Helper()
-	lag := follower(c, c.leader())
+	lead := c.leader()
+	lag := follower(c, lead)
 	c.stop(lag)
 	for i := range 100 {
-		c.proposeRetrying(update(fmt.Sprint("v", i)))
+		if res := c.propose(lead, update(fmt.Sprint("v", i))); res.Code != assign.OK {
+			t.Fatalf("update %d: %+v", i, res)
+		}
 	}
 	c.settle(100)
-	lead := c.leader()
+	lead = c.leader()
 	if s, _ := c.nodes[lead].Status(); s.Snapshot < 80 {
 		t.Fatalf("after 100 commands the leader's latest snapshot is at %d", s.Snapshot)
 	}
@@ -1261,6 +1336,90 @@ func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 	c.proposeRetrying(update("after"))
 	c.settle(101)
 	c.stopAndCompare()
+}
+
+// A try whose caller gives up after it reached the leader's log can still be
+// committed. The same update sent again is a second entry, applied as a refusal
+// (STALE_SEQ), so the vehicle is updated once and the replicas apply one command more
+// than the updates that took effect. That is how a test that sends such a try again
+// counts 101 commands for 100 updates (see lagBehindASnapshot). Here the commit is held
+// up by dropping the followers' acknowledgements of appends, while their heartbeats
+// keep the leader in place, and the caller gives up only once the leader holds the try
+// as a proposal it waits on (a replica waits on a proposal once Raft took it, which on
+// the leader means into its log; the check that the leader, term and applied count did
+// not change, read once just after the leader waits on the try, confirms it stayed the
+// leader with nothing applied), so no timing decides the outcome. On a slow machine a
+// log sync or the scheduler can hold the commit up past a try's time just the same.
+func TestAnUpdateSentAgainWhileInFlightIsAppliedOnce(t *testing.T) {
+	var holding atomic.Bool // while set, no acknowledgement of an append reaches anyone
+	hold := func(next Transport) Transport {
+		return transportFunc(func(msgs []*pb.Message) {
+			kept := msgs[:0:0]
+			for _, m := range msgs {
+				if !holding.Load() || m.GetType() != pb.MessageType_MsgAppResp {
+					kept = append(kept, m)
+				}
+			}
+			next.Send(kept)
+		})
+	}
+	c := newClusterOn(t, 24, assign.DefaultConfig, never, func(uint64) wal.FS { return wal.OS{} }, func(c *cluster) { c.wrap = hold })
+	lead := c.leader()
+	if res := c.propose(lead, update("first")); res.Code != assign.OK {
+		t.Fatalf("the first update: %+v", res)
+	}
+	c.settle(1)
+	before, _ := c.nodes[lead].Status()
+
+	// The first try: proposed, and given up once the leader waits on it, which it does
+	// only after Raft took it into the leader's log.
+	cmd := update("car")
+	holding.Store(true)
+	// Its own deadline, well past the wait below: the try ends only when given up, not
+	// after the cluster's ProposeTimeout, however slow the machine.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	tried := make(chan error, 1)
+	go func() {
+		_, err := c.nodes[lead].Propose(ctx, cmd)
+		tried <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(testTick) {
+		if s, _ := c.nodes[lead].Status(); s.Waiting == before.Waiting+1 {
+			break
+		}
+		select {
+		case err := <-tried:
+			cancel()
+			t.Fatalf("the first try ended before the leader waited on it: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("the leader did not take the first try within 10 s: %v", <-tried)
+		}
+	}
+	if s, _ := c.nodes[lead].Status(); s.Lead != lead || s.Term != before.Term || s.Applied != before.Applied {
+		cancel()
+		t.Fatalf("while the acknowledgements were held: %+v; before: %+v", s, before)
+	}
+	cancel()
+	if err := <-tried; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the first try, given up with no append acknowledged, ended with %v; want it canceled", err)
+	}
+	holding.Store(false)
+	if res := c.propose(lead, cmd); res.Code != assign.StaleSeq {
+		t.Fatalf("the same update sent again gave %v, want STALE_SEQ: %+v", res.Code, res)
+	}
+	c.settle(before.Applied + 2)
+	for _, m := range c.stopAndCompare() {
+		if m.AppliedIndex() != before.Applied+2 {
+			t.Fatalf("%d commands applied, want %d: %d before, then the try and the update sent again", m.AppliedIndex(), before.Applied+2, before.Applied)
+		}
+		want := assign.Vehicle{ID: "car", Status: assign.Available, Version: 1, LastSeq: 1, Reported: assign.Available}
+		if v, ok := m.Vehicle("car"); !ok || v != want {
+			t.Fatalf("vehicle car is held as %+v (present: %v), want %+v", v, ok, want)
+		}
+	}
 }
 
 // A follower that installs a snapshot answers the proposals it still waits on. Their
