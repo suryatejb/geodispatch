@@ -1,0 +1,516 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
+	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
+	"github.com/suryatejb/geodispatch/internal/raftnode"
+	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
+)
+
+// The tests run replicas as processes: the test binary itself, re-run with this
+// variable set, which makes it run main with the arguments after "--".
+const asMain = "GEODISPATCH_ASSIGND_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(asMain) == "1" {
+		for i, a := range os.Args {
+			if a == "--" {
+				os.Args = append([]string{"assignd"}, os.Args[i+1:]...)
+				break
+			}
+		}
+		// main defines its flags on the test binary's own set, beside the test flags
+		// (and the fault flags of a faultinject build), and parses what follows "--".
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// replica is one assignd process.
+type replica struct {
+	id                 uint64
+	raftAddr, apiAddr  string
+	data, tmpfs, peers string
+	cwd                string // the process's working directory
+	cmd                *exec.Cmd
+	out                *syncBuffer
+	exited             chan struct{}
+	exitErr            error
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// freeAddr returns a 127.0.0.1 address that was free a moment ago.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	return l.Addr().String()
+}
+
+// tmpfsDir is a directory for the boot-ID marker on /dev/shm, a tmpfs on Linux.
+func tmpfsDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("/dev/shm", "assignd-test-")
+	if err != nil {
+		t.Fatalf("no /dev/shm, which the marker's tests need: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	return d
+}
+
+// start runs the replica, for at most a minute; the test's cleanup kills it if it is
+// still running.
+func (r *replica) start(t *testing.T, extra ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	args := append([]string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
+		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}, extra...)
+	cmd := exec.CommandContext(ctx, os.Args[0], args...)
+	if r.cwd == "" {
+		r.cwd = t.TempDir() // so that a relative path stays out of the source tree
+	}
+	cmd.Dir = r.cwd
+	cmd.Env = append(os.Environ(), asMain+"=1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL} // gone with the test binary
+	r.out = &syncBuffer{}
+	cmd.Stdout, cmd.Stderr = r.out, r.out
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	r.cmd, r.exited = cmd, exited
+	go func() {
+		r.exitErr = cmd.Wait()
+		cancel()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-exited
+	})
+}
+
+// wait waits for the process to exit, and returns its exit status.
+func (r *replica) wait(t *testing.T, within time.Duration) int {
+	t.Helper()
+	select {
+	case <-r.exited:
+	case <-time.After(within):
+		t.Fatalf("replica %d still runs after %v; output:\n%s", r.id, within, r.out)
+	}
+	var ee *exec.ExitError
+	if errors.As(r.exitErr, &ee) {
+		return ee.ExitCode()
+	}
+	if r.exitErr != nil {
+		t.Fatalf("replica %d: %v", r.id, r.exitErr)
+	}
+	return 0
+}
+
+func (r *replica) client(t *testing.T) geov1.AssignmentServiceClient {
+	t.Helper()
+	conn, err := grpc.NewClient(r.apiAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return geov1.NewAssignmentServiceClient(conn)
+}
+
+func group(t *testing.T, n int) []*replica {
+	t.Helper()
+	tmpfs := tmpfsDir(t)
+	rs := make([]*replica, n)
+	var peers []string
+	for i := range rs {
+		rs[i] = &replica{id: uint64(i + 1), raftAddr: freeAddr(t), apiAddr: freeAddr(t), data: diskTempDir(t), tmpfs: tmpfs}
+		peers = append(peers, fmt.Sprintf("%d=%s", i+1, rs[i].raftAddr))
+	}
+	for _, r := range rs {
+		r.peers = strings.Join(peers, ",")
+	}
+	return rs
+}
+
+// retry calls f until it returns a result, while the error says the outcome is unknown
+// or there is no leader yet (UNAVAILABLE, DEADLINE_EXCEEDED), for up to 20 s.
+func retry[T any](t *testing.T, f func(ctx context.Context) (T, error)) T {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		res, err := f(ctx)
+		cancel()
+		if err == nil {
+			return res
+		}
+		if c := status.Code(err); (c != codes.Unavailable && c != codes.DeadlineExceeded) || time.Now().After(deadline) {
+			t.Fatalf("%v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// Three replicas as processes on 127.0.0.1. An assignment is made through replica 2;
+// replica 1 is killed (SIGKILL), whichever led, and an update goes through the other
+// two; then they are killed too, and all three restart from their logs. A retry of the
+// assign through replica 1 returns the first result, and the update is there.
+func TestThreeReplicas(t *testing.T) {
+	rs := group(t, 3)
+	for _, r := range rs {
+		r.start(t, "-new")
+	}
+	c2 := rs[1].client(t)
+	upd := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
+		return c2.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "v1", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
+	})
+	if upd.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK {
+		t.Fatalf("update: %v", upd)
+	}
+	req := &geov1.AssignRequest{VehicleId: "v1", ExpectedVersion: upd.GetResult().GetVehicleVersion(), RiderId: "r1", IdempotencyKey: "k1"}
+	first := retry(t, func(ctx context.Context) (*geov1.AssignResponse, error) { return c2.Assign(ctx, req) })
+	if first.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK || first.GetResult().GetAssignment().GetId() == "" {
+		t.Fatalf("assign: %v", first)
+	}
+	if err := rs[0].cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	rs[0].wait(t, 5*time.Second)
+	again := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
+		return c2.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "v2", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
+	})
+	if again.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK {
+		t.Fatalf("update after the kill: %v", again)
+	}
+	// Now every replica goes down at once, so nothing acknowledged survives in memory:
+	// all three restart from their logs.
+	for _, r := range rs[1:] {
+		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		r.wait(t, 5*time.Second)
+	}
+	for _, r := range rs {
+		r.start(t)
+	}
+	c1 := rs[0].client(t)
+	retried := retry(t, func(ctx context.Context) (*geov1.AssignResponse, error) { return c1.Assign(ctx, req) })
+	if !retried.GetResult().GetRetried() || retried.GetResult().GetAssignment().GetId() != first.GetResult().GetAssignment().GetId() {
+		t.Fatalf("the retried assign after every replica restarted: %v; the first: %v", retried, first)
+	}
+	v2 := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
+		return c1.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "v2", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
+	})
+	if v2.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_STALE_SEQ {
+		t.Fatalf("the update made while replica 1 was down, sent again after the restart: %v, want STALE_SEQ (it was applied)", v2)
+	}
+	for _, r := range rs {
+		if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, r := range rs {
+		if code := r.wait(t, 15*time.Second); code != 0 {
+			t.Fatalf("replica %d exited with %d after SIGTERM; output:\n%s", r.id, code, r.out)
+		}
+	}
+}
+
+// A replica started without -new and without a log refuses to start.
+func TestLostLogRefusesTheStart(t *testing.T) {
+	r := group(t, 1)[0]
+	r.start(t)
+	if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), "no log") {
+		t.Fatalf("exit %d; output:\n%s", code, r.out)
+	}
+}
+
+// The process refuses to start with an -id not in -peers, a relative -data, a -data
+// on a memory file system, a relative -tmpfs-dir, or a -tmpfs-dir on a disk (the
+// marker's own check); the first four before it touches the directory refused.
+func TestStartRefusesBadArguments(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		says string
+	}{
+		{[]string{"-id", "9"}, "-id 9 is not one of -peers"},
+		{[]string{"-data", "relative/dir"}, "-data must be an absolute path"},
+		{[]string{"-data", tmpfsDir(t)}, "not a local disk"},
+		{[]string{"-tmpfs-dir", "relative/shm"}, "-tmpfs-dir must be an absolute path"},
+		{[]string{"-tmpfs-dir", diskTempDir(t)}, "not on a tmpfs"},
+	} {
+		r := group(t, 1)[0]
+		r.start(t, append([]string{"-new"}, c.args...)...)
+		if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), c.says) {
+			t.Errorf("%v: exit %d, want 1 saying %q; output:\n%s", c.args, code, c.says, r.out)
+		}
+		data := c.args[len(c.args)-1]
+		if !filepath.IsAbs(data) {
+			data = filepath.Join(r.cwd, data)
+		}
+		for _, sub := range []string{"wal", "state"} {
+			if _, err := os.Stat(filepath.Join(data, sub)); c.args[0] == "-data" && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%v: the refused start made %s (%v)", c.args, sub, err)
+			}
+		}
+		if c.args[0] == "-tmpfs-dir" && !filepath.IsAbs(c.args[1]) {
+			if _, err := os.Stat(filepath.Join(r.cwd, c.args[1])); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%v: the refused start made the directory (%v)", c.args, err)
+			}
+		}
+	}
+}
+
+// The log's directory may not be the root of a file system, where lost+found would make
+// the log refuse to open; inside one, or not made yet, it may. Links are followed.
+func TestLogDirOnAVolumeRootIsRefused(t *testing.T) {
+	// /dev/shm and its parent /dev both have inode 1, but /proc has inode 1 and its parent /
+	// has inode 2: only a check of the device as well refuses /proc.
+	for _, root := range []string{"/", "/dev/shm", "/proc"} {
+		if err := notAVolumeRoot(root); err == nil || !strings.Contains(err.Error(), "root of a file system") {
+			t.Errorf("%s, the root of a file system: %v", root, err)
+		}
+	}
+	if err := checkLogDir("/"); err == nil || !strings.Contains(err.Error(), "root of a file system") {
+		t.Errorf("/ through the log directory's check: %v", err)
+	}
+	dir := diskTempDir(t)
+	link := dir + "/shm"
+	if err := os.Symlink("/dev/shm", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkLogDir(link); err == nil {
+		t.Errorf("%s, a link to the root of a file system, was accepted", link)
+	}
+	defer func(old func(string) (uint32, error)) { fsType = old }(fsType)
+	fsType = func(string) (uint32, error) { return 0xef53, nil } // ext4: only the root check refuses
+	if err := checkLogDir(link); err == nil || !strings.Contains(err.Error(), "root of a file system") {
+		t.Errorf("%s, a link to the root of a file system: %v", link, err)
+	}
+	// A link to a directory inside a file system is accepted, though the link itself
+	// sits elsewhere: here, inside /dev/shm, a file system whose root is refused.
+	shm := tmpfsDir(t)
+	inside := shm + "/wal-link"
+	if err := os.Symlink(dir, inside); err != nil {
+		t.Fatal(err)
+	}
+	for _, ok := range []string{dir, dir + "/wal", dir + "/not/yet/made", inside, inside + "/wal"} {
+		if err := checkLogDir(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+}
+
+// The log's directory must be on a local disk: a network or user-space file system is
+// refused, by the file system's magic number.
+func TestLogDirNotOnALocalDiskIsRefused(t *testing.T) {
+	dir, nfs, links := diskTempDir(t), diskTempDir(t), diskTempDir(t) // made before fsType is faked
+	if err := checkLogDir(dir); err != nil {
+		t.Fatalf("%s, on a local disk: %v", dir, err)
+	}
+	defer func(old func(string) (uint32, error)) { fsType = old }(fsType)
+	for _, c := range []struct {
+		magic uint32
+		ok    bool
+	}{{0x6969, false}, {0xff534d42, false}, {0xfe534d42, false}, {0x517b, false}, {0x01021997, false}, {0x65735546, false},
+		{0x01021994, false} /* tmpfs */, {0x858458f6, false} /* ramfs */, {0x7461636f, false}, /* OCFS2 */
+		{0xef53, true} /* ext4 */, {0x58465342, true} /* xfs */, {0x9123683e, true} /* btrfs */, {0x794c7630, true} /* overlay */} {
+		fsType = func(string) (uint32, error) { return c.magic, nil }
+		err := checkDataDirs(dir+"/wal", dir+"/state")
+		if (err == nil) != c.ok || !c.ok && !strings.Contains(err.Error(), "not a local disk") {
+			t.Errorf("a file system with magic %#x: %v, want accepted %v", c.magic, err, c.ok)
+		}
+	}
+	// Every file system refused, and only those. The numbers are a second copy, typed
+	// from the kernel's headers (magic.h, and the file systems' own) and from the
+	// out-of-tree file systems' sources (Lustre, GPFS, BeeGFS): it catches a change to
+	// the list, not a number typed wrong in both.
+	want := map[uint32]string{
+		0x01021994: "tmpfs", 0x858458f6: "ramfs", 0x6969: "NFS", 0x517b: "SMB", 0xff534d42: "CIFS",
+		0xfe534d42: "SMB2", 0x01021997: "9P", 0x00c36400: "Ceph", 0x5346414f: "AFS", 0x6b414653: "kAFS",
+		0x0bd00bd0: "Lustre", 0x73757245: "Coda", 0x47504653: "GPFS", 0x7461636f: "OCFS2", 0x01161970: "GFS2",
+		0x20030528: "OrangeFS", 0x19830326: "BeeGFS", 0x65735546: "FUSE", 0x786f4256: "vboxsf",
+	}
+	if len(notLocal) != len(want) {
+		t.Errorf("%d file systems are refused, want %d", len(notLocal), len(want))
+	}
+	for magic, name := range want {
+		fsType = func(string) (uint32, error) { return magic, nil }
+		if err := checkLogDir(dir + "/wal"); err == nil || !strings.Contains(err.Error(), " on "+name+" ") {
+			t.Errorf("%s (%#x): %v", name, magic, err)
+		}
+	}
+	// The state directory is checked on its own: here it is a link to a directory on
+	// NFS, beside a log on ext4.
+	if err := os.Symlink(nfs, dir+"/state"); err != nil {
+		t.Fatal(err)
+	}
+	fsType = func(d string) (uint32, error) {
+		if d == nfs {
+			return 0x6969, nil
+		}
+		return 0xef53, nil
+	}
+	if err := checkDataDirs(dir+"/wal", dir+"/state"); err == nil || !strings.Contains(err.Error(), "the state directory") {
+		t.Errorf("a state directory on NFS: %v", err)
+	}
+	if err := os.Remove(dir + "/state"); err != nil {
+		t.Fatal(err)
+	}
+	// And the log's directory on its own: on NFS, beside a state directory on ext4.
+	if err := os.Symlink(nfs, dir+"/wal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDataDirs(dir+"/wal", dir+"/state"); err == nil || !strings.Contains(err.Error(), "the log directory") {
+		t.Errorf("a log directory on NFS: %v", err)
+	}
+	if err := os.Remove(dir + "/wal"); err != nil {
+		t.Fatal(err)
+	}
+	// The directory asked is the one the log will be in, links followed.
+	fsType = func(d string) (uint32, error) {
+		if d != dir {
+			return 0, fmt.Errorf("asked of %s, want %s", d, dir)
+		}
+		return 0xef53, nil
+	}
+	link := links + "/link"
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkLogDir(link + "/wal"); err != nil {
+		t.Error(err)
+	}
+}
+
+// diskTempDir is a temporary directory on a local disk, as a replica needs: the test's
+// own, or, where that is on a memory file system (/tmp is tmpfs on some systems), one
+// under the home directory. With neither, the test fails rather than run on a
+// directory the replica would refuse.
+func diskTempDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	if onALocalDisk("", d) == nil {
+		return d
+	}
+	home, err := os.UserHomeDir()
+	if err == nil {
+		var h string
+		if h, err = os.MkdirTemp(home, "assignd-test-"); err == nil {
+			t.Cleanup(func() { _ = os.RemoveAll(h) })
+			if err = onALocalDisk("", h); err == nil {
+				return h
+			}
+		}
+	}
+	t.Fatalf("no temporary directory on a local disk: %s is not one, nor the home directory (%v)", d, err)
+	return ""
+}
+
+// A bad flag is refused with status 1, not the flag package's 2.
+func TestBadFlagExitsWith1(t *testing.T) {
+	r := group(t, 1)[0]
+	r.start(t, "-no-such-flag")
+	if code := r.wait(t, 10*time.Second); code != 1 {
+		t.Fatalf("exit %d, want 1; output:\n%s", code, r.out)
+	}
+}
+
+// -listen must name a host: ":port" would serve the API on every interface without
+// saying so.
+func TestBadListenAddressIsRefused(t *testing.T) {
+	r := group(t, 1)[0]
+	r.start(t, "-new", "-listen", ":50061")
+	if code := r.wait(t, 10*time.Second); code != 1 || !strings.Contains(r.out.String(), "-listen") {
+		t.Fatalf("exit %d, want 1 for -listen; output:\n%s", code, r.out)
+	}
+}
+
+type fakeReplica struct {
+	stopErr, err error
+	errAfterStop error // Err once stopped, if set: the replica failed as it stopped
+	stopped      *bool
+}
+
+func (f fakeReplica) Stop() error { *f.stopped = true; return f.stopErr }
+func (f fakeReplica) Err() error {
+	if *f.stopped && f.errAfterStop != nil {
+		return f.errAfterStop
+	}
+	return f.err
+}
+
+// Every exit after Start goes through stopReplica, which sends a log that failed
+// unsafely to the marker whatever the reason to stop: a signal at the same moment as
+// the failure, or the failure only as the log closed.
+func TestStopRoutesUnsafeThroughTheMarker(t *testing.T) {
+	unsafe := fmt.Errorf("%w: wrapped", wal.ErrUnsafe)
+	for _, c := range []struct {
+		name         string
+		r            fakeReplica
+		status, want int
+		marker       bool
+	}{
+		{"a signal, nothing failed", fakeReplica{}, 0, 0, false},
+		{"a signal as the log failed", fakeReplica{err: fmt.Errorf("%w: %w", raftnode.ErrStopped, unsafe)}, 0, 3, true},
+		{"the log failed as it closed", fakeReplica{stopErr: unsafe}, 0, 3, true},
+		{"the replica stopped for another reason", fakeReplica{err: raftnode.ErrBadEntry}, 1, 1, false},
+		{"a signal as the replica failed for another reason", fakeReplica{err: raftnode.ErrBadEntry}, 0, 1, false},
+		{"the replica failed unsafely as it stopped", fakeReplica{errAfterStop: unsafe}, 0, 3, true},
+		{"closing the log failed otherwise", fakeReplica{stopErr: errors.New("close")}, 0, 1, false},
+	} {
+		called, stopped := false, false
+		c.r.stopped = &stopped
+		got := stopReplica(c.r, c.status, func(err error) int {
+			if !errors.Is(err, wal.ErrUnsafe) {
+				t.Errorf("%s: the marker got %v", c.name, err)
+			}
+			// A failure known before stopping gets the marker before Stop.
+			if c.r.err != nil && stopped {
+				t.Errorf("%s: the replica was stopped before the marker was written", c.name)
+			}
+			called = true
+			return 3
+		}, func(string, ...any) {})
+		if got != c.want || called != c.marker {
+			t.Errorf("%s: status %d, marker %v; want %d, %v", c.name, got, called, c.want, c.marker)
+		}
+	}
+}
