@@ -38,9 +38,10 @@ Each after automated review, without my review:
   be lost. The likely course, inferred and not reproduced: the follower, whose link to
   the first leader only was cut, forwarded to the new leader over a working link. 100
   runs under load on #21's commit and 100 on main all passed: the failure did not
-  reproduce on my laptop (`evidence/2026-12-23/flake-abandoned-load-*`). #37, open, is
-  meant to rule that course out: it cuts the follower's links to every other replica
-  (its description gives the details). What made the leader change is not known.
+  reproduce on my laptop (`evidence/2026-12-23/flake-abandoned-load-*`). #37, open when
+  this entry was written and merged later the same evening (aed5aac), is meant to rule
+  that course out: it cuts the follower's links to every other replica (its description
+  gives the details). What made the leader change is not known.
 - **The transport test that sends its largest entry once** (a suspected flake): a run of
   up to 500 repetitions under load hit the test binary's time limit with no failure, and
   how many repetitions finished was not recorded
@@ -57,9 +58,10 @@ Each after automated review, without my review:
 ### Open
 
 - **#21, the failure test**: its CI run on f864da3 failed on the test above. In the order
-  of work I set for this block (steps 5 to 7, the last two copied into
-  `evidence/2026-12-23/owner-work-order-block11-20261223T2331Z`), it merges main once
-  #37 is there, then runs its planted faults and a final-diff review on its final commit.
+  of work I set for this block (steps 5 to 7, copied into
+  `evidence/2026-12-23/owner-work-order-block11-20261223T2331Z`), #21 comes after #37:
+  it merges main, then runs its planted faults and a final-diff review on its final
+  commit.
 - **#29, batching**: in that order of work, after #21 is on main.
 - **#25, using less of GitHub Actions**: its last allowed review found a blocker.
 - **#30, the replica metrics**: its last allowed review found a should-fix item; the fix
@@ -88,14 +90,16 @@ Each after automated review, without my review:
   (`evidence/2026-12-23/slowsync-experiment-c185dd1-20261223T2249Z`): at 0, 20 and 50 ms
   the term never changed (0 of 5 runs each); at 100 ms it changed in 3 of 5 runs, at 150
   and 250 ms in 5 of 5, each time with 1 to 3 proposals left with an unknown outcome. So
-  syncs of about 100 ms or more on the CI runner would explain these failures; that they
-  took that long there is inferred, not shown. Sync times appear only in #21's CI logs,
-  because only #21's code logs them. In the raftnode tests, its run of f864da3 (10 ms
-  tick) shows syncs of 29 to 31 ms just before a leader change. In its own failure test,
+  syncs of about 100 ms or more on the CI runner would explain these failures; that a
+  leader's syncs took that long in these raftnode runs is inferred, not shown. Sync
+  times appear only in #21's CI logs, because only #21's code logs them. In the raftnode
+  tests, its run of f864da3 (10 ms tick) shows syncs of 29 to 31 ms just before a leader
+  change. In its own failure test,
   run 51401152202 (20 ms tick, replicas as separate processes), the leader's syncs took
   up to 52 ms (a lagging replica's sync during a snapshot install took 167 ms) and the
-  late-tick lines showed gaps of 200 to 680 ms between ticks, with no leader change from
-  slow syncs (its notes say so). Each kind of line is written at most once a second, so
+  late-tick lines showed gaps of 200 to 680 ms between ticks through most of the run (and
+  2.36 s on the lagging replica just after its install), with no leader change from slow
+  syncs (its notes say so). Each kind of line is written at most once a second, so
   longer syncs are not ruled out.
 
 ### The notes themselves
