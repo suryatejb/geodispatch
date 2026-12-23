@@ -1,6 +1,7 @@
 package raftnode
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -11,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,8 +58,13 @@ type Config struct {
 	Now               func() time.Time // the clock commands are dated with; nil: time.Now
 	// ProposeTimeout bounds a proposal whose context has no deadline; 0: 10 s.
 	ProposeTimeout time.Duration
-	Logf           func(format string, args ...any)
-	RaftLog        *log.Logger // etcd Raft's own log; nil: discarded
+	// SnapshotEvery is how many Raft entries the replica applies between snapshots of
+	// its state machine; each snapshot is saved in the log, which is then compacted.
+	// 0: 10,000. KeepEntries is how many entries before a snapshot stay in memory, for
+	// a follower a little behind; one further behind is sent the snapshot. 0: 5,000.
+	SnapshotEvery, KeepEntries uint64
+	Logf                       func(format string, args ...any)
+	RaftLog                    *log.Logger // etcd Raft's own log; nil: discarded
 }
 
 // ErrStopped is returned for a proposal to a replica that has stopped.
@@ -82,10 +89,11 @@ var ErrBadConfig = errors.New("raftnode: bad configuration")
 // idempotency key, and gets the first result if there was one.
 var ErrOutcomeUnknown = errors.New("raftnode: the leader changed; the proposal's outcome is unknown")
 
-// ErrSnapshot means Raft handed the replica a snapshot to install, which this version
-// can't do yet: the replica stops rather than apply later commands to a state machine
-// that lacks the snapshot's.
-var ErrSnapshot = errors.New("raftnode: installing a snapshot is not supported yet")
+// ErrBadSnapshot means a snapshot, from the leader or from the log, does not restore a
+// state machine: it does not decode, its configuration is not the one Raft gives, it
+// breaks the state's rules, or it was made with other timing rules. The replica stops,
+// and a leader's snapshot never reaches the log.
+var ErrBadSnapshot = errors.New("raftnode: a snapshot can't be restored")
 
 // ErrDropped is returned when Raft refused a proposal, which happens while there is no
 // leader. The command was not proposed: the caller may retry.
@@ -103,6 +111,11 @@ type Node struct {
 	// and configuration changes), and the state machine needs consecutive indices.
 	applied uint64
 	cs      *pb.ConfState // the configuration, as of the last entry applied
+	// appliedIdx is the Raft index of the last entry applied, and snapIdx the index of
+	// the latest snapshot; installed counts the snapshots installed from a leader.
+	appliedIdx, snapIdx uint64
+	installed           int
+	skipped             uint64 // the index of the last snapshot not taken, the state being too large
 
 	propc  chan *proposal
 	recvc  chan *pb.Message
@@ -147,6 +160,12 @@ type Status struct {
 	Commit   uint64 // Raft's commit index
 	Applied  uint64 // commands applied
 	Waiting  int    // proposals of this replica waiting for their result
+	Snapshot uint64 // the Raft index of the latest snapshot, taken or installed
+	// Installed counts the snapshots installed from a leader since the replica started.
+	Installed int
+	// Refused is the index of the last snapshot not taken because the state was over the
+	// limit a message can carry (0 if none).
+	Refused uint64
 }
 
 // rulesFile is where StateDir keeps the timing rules.
@@ -172,6 +191,12 @@ func Start(cfg Config) (*Node, error) {
 	}
 	if cfg.ProposeTimeout <= 0 {
 		cfg.ProposeTimeout = 10 * time.Second
+	}
+	if cfg.SnapshotEvery == 0 {
+		cfg.SnapshotEvery = 10000
+	}
+	if cfg.KeepEntries == 0 {
+		cfg.KeepEntries = 5000
 	}
 	if err := cfg.check(); err != nil {
 		return nil, err
@@ -212,8 +237,22 @@ func Start(cfg Config) (*Node, error) {
 	if err := checkRules(cfg.StateDir, cfg.Rules, cfg.New); err != nil {
 		return nil, errors.Join(err, st.Close())
 	}
+	// A replica restarted after a snapshot starts from it: the state machine restored,
+	// and Raft told that the entries up to it are applied.
+	snap, err := st.Snapshot()
+	if err != nil {
+		return nil, errors.Join(err, st.Close())
+	}
+	var cs *pb.ConfState
+	md := snap.GetMetadata()
+	if md.GetIndex() > 0 {
+		if sm, err = restore(cfg.Rules, snap); err != nil {
+			return nil, errors.Join(err, st.Close())
+		}
+		cs = md.GetConfState()
+	}
 	rn, err := raft.NewRawNode(&raft.Config{
-		ID: cfg.ID, ElectionTick: 10, HeartbeatTick: 1, Storage: st,
+		ID: cfg.ID, ElectionTick: 10, HeartbeatTick: 1, Storage: st, Applied: md.GetIndex(),
 		MaxSizePerMsg: maxSizePerMsg, MaxInflightMsgs: 256, CheckQuorum: true, PreVote: true,
 		Logger: &raft.DefaultLogger{Logger: cfg.RaftLog},
 	})
@@ -229,7 +268,8 @@ func Start(cfg Config) (*Node, error) {
 			return nil, errors.Join(err, st.Close())
 		}
 	}
-	n := &Node{cfg: cfg, st: st, rn: rn, sm: sm, nonce: binary.BigEndian.Uint64(nb[:]),
+	n := &Node{cfg: cfg, st: st, rn: rn, sm: sm, applied: sm.AppliedIndex(), cs: cs, appliedIdx: md.GetIndex(), snapIdx: md.GetIndex(),
+		nonce: binary.BigEndian.Uint64(nb[:]),
 		propc: make(chan *proposal), recvc: make(chan *pb.Message, 4096), statec: make(chan chan Status),
 		stopc: make(chan struct{}), donec: make(chan struct{}), waiting: map[uint64]*proposal{}, maxEntry: wal.MaxEntryData}
 	go n.run()
@@ -470,7 +510,8 @@ func (n *Node) run() {
 			n.propose(p)
 		case c := <-n.statec:
 			s := n.rn.BasicStatus()
-			c <- Status{Lead: s.Lead, IsLeader: s.RaftState == raft.StateLeader, Term: s.GetTerm(), Commit: s.GetCommit(), Applied: n.applied, Waiting: len(n.waiting)}
+			c <- Status{Lead: s.Lead, IsLeader: s.RaftState == raft.StateLeader, Term: s.GetTerm(), Commit: s.GetCommit(), Applied: n.applied, Waiting: len(n.waiting),
+				Snapshot: n.snapIdx, Installed: n.installed, Refused: n.skipped}
 		}
 		for n.rn.HasReady() {
 			if err := n.ready(); err != nil {
@@ -484,19 +525,39 @@ func (n *Node) run() {
 	}
 }
 
-// ready handles one Ready: it makes it durable, then sends its messages, then applies
-// what it commits.
+// ready handles one Ready: it checks a leader's snapshot, makes the Ready durable, then
+// installs the snapshot, sends the messages and applies what it commits, and takes a
+// snapshot of its own when enough entries were applied since the last.
 func (n *Node) ready() error {
 	rd := n.rn.Ready()
+	var restored *assign.Machine
 	if !raft.IsEmptySnap(rd.Snapshot) {
-		return fmt.Errorf("%w: at index %d", ErrSnapshot, rd.Snapshot.GetMetadata().GetIndex())
+		// Restored before it is saved, so that a snapshot this replica can't use never
+		// reaches its log.
+		var err error
+		// (Raft itself refuses a snapshot no newer than what the replica committed.)
+		if restored, err = restore(n.cfg.Rules, rd.Snapshot); err != nil {
+			return err
+		}
 	}
 	if err := n.st.Persist(rd); err != nil {
 		return err
 	}
+	if restored != nil {
+		md := rd.Snapshot.GetMetadata()
+		n.sm, n.applied, n.cs = restored, restored.AppliedIndex(), md.GetConfState()
+		n.appliedIdx, n.snapIdx = md.GetIndex(), md.GetIndex()
+		n.installed++
+	}
 	n.cfg.Transport.Send(rd.Messages)
 	for _, e := range rd.CommittedEntries {
 		if err := n.apply(e); err != nil {
+			return err
+		}
+		n.appliedIdx = e.GetIndex()
+	}
+	if n.appliedIdx-max(n.snapIdx, n.skipped) >= n.cfg.SnapshotEvery {
+		if err := n.snapshot(); err != nil {
 			return err
 		}
 	}
@@ -519,7 +580,125 @@ func (n *Node) ready() error {
 		}
 	}
 	n.rn.Advance(rd)
+	// A snapshot handed to the transport is reported as sent: the leader then probes
+	// the follower, and a snapshot that was lost on the way is sent again, as the
+	// follower can't take the entries after it.
+	for _, m := range rd.Messages {
+		if m.GetType() == pb.MessageType_MsgSnap {
+			n.rn.ReportSnapshot(m.GetTo(), raft.SnapshotFinish)
+		}
+	}
 	return nil
+}
+
+// snapshot takes a snapshot of the state machine at the last entry applied, saves it in
+// the log and compacts the log. A state too large for a message to a follower is not
+// snapshotted: the log keeps growing, which the replica reports, rather than send a
+// snapshot no follower could receive.
+func (n *Node) snapshot() error {
+	if n.cs == nil { // not yet known on a restart before the configuration entries apply
+		return nil
+	}
+	data, err := encodeSnapshot(n.cs, n.sm.Snapshot())
+	if err != nil {
+		return err
+	}
+	if len(data) > maxSnapshot {
+		n.cfg.Logf("replica %d: the state machine's snapshot has %d bytes, over %d: not taken", n.cfg.ID, len(data), maxSnapshot)
+		n.skipped = n.appliedIdx // tried again only after SnapshotEvery more entries
+		return nil
+	}
+	keep := uint64(0)
+	if n.appliedIdx > n.cfg.KeepEntries {
+		keep = n.appliedIdx - n.cfg.KeepEntries
+	}
+	if err := n.st.TakeSnapshot(n.appliedIdx, n.cs, data, keep); err != nil {
+		return err
+	}
+	n.snapIdx = n.appliedIdx
+	return nil
+}
+
+// maxSnapshot is the largest snapshot data a replica takes: a message to a follower
+// can hold it (MaxMessage). A variable, so that a test can lower it.
+var maxSnapshot = wal.MaxEntryData
+
+// restore rebuilds a state machine from a Raft snapshot, after checking that the
+// configuration its data holds is the one Raft's metadata gives.
+func restore(rules assign.Config, snap *pb.Snapshot) (*assign.Machine, error) {
+	md := snap.GetMetadata()
+	cs, machine, err := decodeSnapshot(snap.GetData())
+	if err == nil && !sameConf(cs, md.GetConfState()) {
+		err = fmt.Errorf("its data holds the configuration %v, its metadata %v", cs, md.GetConfState())
+	}
+	var sm *assign.Machine
+	if err == nil {
+		sm, err = assign.Restore(rules, machine)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: at index %d: %w", ErrBadSnapshot, md.GetIndex(), err)
+	}
+	return sm, nil
+}
+
+// snapshotFormat is the version of a snapshot's data, which an upgraded replica must
+// still read.
+const snapshotFormat = 1
+
+// snapshotData is what a replica's Raft snapshot holds: the group's configuration and
+// the state machine's own snapshot (versioned on its own). The configuration is kept
+// in the data, and not only in Raft's metadata, so that the data alone is the
+// replica's whole state.
+type snapshotData struct {
+	Format         int             `json:"format"`
+	Voters         []uint64        `json:"voters"`
+	Learners       []uint64        `json:"learners,omitempty"`
+	VotersOutgoing []uint64        `json:"voters_outgoing,omitempty"`
+	LearnersNext   []uint64        `json:"learners_next,omitempty"`
+	AutoLeave      bool            `json:"auto_leave,omitempty"`
+	Machine        json.RawMessage `json:"machine"`
+}
+
+func encodeSnapshot(cs *pb.ConfState, machine []byte) ([]byte, error) {
+	b, err := json.Marshal(snapshotData{Format: snapshotFormat, Voters: cs.GetVoters(), Learners: cs.GetLearners(),
+		VotersOutgoing: cs.GetVotersOutgoing(), LearnersNext: cs.GetLearnersNext(), AutoLeave: cs.GetAutoLeave(), Machine: machine})
+	if err != nil {
+		return nil, fmt.Errorf("raftnode: encoding a snapshot: %w", err)
+	}
+	return b, nil
+}
+
+func decodeSnapshot(b []byte) (*pb.ConfState, []byte, error) {
+	var d snapshotData
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil {
+		return nil, nil, fmt.Errorf("decoding: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, nil, errors.New("decoding: more data after the snapshot")
+	}
+	if d.Format < 1 || d.Format > snapshotFormat {
+		return nil, nil, fmt.Errorf("format %d, this replica reads 1 to %d", d.Format, snapshotFormat)
+	}
+	cs := &pb.ConfState{Voters: d.Voters, Learners: d.Learners, VotersOutgoing: d.VotersOutgoing, LearnersNext: d.LearnersNext}
+	if d.AutoLeave {
+		cs.AutoLeave = proto.Bool(true)
+	}
+	return cs, d.Machine, nil
+}
+
+// sameConf reports whether two configurations have the same members in each role.
+func sameConf(a, b *pb.ConfState) bool {
+	same := func(x, y []uint64) bool {
+		x, y = slices.Clone(x), slices.Clone(y)
+		slices.Sort(x)
+		slices.Sort(y)
+		return slices.Equal(x, y)
+	}
+	return same(a.GetVoters(), b.GetVoters()) && same(a.GetLearners(), b.GetLearners()) &&
+		same(a.GetVotersOutgoing(), b.GetVotersOutgoing()) && same(a.GetLearnersNext(), b.GetLearnersNext()) &&
+		a.GetAutoLeave() == b.GetAutoLeave()
 }
 
 // forget drops the proposals whose callers have stopped waiting.

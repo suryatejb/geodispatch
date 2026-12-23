@@ -120,8 +120,10 @@ func load(l *wal.Log, st wal.State, isNew bool) (*Storage, error) {
 }
 
 // Persist makes what a Ready asks to be durable durable, before the replica sends the
-// Ready's messages: the leader's snapshot first, then the hard state and the entries.
-// Only once the log has them does it update the memory Raft reads. Entries that one
+// Ready's messages: the leader's snapshot first, then the hard state and the entries;
+// a snapshot installed then compacts the log, as one taken does (TakeSnapshot), so that
+// the entries it replaces leave the disk. Only once the log has them does it update the
+// memory Raft reads. Entries that one
 // write can't hold are saved in several (wal.SaveAll), with the hard state in the last;
 // Raft's messages wait for all of them. Any error means the
 // replica must stop (and, for wal.ErrUnsafe, not reopen the log before the machine
@@ -150,6 +152,9 @@ func (s *Storage) Persist(rd raft.Ready) error {
 		}
 	}
 	if snap {
+		if err := s.log.Compact(); err != nil {
+			return err
+		}
 		if err := s.mem.ApplySnapshot(rd.Snapshot); err != nil {
 			return err
 		}
@@ -160,6 +165,38 @@ func (s *Storage) Persist(rd raft.Ready) error {
 		}
 	}
 	return s.mem.Append(rd.Entries)
+}
+
+// TakeSnapshot saves a snapshot of the state machine at index i, an entry applied, with
+// the configuration cs, then compacts the log: on disk, the entries up to i are
+// removed; in memory, the ones up to keep (at most i), so that Raft can still send a
+// follower a little behind the entries it lacks. The log is changed first, the memory
+// Raft reads only once the log has the snapshot.
+func (s *Storage) TakeSnapshot(i uint64, cs *pb.ConfState, data []byte, keep uint64) error {
+	term, err := s.mem.Term(i)
+	if err != nil {
+		return fmt.Errorf("raftnode: the snapshot's index %d: %w", i, err)
+	}
+	snap := &pb.Snapshot{Data: data, Metadata: &pb.SnapshotMetadata{Index: proto.Uint64(i), Term: proto.Uint64(term), ConfState: cs}}
+	b, err := proto.Marshal(snap)
+	if err != nil {
+		return fmt.Errorf("raftnode: encoding the snapshot: %w", err)
+	}
+	if err := s.log.SaveSnapshot(wal.Snap{Index: i, Term: term}, b); err != nil {
+		return err
+	}
+	if err := s.log.Compact(); err != nil {
+		return err
+	}
+	if _, err := s.mem.CreateSnapshot(i, cs, data); err != nil {
+		return err
+	}
+	if keep = min(keep, i); keep > 0 {
+		if err := s.mem.Compact(keep); err != nil && !errors.Is(err, raft.ErrCompacted) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close closes the log. The Storage must not be used after it.
