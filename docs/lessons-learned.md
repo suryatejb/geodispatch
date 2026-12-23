@@ -290,11 +290,11 @@ log, the replica's loop, the transport between replicas and its snapshots and
 compaction (`internal/raftnode`), and the replica's process (`cmd/assignd`). An AI tool
 wrote all of them, and the fix to the replica's loop for a write waiting on a replica
 that installs a snapshot (#28). In pull requests still open when the day session of
-2026-12-23 stopped, it also wrote more of that replication code in `internal/raftnode`:
-proposal batching with a switch to turn it off (#29), and the replica's measures of its
-commits and snapshots (#30). It also wrote the Phase 1 checks: the Porcupine model
-(`check/linear`, #22, merged), and, still open, the failure test and its checks
-(`check/history`, #21) and the TLA+ model (`spec/Assign.tla`, #23). I decided on
+2026-12-23 stopped, it also wrote more of that replication code: proposal batching with
+a switch to turn it off (`internal/raftnode`, #29), and the replica's measures of its
+commits and snapshots (`internal/raftnode` and `cmd/assignd`, #30). It also wrote the Phase 1 checks: the Porcupine model
+(`check/linear`, #22, merged), and, open when that session stopped, the failure test and
+its checks (`check/history`, #21) and the TLA+ model (`spec/Assign.tla`, #23). I decided on
 2026-12-23 that these are not the outline's hand-written simulation harness, which
 belongs to Phase 4. Whether `internal/assign` is kept as it is, although an AI tool
 wrote it, is still my decision to make.
