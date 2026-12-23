@@ -3482,3 +3482,9 @@ same file is still caught.
 Not started: the Phase 1 measurements. They need a switch to turn batching off in the
 replica, which is a design change for me to approve first. The outline's section 2
 targets still wait for my approval.
+
+Added later on 2026-12-23, after I answered the night's questions: GitHub Actions runs
+again, because the repository is now public. #18 was merged after one more, narrow
+review of its last fix, which I allowed. I decided that the Phase 1 checks are not the
+hand-written simulation harness (recorded in lessons-learned), and I approved the switch
+to turn batching off. Later entries record what follows.
