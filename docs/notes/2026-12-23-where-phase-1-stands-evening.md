@@ -44,8 +44,14 @@ Each after automated review, without my review:
 - **The transport test that sends its largest entry once** (a suspected flake): a run of
   up to 500 repetitions under load hit the test binary's time limit with no failure, and
   how many repetitions finished was not recorded
-  (`evidence/2026-12-23/flake-largest-load-c05522d-20261223T1915Z`). That says nothing
-  either way; it is to be run again so the count is recorded.
+  (`evidence/2026-12-23/flake-largest-load-c05522d-20261223T1915Z`). That said nothing
+  either way. Run again in batches of 20 with each run's result recorded, 15 batches on
+  one CPU with six busy loops, it failed once in 300
+  (`evidence/2026-12-23/flake-largest-loadv2-c185dd1-20261223T2228Z`): "not within 10 s",
+  the test's wait for its one message to arrive. The 299 passing runs took 4.9 to 11.3 s
+  in all (median 5.6 s; 3 over 9 s), so under that load the delivery time reaches the
+  10 s bound. Whether the failed run's message was slow or lost, the test does not say;
+  slow is inferred. Whether to change that bound is mine to decide.
 
 ### Open
 
