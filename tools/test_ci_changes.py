@@ -54,7 +54,8 @@ class RuleTest(unittest.TestCase):
 
 
 class GoReadsMarkdownTest(unittest.TestCase):
-    """No Go file can make a Go test read a Markdown file, so skipping on Markdown is safe."""
+    """A text guard against Go code that names Markdown (see go_reads_markdown for what it
+    does not catch)."""
 
     def test_known_bad_lines_are_found(self):
         for src in ('//go:embed README.md\nvar s string\n',
@@ -250,6 +251,22 @@ class GitTest(unittest.TestCase):
             with self.subTest(event=event):
                 self.assertTrue(self.decide(event))
 
+    def test_go_dirs_failing_runs(self):
+        before = self.git("rev-parse", "HEAD")
+        self.write("README.md", "# y\n")
+        self.commit("docs")
+        real = ci_changes.go_dirs
+
+        def broken(cwd=None):
+            raise subprocess.CalledProcessError(128, "git ls-tree")
+
+        ci_changes.go_dirs = broken
+        try:
+            code, why = ci_changes.decide("push", before, cwd=self.dir)
+        finally:
+            ci_changes.go_dirs = real
+        self.assertTrue(code, why)
+
     def test_git_failing_runs(self):
         self.assertTrue(ci_changes.decide("push", "abc", cwd=os.path.join(self.dir, "missing"))[0])
 
@@ -284,13 +301,33 @@ class WorkflowTest(unittest.TestCase):
         )
 
     def test_superseded_pull_request_runs_are_cancelled(self):
-        block = top_block(self.text, "concurrency")
         # A pull request's runs share its ref's group; a push's group is its own commit.
-        self.assertIn(
-            "ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}",
-            block,
+        # The whole block is compared: anything added to the group could split it.
+        self.assertEqual(
+            top_block(self.text, "concurrency"),
+            "  group: >-\n"
+            "    ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}\n"
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
         )
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", block)
+
+    def test_nothing_is_allowed_to_fail_quietly(self):
+        # A step or job that may fail without failing the run, or that can be switched
+        # off, would let a broken decision or check pass.
+        weekly = (WORKFLOW.parent / "weekly.yml").read_text(encoding="utf-8")
+        for name, block in (("changes", self.jobs["changes"]), ("vulns", jobs(weekly)["vulns"])):
+            with self.subTest(job=name):
+                self.assertNotIn("continue-on-error", block)
+                self.assertNotRegex(block, r"(?m)^\s+if:")
+
+    def test_the_long_jobs_run_only_go(self):
+        # Skipping them on documentation is sound only while they run nothing but Go
+        # (bash tools/fuzz.sh runs go test). A new kind of step must be decided here.
+        for name in LONG_JOBS:
+            for line in re.findall(r"(?m)^        run: (.*)$", self.jobs[name]):
+                with self.subTest(job=name, run=line):
+                    self.assertRegex(line, r"^(go test |bash tools/fuzz\.sh )")
+            with self.subTest(job=name):
+                self.assertNotRegex(self.jobs[name], r"(?m)^        run: [|>]")
 
     def test_the_jobs_are_the_known_ones(self):
         # A new job must be added here, and so decided: wait for changes or always run.

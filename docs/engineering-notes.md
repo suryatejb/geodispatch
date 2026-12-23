@@ -3388,24 +3388,33 @@ reviewed it.
   jobs (tests, long tests, fuzzing) are needed. They are skipped only when every changed
   file is documentation: a Markdown file outside any `testdata` directory and outside
   every directory that holds Go files ([ci_changes.py](../tools/ci_changes.py)). They
-  are skipped only on an explicit "false", so an empty or garbled answer runs them. A pull request is compared
-  with the base it is merged into (the first parent of GitHub's merge commit), a push to
+  are skipped only on an explicit "false", so an empty or garbled answer runs them. A
+  pull request is compared with the base it is merged into (the first parent of GitHub's merge commit), a push to
   `main` with the commit before it. In every case it can't be sure of, the jobs run: a
   push with no earlier commit, an earlier commit it doesn't have, a pull request without
   its merge commit, an empty change, another event, or git failing. Renames count as a
   deletion and an addition, so moving a Go file to a Markdown name still runs them. The
   other jobs (API, Go lint, secrets and vulnerabilities, docs links and workflow lint,
   baseline summary rules) always run: they are short, and the secret scan and link check
-  apply to documentation too. The skip is sound only while no Go test can read a
-  Markdown file, so the tests check that on every run: no Go file may have a `go:embed`
-  directive (any embedded file could be Markdown) or a string literal naming `.md` (a
-  file, a glob or a suffix). A line that is only a comment is skipped. The baseline job,
-  which checks a generated Markdown summary, is one of those that always run.
+  apply to documentation too. The skip is sound only while no Go test reads a Markdown
+  file, which is true today. A text guard in the tests keeps that from changing by
+  accident: no Go file may have a `go:embed` directive (any embedded file could be
+  Markdown) or a string literal naming `.md` (a file, a glob or a suffix); a line that is
+  only a comment is skipped. It is a guard, not a proof: it does not catch a directory
+  walk that reads every file, a name built in pieces, or a raw string spanning lines.
+  The long jobs are also checked to run nothing but `go test` and `tools/fuzz.sh`. The
+  baseline job, which checks a generated Markdown summary, is one of those that always
+  run.
 - **What this gives up**, and the owner's answer that allows it: the weekly schedule
   used to rerun the fuzzers with new random inputs and the race tests with new
   interleavings; that is gone with the schedule (only govulncheck runs weekly now).
   And a red `main` turns green after a documentation-only push, because the long jobs
   are skipped for it while the code is unchanged.
+- **For Phase 4:** the outline's "done when" for the simulation is thousands of seeds in
+  CI on every push. With this change a branch push runs CI only through its pull
+  request, and a documentation-only push skips the long jobs. When the simulation job is
+  added (the test of the job list makes that a decision), it must say how it meets that
+  line, or I change one of the two.
 - **The weekly vulnerability check** moved to its own workflow, `weekly.yml`, which runs
   only govulncheck on Mondays (and by hand). Before, the schedule ran every job. The same
   govulncheck step still runs on every pull request and push.

@@ -3,9 +3,9 @@
 Prints "code=true" or "code=false" for $GITHUB_OUTPUT, and the reason on stderr.
 "code=false" only when every changed file is documentation: a Markdown file (*.md, any
 case) that is not under a testdata directory and not in a directory that holds Go
-files. That is safe because no Go file embeds files or names a Markdown file, which
-tools/test_ci_changes.py checks on every run (go_reads_markdown), and the long jobs run
-only Go. The bench job, which checks a generated Markdown summary, always runs. In every
+files. That rests on no Go test reading a Markdown file, which is true today. A text
+guard in tools/test_ci_changes.py (go_reads_markdown) keeps it from changing by
+accident, and the long jobs are checked to run only Go. The bench job, which checks a generated Markdown summary, always runs. In every
 case it can't be sure of, it says "code=true": an event other than a pull request or a
 push, a push with no earlier commit (a new branch), a pull request checked out without
 its merge commit, an empty change, or git failing.
@@ -47,6 +47,9 @@ def needs_code_jobs(paths: list[str], go_dirs: set[str] = frozenset()) -> bool:
 # (any embedded file could be one), or a string literal that names .md, such as a file
 # name, a glob or a suffix to filter on. A line that is only a comment is skipped; any
 # other line is searched whole, comment included, so a doubt counts as a hit.
+# It is a guard against accidents, not a proof. It does not catch a directory walk
+# (os.ReadDir, filepath.WalkDir) that reads every file, a name or suffix built in pieces
+# ("." + ext, or "md" alone), or a raw string spanning lines.
 _EMBED = re.compile(r"^\s*//go:embed\b")
 _MD_LITERAL = re.compile(r"(\"[^\"\n]*\.md\b[^\"\n]*\"|`[^`\n]*\.md\b[^`\n]*`)", re.I)
 
