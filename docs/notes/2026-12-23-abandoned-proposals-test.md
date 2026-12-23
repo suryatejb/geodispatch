@@ -5,8 +5,10 @@ the rule it follows: a flaky test is a bug until shown otherwise.
 
 ### The failure
 
-`TestAbandonedProposalsAreForgotten` failed once, in the CI run of #21's commit f864da3
-(a raftnode test that #21 does not change):
+`TestAbandonedProposalsAreForgotten` failed once, in the CI run of #21's commit f864da3.
+#21 does not change the test, but it does change the code under it: its
+`internal/raftnode/node.go` logs each replica's term, slow ticks and slow log writes,
+which main's does not. The failure was seen on that code, not on main's:
 
     node_test.go:880: a proposal whose forward was lost: <nil>, want the deadline
 
@@ -21,12 +23,15 @@ succeeded was most likely made after the follower knew the new leader. What made
 leader change in that run is not known. A lead, inferred and not shown: just before the
 change, around the term 2 election, all three replicas logged a log write and sync of 29
 to 31 ms and 30 ms between two ticks, against a 10 ms tick and an election timeout of 10
-ticks, so their loops were slowed, likely by slow syncs on a loaded CI runner.
+ticks, so their loops were slowed, likely by slow syncs on a loaded CI runner. The
+times on those log lines say nothing about when things happened: testgate holds a
+test's output and prints it only once the test has failed.
 
 Run 100 times under -race on two CPUs with four busy loops, on #21's commit f864da3 and
 on main as of c05522d (before #35 and #23 merged)
 (`evidence/2026-12-23/flake-abandoned-load-f864da3-...` and `-c05522d-...`), the test
-passed every time: the failure did not reproduce here.
+passed every time: the failure did not reproduce here. The run on f864da3 covers #21's
+logging in `node.go`; the one on c05522d does not.
 
 ### The fix
 
@@ -55,10 +60,10 @@ follower's votes, so an election that the follower's vote decides can no longer 
 through it; a leader that steps down on its own, by CheckQuorum, is not ruled out.
 
 What made the leader change is still unknown. On 2026-12-23 two other tests in
-`internal/raftnode` failed in CI on a change of term, a sign of an unplanned election, on
-a pull request that changed no Go code (#36, CI run 51451189699, first attempt): one
-with "the leader changed; the proposal's outcome is unknown", which the node reports
-when the leader or the term changes, and one whose replica kept the same leader while
+`internal/raftnode` failed in CI with signs of an unplanned election, on a pull request
+that changed no Go code (#36, CI run 51451189699, first attempt): one with "the leader
+changed; the proposal's outcome is unknown", which the node reports on a change of
+leader or of term without saying which, and one whose replica kept the same leader while
 its term moved from 2 to 4. I'm treating unplanned elections in these tests in CI as an
 open problem of their own, listed in the evening entry of 2026-12-23.
 
@@ -70,12 +75,19 @@ open problem of their own, listed in the evening entry of 2026-12-23.
     follower's leader of the moment, it fails with "a proposal forwarded to the new
     leader over a cut link was committed, want the deadline";
   - without the `MsgTimeoutNow`, with "the leadership did not move";
-  - with the leadership handed back right after the move, with "replica 1 leads after
-    the move, not 3" (the replica numbers vary);
+  - with the leadership handed back right after the move, with "replica N leads after
+    the move, not M";
+  - with the cut replica no longer hearing the new leader, with "no leader among", from
+    the helper that waits until every replica names the same leader;
   - with the leadership handed back while a proposal waits, with "a proposal over a cut
     link ended with ... the proposal's outcome is unknown, want the deadline";
   - with the leadership handed back between two proposals, with "the leader changed
     again".
+- The helper the tests wait on for a leader, `c.leader()`, compared a replica's leader
+  with the leader only for the replicas it read after the leader, so it could return
+  while the cut replica, read first, still named the old leader. It now reads every
+  status first and requires every replica to name the same leader. The whole package
+  passed 3 times under -race with it.
 - The three tests, 100 runs each under -race on two CPUs with four busy loops, all passed
   (`evidence/2026-12-23/abandoned-load-*`; the run on the final commit is the one that
   counts).

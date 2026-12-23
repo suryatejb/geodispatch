@@ -140,7 +140,9 @@ func (c *cluster) running() []uint64 {
 	return out
 }
 
-// leader waits until one of the given replicas leads and the others follow it.
+// leader waits until one of the given replicas leads and every one of them, the leader
+// too, names it the leader. It reads every status first and compares them after, so a
+// replica read before the leader is held to the same leader as one read after it.
 func (c *cluster) leader(among ...uint64) uint64 {
 	c.t.Helper()
 	if len(among) == 0 {
@@ -149,7 +151,7 @@ func (c *cluster) leader(among ...uint64) uint64 {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		var lead uint64
-		agree := true
+		named := make([]uint64, 0, len(among))
 		for _, id := range among {
 			s, ok := c.nodes[id].Status()
 			if !ok {
@@ -158,11 +160,15 @@ func (c *cluster) leader(among ...uint64) uint64 {
 			if s.IsLeader {
 				lead = id
 			}
-			if s.Lead == 0 || (lead != 0 && s.Lead != lead) {
+			named = append(named, s.Lead)
+		}
+		agree := lead != 0
+		for _, l := range named {
+			if l != lead {
 				agree = false
 			}
 		}
-		if lead != 0 && agree {
+		if agree {
 			return lead
 		}
 		time.Sleep(testTick)
@@ -924,7 +930,7 @@ func TestForwardsAreLostWhicheverReplicaLeads(t *testing.T) {
 		cancel()
 	}
 	if s, _ := c.nodes[f].Status(); s.Lead != other {
-		t.Fatalf("the leader changed again (to %d) while the proposals waited", s.Lead)
+		t.Fatalf("the leader changed again (to %d) between or after the proposals", s.Lead)
 	}
 }
 
