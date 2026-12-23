@@ -2733,10 +2733,14 @@ have not reviewed it.
   own snapshot, with at least 80 commands applied, and the group commits another.
 - `TestLostSnapshotIsSentAgain`: the first snapshot sent is dropped; the follower still
   catches up from a snapshot.
-- `TestBadSnapshotIsRefused` (it replaces `TestSnapshotIsRefused`, which checked that
-  any snapshot stopped the replica): a snapshot whose data does not decode, one made
-  with other timing rules, and one whose data holds another configuration than its
-  metadata each stop the replica with `ErrBadSnapshot`, and none reaches its log.
+- `TestBadSnapshotIsRefused`: a snapshot whose data does not decode, one made with
+  other timing rules, and one whose data holds another configuration than its metadata
+  each stop the replica with `ErrBadSnapshot`, and none reaches its log. Its first
+  subtest, "undecodable", is the old `TestSnapshotIsRefused`, kept unchanged but for the
+  error's new name (`ErrSnapshot` became `ErrBadSnapshot`, because a snapshot is now
+  refused only when it can't be restored). A planted fault that installs an empty state
+  for undecodable data shows that it still catches what it caught before. I accepted
+  this on 2026-12-23, on that condition.
 - `TestSnapshotDataFormat`: the envelope's round trip; a later or earlier format, an
   unknown field, and data that is not JSON are refused.
 - `TestTooLargeStateIsNotSnapshotted`: with the limit lowered, no replica takes a

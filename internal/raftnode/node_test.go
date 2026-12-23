@@ -988,6 +988,38 @@ func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 // one made with other timing rules, and one whose data holds another configuration
 // than its metadata.
 func TestBadSnapshotIsRefused(t *testing.T) {
+	// The first subtest is TestSnapshotIsRefused as it was before snapshots could be
+	// installed, unchanged but for the error's name: ErrSnapshot became ErrBadSnapshot.
+	t.Run("undecodable", func(t *testing.T) {
+		c := newCluster(t, 16, assign.DefaultConfig, never)
+		lead := c.leader()
+		c.propose(lead, update("first"))
+		c.settle(1)
+		f := follower(c, lead)
+		s, _ := c.nodes[f].Status()
+		snap := &pb.Snapshot{Data: []byte("state"), Metadata: &pb.SnapshotMetadata{Index: proto.Uint64(100), Term: proto.Uint64(s.Term),
+			ConfState: &pb.ConfState{Voters: c.ids}}}
+		c.nodes[f].Step(&pb.Message{Type: pb.MessageType_MsgSnap.Enum(), From: proto.Uint64(lead), To: proto.Uint64(f),
+			Term: proto.Uint64(s.Term), Snapshot: snap})
+		select {
+		case <-c.nodes[f].Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the replica handed a snapshot still runs")
+		}
+		if err := c.nodes[f].Err(); !errors.Is(err, ErrBadSnapshot) {
+			t.Fatalf("the replica stopped with %v, want ErrBadSnapshot", err)
+		}
+		c.net.Leave(f)
+		c.nodes[f] = nil
+		st, err := OpenStorage(wal.OS{}, filepath.Join(c.dirs[f], "wal"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		if got, _ := st.Snapshot(); got.GetMetadata().GetIndex() != 0 {
+			t.Fatalf("the refused snapshot reached the log: index %d", got.GetMetadata().GetIndex())
+		}
+	})
 	other := assign.DefaultConfig
 	other.Lease *= 2
 	m, err := assign.New(other)
@@ -1006,7 +1038,7 @@ func TestBadSnapshotIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string][]byte{"undecodable": []byte("state"), "other rules": otherRules, "other configuration": otherConf} {
+	for name, data := range map[string][]byte{"other rules": otherRules, "other configuration": otherConf} {
 		t.Run(name, func(t *testing.T) {
 			c := newCluster(t, 16, assign.DefaultConfig, never)
 			lead := c.leader()
