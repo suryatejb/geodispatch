@@ -1,4 +1,8 @@
 version: v2
+# The public API. The replicas' internal service has its own template,
+# buf.gen.raftnode.yaml, because its code goes beside its .proto, not under api/.
+inputs:
+  - directory: api
 plugins:
   - local: protoc-gen-go
     out: api

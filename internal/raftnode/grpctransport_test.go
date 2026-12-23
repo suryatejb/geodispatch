@@ -1,6 +1,7 @@
 package raftnode
 
 import (
+	"context"
 	"net"
 	"sync"
 	"testing"
@@ -8,8 +9,10 @@ import (
 
 	pb "go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/proto"
 
+	raftnodev1 "github.com/suryatejb/geodispatch/internal/raftnode/proto/geodispatch/raftnode/v1"
 	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
 )
 
@@ -83,6 +86,38 @@ func TestGRPCTransport(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		return r2b.count() > 0
 	})
+}
+
+// A client of the generated service, as a faulty peer might be: a request
+// without a message and one with a message for another replica are dropped, the others
+// stepped in order, and the stream ends with an empty response.
+func TestRaftServiceDropsWhatIsNotForIt(t *testing.T) {
+	r3 := listen(t, 3, "")
+	conn, err := grpc.NewClient(r3.addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := raftnodev1.NewRaftServiceClient(conn).Send(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range []*raftnodev1.SendRequest{{}, {Message: heartbeat(2, 4)}, {Message: heartbeat(3, 5)}, {}, {Message: heartbeat(3, 6)}} {
+		if err := stream.Send(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := stream.CloseAndRecv(); err != nil {
+		t.Fatalf("the stream ended with %v", err)
+	}
+	r3.mu.Lock()
+	got := r3.got
+	r3.mu.Unlock()
+	if len(got) != 2 || got[0].GetTerm() != 5 || got[1].GetTerm() != 6 {
+		t.Fatalf("stepped %v; want the two heartbeats for replica 3, terms 5 then 6", got)
+	}
 }
 
 // Send never blocks: with the peer unreachable, a burst larger than the queue returns
