@@ -3372,40 +3372,46 @@ An AI tool wrote this, and I have not reviewed it.
 The outline's specification check (section 7): "TLA+ model of the assign protocol,
 checked with TLC", with "a version of the protocol without the version check" as the
 known-bad input. The model is `spec/Assign.tla`; `tools/tlc.sh` runs TLC on it, and the
-CI job `spec` runs all four configurations below.
+CI job `spec` runs all six configurations below.
 
 ### What the model says
 
 Riders assign a vehicle at the version they last saw, with an idempotency key, and
-complete it with its fencing token. One ride request has one key: if the first candidate
-refuses, the rider may try another candidate with the same key, and one vehicle at most
-is assigned to that key. The shard is one linearizable state machine, which is what the
-Raft group provides: it applies one request at a time. Between riders and shard is a
-network that loses, duplicates, reorders and delays requests and replies with no bound:
-a request may be delivered any number of times, at any later moment, or never. That is
-what client retries and leader failover look like from the protocol's side: a request
-sent to a leader that died may still be committed by the next one, and a retry is the
-same request again.
+complete it with its fencing token. One ride request has one key: the rider may try
+another candidate with it while it waits (its call timed out, or was refused). Each
+assign goes to the vehicle's Raft group, taken to be one linearizable state machine:
+it applies one request at a time. Between riders and groups is a network that loses,
+duplicates, reorders and delays requests and replies with no bound: a request may be
+delivered any number of times, at any later moment, or never. That is what client
+retries and leader failover look like from the protocol's side: a request sent to a
+leader that died may still be committed by the next one, and a retry is the same
+request again.
 
-The shard remembers the result of each key that succeeded, and may forget it once its
-rider no longer waits on it and no vehicle is assigned under it. Forgetting also drops
-every request with that key still in the network. That stands for the real rule, a
-day's retention, on two assumptions: no client retries a key for a day, and no request
-stays in the network, or uncommitted in a Raft log, for a day. TLC showed the second
-assumption is needed (below).
+Each group remembers the result of each key that succeeded in it, and knows nothing of
+another group's keys. A rider ends a ride request with no vehicle once every try of it
+was refused: with the version check, a refused try can never succeed later, as versions
+only rise. A reply names the version its request expected, so a rider can tell which
+try it answers.
+
+A group may forget a key once its rider no longer waits on it and no vehicle of the
+group is assigned under it; forgetting also drops the key's requests to that group
+still in the network. That stands for the real rule, a day's retention, on two
+assumptions: no client retries a key for a day, and no request stays in the network, or
+uncommitted in a Raft log, for a day. TLC showed the second assumption is needed (below).
 
 A run ends when every rider has used its keys, is idle, and nothing is in flight or
-remembered (`Done`). TLC's deadlock check stays on, so a run that stops in any other
-state is reported.
+remembered (`Done`); TLC's deadlock check stays on for every other state.
 
 Invariants:
 
 - **NoOrphan:** every assigned vehicle belongs to a rider that is waiting on that very
   key, or holds it, or is completing it. No vehicle is given to a rider who has moved on.
 - **OneHolder:** at most one rider believes it holds a given vehicle.
-- **NoLostAck:** while a rider holds an acknowledged assignment, the shard has that
+- **NoLostAck:** while a rider holds an acknowledged assignment, its group has that
   vehicle assigned to that rider with that token.
-- **OneVehiclePerKey:** no two vehicles are assigned under the same key.
+- **OneVehiclePerKey:** no key has ever assigned two vehicles: a history variable
+  records every key and vehicle an assign gave, so this is the outline's "never creates
+  a second assignment" over the whole run, not only the current state.
 
 ### Results
 
@@ -3413,72 +3419,89 @@ TLC from the TLA+ tools v1.7.4 jar, SHA-256
 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, with Java 21,
 `-Xmx2g` and 2 workers, symmetry over riders, 2 riders.
 
-| Configuration | What it is | Result | States |
-|---|---|---|---|
-| `AssignTwoVehicles.cfg` | as built, 2 vehicles, 2 keys per rider | no error | 96,783 generated, 10,304 distinct, depth 25, 281 MB resident |
-| `Assign.cfg` | as built, 1 vehicle, 3 keys per rider | no error | 56,514 generated, 7,799 distinct, depth 27, 245 MB resident |
-| `AssignNoVersionCheck.cfg` | the planted flaw: no version check | NoOrphan violated | 83 distinct, a 10-state trace |
-| `AssignEagerGiveUp.cfg` | a client that ends a ride request on any refusal | NoOrphan violated | 236 distinct, an 8-state trace |
+| Configuration | What it is | Result |
+|---|---|---|
+| `Assign.cfg` | as built, 1 vehicle, 3 keys per rider | no error: 11,432 distinct states, depth 30 |
+| `AssignTwoVehicles.cfg` | as built, 2 vehicles in one group, 2 keys per rider | no error: 8,794 distinct states, depth 23 |
+| `AssignTwoGroups.cfg` | as built, 2 vehicles in two groups, 2 keys per rider | no error: 1,731 distinct states, depth 21 |
+| `AssignNoVersionCheck.cfg` | the planted flaw: no version check | NoOrphan violated |
+| `AssignEagerGiveUp.cfg` | a client that gives up while a try is open | NoOrphan violated |
+| `AssignTwoGroupsNoWait.cfg` | a client that tries another group while a try is open | OneVehiclePerKey violated |
 
-These counts are from the fault runs' baselines, in `2026-12-23/proofs-tla2` and later
-folders: the last one, on the PR's final commit, is the evidence. Of the planted faults
-there, the ones in the spec's shard and client rules are caught; the four that are not
-are explained under "What the model does not cover". With 2 workers the
-"generated" count and the trace TLC prints first can differ between runs; the distinct
-count of a run that finishes does not.
+The distinct counts of a run that finishes are the same in every run; for a run that
+stops on a violation, the count and the trace TLC prints first can differ with 2
+workers. The evidence is the fault run on the PR's final commit, in the latest
+`2026-12-23/proofs-tla*` folder, with every run's output.
 
-The planted flaw (10 states): both riders ask for the vehicle at version 1; the first
-gets it, the second is refused and stops waiting. The first completes, and the vehicle
-is free again at version 3. Then a duplicate of the second rider's request, still in
-the network, arrives; with no version check it gives the vehicle to a rider who no
-longer asks for it. With the check, it names version 1, which the vehicle has left
-behind, and is refused.
+The planted flaw: both riders ask for the vehicle at the same version; one gets it, the
+other is refused and gives up. The first completes, and the vehicle is free again. Then
+a duplicate of the refused request, still in the network, arrives; with no version
+check it gives the vehicle to a rider who no longer asks for it. With the check, it
+names a version the vehicle has left behind, and is refused again.
 
 ### What TLC found on the way
 
-- **A client rule.** A rider that tries a second candidate and then ends the ride
-  request on a refusal of that candidate is unsafe (`AssignEagerGiveUp.cfg`, 8 states):
-  rider 1 asks for vehicle 2, then for vehicle 1 with the same key; vehicle 1 goes to
-  rider 2, so rider 1's request for it is refused and rider 1 gives up; then rider 1's
-  earlier request for vehicle 2 arrives and assigns it to a rider who has moved on. The
-  vehicle is held until its lease expires. The model's client therefore ends a request
-  on a refusal only when it has tried one candidate; after trying more, a refusal only
-  updates what it knows, and it waits for the outcome of the others. The gateway, when
-  it is built, must follow that rule or rely on lease expiry; I have to decide which.
+- **Keys are per group.** The outline sends each assign to the vehicle's Raft group, so
+  a group cannot know that a key already succeeded in another. A rider whose try in one
+  group timed out, and which then tries a candidate in another group with the same key,
+  can get both vehicles assigned to one ride (`AssignTwoGroupsNoWait.cfg`). The model's
+  client therefore tries a candidate in another group only once its tries in other
+  groups were refused (`CrossGroupWait`), and TLC finds no violation with that rule. The
+  gateway, when it is built, must follow it, or settle the first try's outcome some
+  other way; I have to decide which. (A reviewer found this; the first models had one
+  key memory for every vehicle, which hid it.)
+- **Giving up.** A rider that ends a ride request when its current candidate refuses,
+  while an earlier try is still open, is unsafe (`AssignEagerGiveUp.cfg`): the earlier
+  try commits after the rider gave up, and the vehicle is held until its lease runs out.
+  The model's client gives up only when every try was refused.
 - **The retention assumption.** Before forgetting dropped the key's requests still in
-  the network, TLC found a late request for another candidate, arriving after its key
-  was forgotten, assigning that candidate to a rider who had moved on. That is why the
-  model's forgetting stands on "no request stays in the network for a day".
+  the network, TLC found a late try of a ride request, arriving after its key was
+  forgotten, assigning a vehicle to a rider who had moved on.
 - **The first OneHolder was wrong.** The AI tool's first OneHolder counted a rider that
   had sent its complete as still holding; once the complete is applied another rider
   may get the vehicle before the first hears back. OneHolder counts holding riders only.
 - **State space.** With 4 keys per rider and no symmetry, TLC had found 23 million
   distinct states after 7 minutes with its queue still growing; the AI tool stopped it.
-  3 keys per rider (2 with two vehicles) and symmetry finish in seconds.
+  Letting a rider try the same vehicle again at a newer version, within one ride
+  request, did not finish in 5 minutes either; that retry is not modelled (a rider can
+  make it as a new ride request).
+
+### Planted faults
+
+Each invariant has a fault that trips it, with that invariant alone in the
+configuration: the group forgetting nothing (NoOrphan), an assign that skips the status
+check (NoLostAck), a rider that stays holding after its complete (OneHolder), and the
+cross-group rule removed (OneVehiclePerKey). Other faults in the protocol and client are
+caught too. Four are not, each for a reason the model makes plain:
+
+- Either guard on forgetting, removed alone: each is implied by the other (a key whose
+  rider is still assigning has a vehicle assigned under it, as far as forgetting can
+  matter). Both removed together is caught.
+- The token check on complete: see below.
+- Forgetting removed altogether: that breaks no safety property (see liveness, below).
 
 ### What the model does not cover
 
-- Raft itself: the shard is taken to be linearizable. The Porcupine check (open as PR
+- Raft itself: each group is taken to be linearizable. The Porcupine check (open as PR
   #22, not yet on main) tests that claim on real histories.
 - Leases and their expiry, renew, the lease check on complete, offline vehicles, and
   the `Current` read the failure test uses. Without expiry, **the fencing token is not
-  exercised**: the planted fault that drops the token check on complete is not caught.
-  Forgetting a key drops its requests still in flight, so no stale complete can arrive,
-  and only an expired lease would let a former holder act after the vehicle moved on.
-  For the same reason, dropping either guard on forgetting (the rider still waiting;
-  the key still assigned) breaks nothing here: the retention assumption alone covers
-  them. Modelling expiry is a follow-up; it also changes what OneHolder can promise,
-  since a former holder only learns of the expiry later.
+  exercised**, so outline invariant 6 is not checked by this model: the fault that
+  drops the token check on complete is not caught. Forgetting a key drops its requests
+  still in flight, so no stale complete can arrive, and only an expired lease would let
+  a former holder act after the vehicle moved on. Modelling expiry is a follow-up; it
+  also changes what OneHolder can promise, since a former holder only learns of the
+  expiry later.
 - Liveness. Only safety is checked. A request can always be delivered once more, so a
   run with requests in flight never deadlocks, and the deadlock check guards only the
-  states with nothing in flight; the planted fault that removes forgetting altogether
-  is not caught.
-- A complete without a key: every complete here carries one.
-- Riders never abandon a request while waiting; only a refusal ends one.
-- Key reuse: a rider never sends a used key for a new request.
-- Only 2 riders and, with two vehicles, 2 keys each (one ride and its complete): a bug
+  states with nothing in flight.
+- A complete without a key: every complete here carries one. Riders abandon a request
+  only when every try was refused. Keys are never reused. A rider does not retry the
+  same vehicle within one ride request.
+- Only 2 riders, and with two vehicles 2 keys each (one ride and its complete): a bug
   that needs three riders, three vehicles, or a second ride by a rider with two
-  vehicles in play is outside what was checked.
+  vehicles in play is outside what the CI checks. Larger runs are reported below if they
+  finished.
 - The jar's hash was taken from the download itself: GitHub publishes no digest for
   this release's files. Its size matches the release listing.
 - The CI job could not run (GitHub Actions was not starting jobs when this was written),

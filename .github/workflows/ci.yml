@@ -8,9 +8,11 @@
 #   fuzz      every fuzz target for 30 seconds; fails if there is none to run
 #   proto     lint the API, check it for breaking changes, and check that the committed
 #             Go code is what buf generates from it
-#   spec      TLC on the assign protocol's TLA+ model: no violation as built, and the
-#             planted flaw (no version check) found; the TLA+ tools jar is checked
-#             against its pinned SHA-256 before it runs
+#   spec      TLC on the assign protocol's TLA+ model: no violation as built (one
+#             vehicle; two in one Raft group; two in two groups), and each known-bad
+#             input found (the planted flaw, no version check; a client that gives up
+#             with a try open; a client that tries another group too soon); the TLA+
+#             tools jar is checked against its pinned SHA-256 before it runs
 #   lint      golangci-lint, go.mod and go.sum are tidy, and nothing needs cgo (the
 #             race detector in the test job still uses it)
 #   security  secret scan of the whole history (gitleaks), and known vulnerabilities the
@@ -161,15 +163,19 @@ jobs:
           # jar's SHA-256, which is pinned there rather than in tools/install-tools.sh.
           echo "${JAVA_HOME_21_X64:?no Java 21 on this runner}/bin" >> "$GITHUB_PATH"
       - name: Java version
-        run: java -version 2>&1 | tee /dev/stderr | grep -q 'version "21'
-      - name: The protocol as built, two vehicles, has no violation
+        run: java -version 2>&1 | grep 'version "21'
+      - name: The protocol as built, two vehicles in two Raft groups, has no violation
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroups.cfg
+      - name: The protocol as built, two vehicles in one Raft group, has no violation
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoVehicles.cfg
       - name: The protocol as built has no violation
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" Assign.cfg
       - name: The planted flaw is found
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignNoVersionCheck.cfg expect-violation NoOrphan
-      - name: A client that gives up on the first refusal is found unsafe
+      - name: A client that gives up with a try open is found unsafe
         run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignEagerGiveUp.cfg expect-violation NoOrphan
+      - name: A client that tries another Raft group with a try open is found unsafe
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroupsNoWait.cfg expect-violation OneVehiclePerKey
 
   lint:
     name: Go lint
