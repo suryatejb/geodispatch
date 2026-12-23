@@ -3379,32 +3379,43 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
 1. Three `assignd` processes on 127.0.0.1, with `-snapshot-every 20 -keep-entries 5`, so
    the log is compacted often.
 2. The leader is found from the replicas' own log lines ("replica N is the leader at
-   term T"; the highest term wins). One follower is stopped: it will lag behind.
+   term T", with the time each was logged; the highest term wins). One follower is
+   stopped: it will lag behind.
 3. Four clients run assign and complete cycles, each on its own vehicle, and every call
    is recorded with its start, end and outcome. A call whose outcome is not known
    (UNAVAILABLE, DEADLINE_EXCEEDED, CANCELED, UNKNOWN) is sent again with the same
-   idempotency key until it has a result; each try is a recorded operation.
-4. After 1.5 s of load, the leader is killed with SIGKILL. The load goes on for 2 s.
-5. The stopped follower restarts. It is behind a compacted log, so it must install a
-   snapshot: the test waits for its "installed a snapshot" line.
+   idempotency key until it has a result; each try is a recorded operation. A call
+   refused with any other error stops its client, and the checks report it.
+4. After 1.5 s of load, the stopped follower restarts. The leader has compacted its
+   log, so the follower must install a snapshot; the test waits for its "installed a
+   snapshot" line, with the leader still running.
+5. With all three replicas running, the leader is killed with SIGKILL, and the load
+   goes on for 2 s. The two replicas left are a majority, so the time until writes are
+   answered again is the failover itself.
 6. The load stops. The third replica is killed, and the killed leader comes back from
-   its disk. Only the lagging replica holds the entries written after the kill, so it
-   must win the election, and it then serves the read-back on the state it built from
-   its snapshot. Installing a snapshot is not enough: the state it built must be right.
+   its disk. Every write committed after the kill was on both replicas left, so only
+   the lagging replica holds them all: it must win the election, and it then serves the
+   read-back on the state it built from its snapshot. Installing a snapshot is not
+   enough: the state it built must be right.
 7. Every acknowledged assign is sent again, exactly as it was. It must come back as a
-   retry of the same assignment, with the same fencing token. There is no read API
-   yet; the idempotency key is how the test reads an assignment back.
+   retry of the same assignment, with the same fencing token; the assignment it names
+   must still exist; and where the client's complete was acknowledged, it must be
+   completed. There is no read API yet; the idempotency key is how the test reads an
+   assignment back.
 
-`check/history.Check` then reports a problem for each of these: no replica killed; the
-replica killed was not the leader; no new leader at a higher term; no replica left
-behind; the lagging replica caught up without a snapshot; the read-back served by a
-replica other than the lagging one; an acknowledged assign not
-read back, or read back different; no write answered after the kill; nothing
-acknowledged at all (a run that checked nothing).
+`check/history.Check` then reports a problem for each of these: no replica killed; no
+leader known at the kill; the replica killed was not the leader; no leader logged after
+the kill at a higher term, other than the killed one and the one before (checked apart
+from which replica the test meant to kill); no replica left behind; the lagging replica
+caught up without a snapshot; the read-back served by a replica other than the lagging
+one; an acknowledged assign not read back, read back different, or its assignment gone;
+an acknowledged complete lost; a complete refused; any call refused with an error; no
+write answered after the kill; nothing acknowledged at all (a run that checked
+nothing).
 
-Write unavailability is the time from the kill to the end of the first write started
-after the kill that got a result. The longest gap between two answered writes over the
-whole run is reported beside it.
+Write unavailability is the time from the kill (taken just after the signal is sent)
+to the end of the first write started after the kill that got a result. The longest
+gap between two answered writes over the whole run is reported beside it.
 
 ### Known-bad runs, run for real
 
@@ -3433,3 +3444,16 @@ check.
   assign to survive.
 - The numbers come from a laptop under WSL, with a 20 ms tick: they show the test works,
   not what the service would do in production.
+- A restarted replica reuses its old 127.0.0.1 ports. If another process takes one in
+  the meantime, the restart fails and so does the test (a false failure, never a false
+  pass). `TestThreeReplicas` has the same exposure.
+
+### After the first review
+
+The first review found that the run killed the leader while one of the other two
+replicas was still stopped. That left no majority until the test restarted it, so the
+"unavailability" measured mostly a sleep in the test. The run now lets the lagging
+replica catch up before the kill, and kills the leader with all three running. The
+review also found that "the leader was killed" compared two values the test set itself;
+the leaders are now taken from the replicas' timestamped log lines, and the new-leader
+check stands apart from it. Several checks gained known-bad cases of their own.

@@ -1,6 +1,7 @@
 package history
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,8 +28,8 @@ func good() Run {
 		Ops: ops, Killed: 1, KilledAt: at(1000), LeaderAtKill: 1, TermAtKill: 2, LeaderAfter: 2, TermAfter: 3,
 		Lagging: 3, LaggingInstalls: 1, ReadBackLeader: 3,
 		ReadBack: map[string]Op{
-			"a": {Outcome: OK, Code: "OK", AssignmentID: "x1", Token: 1, Retried: true},
-			"d": {Outcome: OK, Code: "OK", AssignmentID: "x2", Token: 2, Retried: true},
+			"a": {Outcome: OK, Code: "OK", AssignmentID: "x1", Token: 1, Retried: true, Current: "x1", CurrentState: "COMPLETED"},
+			"d": {Outcome: OK, Code: "OK", AssignmentID: "x2", Token: 2, Retried: true, Current: "x2", CurrentState: "ACTIVE"},
 		},
 	}
 }
@@ -49,6 +50,16 @@ func TestAGoodRunPasses(t *testing.T) {
 	}
 }
 
+// Check does not rely on the operations being in order.
+func TestCheckSortsTheOperations(t *testing.T) {
+	run := good()
+	slices.Reverse(run.Ops)
+	r := Check(run)
+	if len(r.Problems) != 0 || r.Unavailable != 400*time.Millisecond || r.LongestGap != 890*time.Millisecond {
+		t.Fatalf("reversed: %+v", r)
+	}
+}
+
 // Each known-bad run is flagged, with the reason.
 func TestKnownBadRunsAreFlagged(t *testing.T) {
 	for _, c := range []struct {
@@ -59,6 +70,15 @@ func TestKnownBadRunsAreFlagged(t *testing.T) {
 		{"the leader is never killed", func(r *Run) { r.Killed = 3 }, "the leader was not killed"},
 		{"nothing is killed", func(r *Run) { r.Killed = 0 }, "no replica was killed"},
 		{"no new leader", func(r *Run) { r.TermAfter, r.LeaderAfter = 2, 1 }, "no new leader after the kill"},
+		{"the killed replica leads again", func(r *Run) { r.LeaderAfter = 1 }, "no new leader after the kill"},
+		{"no leader after the kill", func(r *Run) { r.LeaderAfter = 0 }, "no new leader after the kill"},
+		{"a follower killed, the old leader re-elected", func(r *Run) { r.Killed, r.LeaderAfter = 3, 1 }, "no new leader after the kill"},
+		{"no leader known at the kill", func(r *Run) { r.LeaderAtKill = 0 }, "no replica was known to lead"},
+		{"another assignment, same token", func(r *Run) { rb := r.ReadBack["d"]; rb.AssignmentID = "x9"; r.ReadBack["d"] = rb }, "the acknowledged assign d"},
+		{"the assignment itself gone", func(r *Run) { rb := r.ReadBack["d"]; rb.Current = ""; r.ReadBack["d"] = rb }, "its assignment x2 is gone"},
+		{"a completion lost", func(r *Run) { rb := r.ReadBack["a"]; rb.CurrentState = "ACTIVE"; r.ReadBack["a"] = rb }, "complete of assignment x1 was lost"},
+		{"a complete refused", func(r *Run) { r.Ops[1].Code = "NOT_FOUND" }, "the complete c of an assignment the client held was refused"},
+		{"a call refused with an error", func(r *Run) { r.Ops[2].Outcome = Failed }, "1 calls were refused with an error"},
 		{"a new leader at the same term", func(r *Run) { r.TermAfter = 2 }, "no new leader after the kill"},
 		{"the replica catches up from the log", func(r *Run) { r.LaggingInstalls = 0 }, "caught up without installing a snapshot"},
 		{"no replica left behind", func(r *Run) { r.Lagging = 0 }, "no replica was left behind"},

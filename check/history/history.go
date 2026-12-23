@@ -42,6 +42,9 @@ type Op struct {
 	AssignmentID string
 	Token        uint64
 	Retried      bool // the result is that of an earlier call with the same key
+	// Current and CurrentState are, for a retried assign, the assignment as it is now:
+	// its ID and state ("ACTIVE", "COMPLETED", "EXPIRED").
+	Current, CurrentState string
 }
 
 // Acknowledged reports whether the op is an assignment the shard acknowledged as made.
@@ -117,9 +120,14 @@ func Check(run Run) Report {
 	switch {
 	case run.Killed == 0:
 		problem("no replica was killed")
+	case run.LeaderAtKill == 0:
+		problem("no replica was known to lead when replica %d was killed", run.Killed)
 	case run.Killed != run.LeaderAtKill:
 		problem("the leader was not killed: replica %d was, and replica %d led at term %d", run.Killed, run.LeaderAtKill, run.TermAtKill)
-	case run.TermAfter <= run.TermAtKill || run.LeaderAfter == 0 || run.LeaderAfter == run.Killed:
+	}
+	// Apart from which replica the test meant to kill: the cluster must have elected
+	// another leader, at a higher term, after the kill.
+	if run.Killed != 0 && (run.TermAfter <= run.TermAtKill || run.LeaderAfter == 0 || run.LeaderAfter == run.Killed || run.LeaderAfter == run.LeaderAtKill) {
 		problem("no new leader after the kill: replica %d leads at term %d, against replica %d at term %d before it",
 			run.LeaderAfter, run.TermAfter, run.LeaderAtKill, run.TermAtKill)
 	}
@@ -132,9 +140,21 @@ func Check(run Run) Report {
 		problem("the read-back was served by replica %d, not by the lagging replica %d", run.ReadBackLeader, run.Lagging)
 	}
 
+	ops := slices.Clone(run.Ops)
+	slices.SortStableFunc(ops, func(a, b Op) int { return a.End.Compare(b.End) })
+	completed := map[string]bool{} // assignments whose complete was acknowledged
+	for _, op := range ops {
+		if op.Kind == "complete" && op.Outcome == OK {
+			if op.Code == "OK" {
+				completed[op.AssignmentID] = true
+			} else {
+				problem("the complete %s of an assignment the client held was refused: %s", op.Key, op.Code)
+			}
+		}
+	}
 	var last time.Time
 	first := time.Time{}
-	for _, op := range run.Ops {
+	for _, op := range ops {
 		switch op.Outcome {
 		case OK:
 			if !last.IsZero() && op.End.Sub(last) > r.LongestGap {
@@ -159,6 +179,10 @@ func Check(run Run) Report {
 			problem("the acknowledged assign %s was not read back", op.Key)
 		case rb.Outcome != OK || !rb.Retried || rb.AssignmentID != op.AssignmentID || rb.Token != op.Token:
 			problem("the acknowledged assign %s (assignment %s, token %d) was lost: sent again, it gave %+v", op.Key, op.AssignmentID, op.Token, rb)
+		case rb.Current != op.AssignmentID:
+			problem("the acknowledged assign %s: its assignment %s is gone (now %q)", op.Key, op.AssignmentID, rb.Current)
+		case completed[op.AssignmentID] && rb.CurrentState != "COMPLETED":
+			problem("the acknowledged complete of assignment %s was lost: it is %s", op.AssignmentID, rb.CurrentState)
 		}
 	}
 	if !run.KilledAt.IsZero() {
@@ -167,6 +191,9 @@ func Check(run Run) Report {
 		} else {
 			r.Unavailable = first.Sub(run.KilledAt)
 		}
+	}
+	if r.Failed > 0 {
+		problem("%d calls were refused with an error: none should be", r.Failed)
 	}
 	if r.Acknowledged == 0 {
 		problem("no assignment was acknowledged: the run checked nothing")

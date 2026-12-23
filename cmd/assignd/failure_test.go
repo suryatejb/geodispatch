@@ -37,11 +37,11 @@ func TestFailureLeaderKilledUnderLoad(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		mode failureMode
-		want string // a problem the checks must report; "" for none
+		want []string // the problems the checks must report; none for a good run
 	}{
-		{"leader killed", failureMode{}, ""},
-		{"known bad: the leader is never killed", failureMode{killFollower: true}, "the leader was not killed"},
-		{"known bad: the lagging replica catches up from the log", failureMode{noSnapshots: true}, "caught up without installing a snapshot"},
+		{"leader killed", failureMode{}, nil},
+		{"known bad: the leader is never killed", failureMode{killFollower: true}, []string{"the leader was not killed", "no new leader after the kill"}},
+		{"known bad: the lagging replica catches up from the log", failureMode{noSnapshots: true}, []string{"caught up without installing a snapshot"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			run := runFailure(t, c.mode)
@@ -49,14 +49,13 @@ func TestFailureLeaderKilledUnderLoad(t *testing.T) {
 			t.Logf("%d ops: %d assignments acknowledged, %d outcomes unknown, %d refused; unavailable %v after the kill; longest gap %v; problems: %q",
 				rep.Total, rep.Acknowledged, rep.Unknown, rep.Failed, rep.Unavailable, rep.LongestGap, rep.Problems)
 			saveReport(t, c.name, run, rep)
-			if c.want == "" {
-				if len(rep.Problems) != 0 {
-					t.Fatalf("problems: %q", rep.Problems)
-				}
-				return
+			if c.want == nil && len(rep.Problems) != 0 {
+				t.Fatalf("problems: %q", rep.Problems)
 			}
-			if !strings.Contains(strings.Join(rep.Problems, "\n"), c.want) {
-				t.Fatalf("the known-bad run was not flagged with %q: problems %q", c.want, rep.Problems)
+			for _, w := range c.want {
+				if !strings.Contains(strings.Join(rep.Problems, "\n"), w) {
+					t.Errorf("the known-bad run was not flagged with %q: problems %q", w, rep.Problems)
+				}
 			}
 		})
 	}
@@ -67,21 +66,36 @@ type failureMode struct {
 	noSnapshots  bool // snapshots too rare for the lagging replica to need one
 }
 
-var leaderLine = regexp.MustCompile(`replica (\d+) is the leader at term (\d+)`)
+// A leadership line, with the time the replica logged it (log.Lmicroseconds).
+var leaderLine = regexp.MustCompile(`(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\.\d{6}) replica (\d+) is the leader at term (\d+)`)
 
-// leaderOf returns the replica with the highest term among the leadership lines in the
-// outputs of rs, and that term.
-func leaderOf(rs []*replica) (id, term uint64) {
+// leaderBetween returns the replica with the highest term among the leadership lines
+// that rs logged after from and before to, and that term; 0, 0 if there are none.
+func leaderBetween(t *testing.T, rs []*replica, from, to time.Time) (id, term uint64) {
+	t.Helper()
 	for _, r := range rs {
 		for _, m := range leaderLine.FindAllStringSubmatch(r.out.String(), -1) {
-			i, _ := strconv.ParseUint(m[1], 10, 64)
-			tm, _ := strconv.ParseUint(m[2], 10, 64)
-			if tm > term {
+			at, err := time.ParseInLocation("2006/01/02 15:04:05.000000", m[1], time.Local)
+			if err != nil {
+				t.Fatalf("replica %d: %q: %v", r.id, m[0], err)
+			}
+			i, err1 := strconv.ParseUint(m[2], 10, 64)
+			tm, err2 := strconv.ParseUint(m[3], 10, 64)
+			if err1 != nil || err2 != nil {
+				t.Fatalf("replica %d: %q", r.id, m[0])
+			}
+			if at.After(from) && at.Before(to) && tm > term {
 				id, term = i, tm
 			}
 		}
 	}
 	return id, term
+}
+
+// leaderNow is the replica with the highest term among every leadership line so far.
+func leaderNow(t *testing.T, rs []*replica) (id, term uint64) {
+	t.Helper()
+	return leaderBetween(t, rs, time.Time{}, time.Now().Add(time.Second))
 }
 
 func waitFor(t *testing.T, what string, within time.Duration, ok func() bool) {
@@ -134,12 +148,15 @@ func resultOp(op history.Op, res *geov1.AssignmentResult) history.Op {
 	op.AssignmentID = res.GetAssignment().GetId()
 	op.Token = res.GetAssignment().GetFencingToken()
 	op.Retried = res.GetRetried()
+	op.Current = res.GetCurrent().GetId()
+	op.CurrentState = strings.TrimPrefix(res.GetCurrent().GetState().String(), "ASSIGNMENT_STATE_")
 	return op
 }
 
 // cycle runs one client: on its own vehicle, assign then complete, again and again,
 // until stop is closed. A call whose outcome is unknown is sent again with the same
-// idempotency key until it has a result.
+// idempotency key until it has a result; a call refused with an error stops the client
+// (the checks report it).
 func cycle(s *shard, rec *history.Recorder, client int, vehicle string, version uint64, stop <-chan struct{}) {
 	n := 0
 	call := func(kind, key string, f func(ctx context.Context, c geov1.AssignmentServiceClient) (*geov1.AssignmentResult, error)) *geov1.AssignmentResult {
@@ -160,6 +177,9 @@ func cycle(s *shard, rec *history.Recorder, client int, vehicle string, version 
 			rec.Add(op)
 			if err == nil {
 				return res
+			}
+			if op.Outcome == history.Failed {
+				return nil
 			}
 			s.rotate()
 			time.Sleep(10 * time.Millisecond)
@@ -198,7 +218,12 @@ func cycle(s *shard, rec *history.Recorder, client int, vehicle string, version 
 	}
 }
 
-// runFailure runs the test once and returns what the checks need.
+// runFailure runs the test once and returns what the checks need. The order: a
+// follower stops; under load, the leader compacts its log; the follower restarts and
+// must catch up from a snapshot while the leader still runs. Then, with all three
+// replicas running, the leader is killed, and the load goes on: the time to the first
+// answered write is the failover. Last, the lagging replica is made to serve the
+// read-back.
 func runFailure(t *testing.T, mode failureMode) history.Run {
 	const clients = 4
 	snapEvery := "20"
@@ -210,7 +235,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	for _, r := range rs {
 		r.start(t, append([]string{"-new"}, flags...)...)
 	}
-	waitFor(t, "a leader", 15*time.Second, func() bool { id, _ := leaderOf(rs); return id != 0 })
+	waitFor(t, "a leader", 15*time.Second, func() bool { id, _ := leaderNow(t, rs); return id != 0 })
 	s := &shard{}
 	for _, r := range rs {
 		s.cs = append(s.cs, r.client(t))
@@ -229,27 +254,17 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	}
 
 	// A follower stops: it will lag behind.
-	lead, _ := leaderOf(rs)
-	var lag, other *replica
+	lead, _ := leaderNow(t, rs)
+	var lag *replica
 	for _, r := range rs {
-		switch {
-		case r.id == lead:
-		case lag == nil:
+		if r.id != lead && lag == nil {
 			lag = r
-		default:
-			other = r
 		}
 	}
 	if err := lag.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	lag.wait(t, 15*time.Second)
-	live := []*replica{}
-	for _, r := range rs {
-		if r != lag {
-			live = append(live, r)
-		}
-	}
 
 	rec := &history.Recorder{}
 	stop := make(chan struct{})
@@ -270,50 +285,53 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		wg.Wait()
 	}()
 
+	// Under load, the leader snapshots and compacts; then the follower restarts, far
+	// behind, and catches up while the leader runs.
 	time.Sleep(1500 * time.Millisecond)
-	run := history.Run{Lagging: lag.id}
-	run.LeaderAtKill, run.TermAtKill = leaderOf(live)
-	victim := rs[run.LeaderAtKill-1]
-	if mode.killFollower {
-		victim = other
-	}
-	run.Killed, run.KilledAt = victim.id, time.Now()
-	if err := victim.cmd.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
-	victim.wait(t, 5*time.Second)
-	if mode.killFollower {
-		// Without the follower, the leader has no majority until the lagging one is back.
-		time.Sleep(500 * time.Millisecond)
-	} else {
-		time.Sleep(2 * time.Second)
-	}
-
-	// The lagging replica restarts; it is far behind a compacted log.
 	lag.start(t, flags...)
 	installed := func() int { return strings.Count(lag.out.String(), "installed a snapshot at index") }
 	if mode.noSnapshots {
-		time.Sleep(3 * time.Second)
+		time.Sleep(2 * time.Second)
 	} else {
 		waitFor(t, "the lagging replica's snapshot", 20*time.Second, func() bool { return installed() > 0 })
-		time.Sleep(500 * time.Millisecond)
 	}
+	time.Sleep(500 * time.Millisecond)
+
+	// All three run. The leader is killed: in the known-bad run, the follower that
+	// did not lag instead.
+	run := history.Run{Lagging: lag.id}
+	run.LeaderAtKill, run.TermAtKill = leaderNow(t, rs)
+	if run.LeaderAtKill == 0 || run.LeaderAtKill == lag.id {
+		t.Fatalf("before the kill, replica %d leads: the run needs a leader other than the lagging replica %d", run.LeaderAtKill, lag.id)
+	}
+	victim := rs[run.LeaderAtKill-1]
+	if mode.killFollower {
+		for _, r := range rs {
+			if r != lag && r.id != run.LeaderAtKill {
+				victim = r
+			}
+		}
+	}
+	if err := victim.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	// Taken after the signal: once it is sent, the process does not run again, so no
+	// write it answers can end the outage.
+	run.Killed, run.KilledAt = victim.id, time.Now()
+	victim.wait(t, 5*time.Second)
+	time.Sleep(2 * time.Second)
 	close(stop)
 	wg.Wait()
 	run.LaggingInstalls = installed()
-	survivors := []*replica{}
-	for _, r := range rs {
-		if r != victim {
-			survivors = append(survivors, r)
-		}
-	}
-	run.LeaderAfter, run.TermAfter = leaderOf(survivors)
+	// A leadership line after the kill, from any replica: the new leader.
+	run.LeaderAfter, run.TermAfter = leaderBetween(t, rs, run.KilledAt, time.Now().Add(time.Second))
 	run.Ops = rec.Ops()
 
 	// The lagging replica now serves the read-back. The third replica is killed, and the
-	// killed one comes back from its disk. Only the lagging replica holds the entries
-	// written after the kill, so it must win the election; every acknowledged assign is
-	// then sent again and applied on the state it built from its snapshot.
+	// killed one comes back from its disk. Every write committed after the kill was on
+	// both replicas left, so only the lagging one holds them all, and it must win the
+	// election; every acknowledged assign is then sent again and applied on the state it
+	// built from its snapshot.
 	var third *replica
 	for _, r := range rs {
 		if r != lag && r != victim {
@@ -324,10 +342,14 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		t.Fatal(err)
 	}
 	third.wait(t, 5*time.Second)
+	readFrom := time.Now()
 	victim.start(t, flags...)
 	pair := []*replica{lag, victim}
-	waitFor(t, "a leader for the read-back", 20*time.Second, func() bool { _, tm := leaderOf(pair); return tm > run.TermAfter })
-	run.ReadBackLeader, _ = leaderOf(pair)
+	waitFor(t, "a leader for the read-back", 20*time.Second, func() bool {
+		id, _ := leaderBetween(t, pair, readFrom, time.Now().Add(time.Second))
+		return id != 0
+	})
+	run.ReadBackLeader, _ = leaderBetween(t, pair, readFrom, time.Now().Add(time.Second))
 
 	// Every acknowledged assignment, sent again with its key.
 	run.ReadBack = map[string]history.Op{}
