@@ -82,6 +82,7 @@ func TestErrorsMapToCodes(t *testing.T) {
 	}{
 		{raftnode.ErrDropped, codes.Unavailable},
 		{raftnode.ErrOutcomeUnknown, codes.Unavailable},
+		{raftnode.ErrCoveredBySnapshot, codes.Unavailable},
 		{fmt.Errorf("%w: %w", raftnode.ErrStopped, wal.ErrUnsafe), codes.Unavailable},
 		{context.DeadlineExceeded, codes.DeadlineExceeded},
 		{context.Canceled, codes.Canceled},
