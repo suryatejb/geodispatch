@@ -3579,3 +3579,45 @@ the two gateway rules TLC found Phase 2 requirements. To meet them, when a try's
 is unknown, the gateway settles it in that group with a definitive step for the same
 idempotency key (for example a committed abort) before it tries another group. Later
 entries record what follows.
+
+## 2026-12-23: a write waiting on a replica that installs a snapshot
+
+An AI tool wrote this, and I have not reviewed it.
+
+The failure test (PR #21) failed in CI's race job, and in the same way on my laptop
+under `-race` with the test held to 2 CPUs: the lagging replica's write timed out again
+and again. The cause is in `internal/raftnode`. A replica answers a proposal of its own
+when it applies the proposal's entry. A follower that installs a snapshot from the
+leader never applies the entries inside the snapshot one by one, so a proposal whose
+entry is in it was never answered, and its caller waited until it gave up. Only a change
+of leader or term ended such waits before. Under `-race`, the restarted replica of the
+failure test kept falling behind the leader's compacted log and installing snapshots,
+4 within 3 s of its restart in one run, so its writes kept ending at their deadlines.
+
+### The fix
+
+When a replica installs a snapshot, every proposal it still waits on, after the
+commands in the same batch from Raft have answered theirs, gets the new error
+`ErrCoveredBySnapshot`. Its outcome is unknown, as with `ErrOutcomeUnknown`: the entry
+may be in the snapshot, or may come later, or never. The caller retries with the same
+idempotency key and gets the first result if there was one. The service sends it as
+UNAVAILABLE, the code that says to retry. It is a separate error from
+`ErrOutcomeUnknown` because that one means the leader or the term changed, and the
+linearizability run counts it as a sign of failover.
+
+### How it is checked
+
+`TestAProposalCoveredByASnapshotIsAnswered` holds back one follower: it still gets the
+leader's heartbeats, so it keeps its leader and term, but no entries and no snapshots.
+Its own update is forwarded to the leader and committed by the other two replicas.
+After 100 more updates the leader has snapshotted and compacted its log. Then the
+follower is let go: it must install a snapshot, its waiting update must get
+`ErrCoveredBySnapshot` within 10 s, and the same update sent again must find the first
+applied (STALE_SEQ). The test also fails if the follower moved, or its update was
+answered, while it was held back. `TestErrorsMapToCodes` checks the code the service
+sends. Known-bad: without the fix the update is not answered (the test's 10 s pass);
+with `ErrOutcomeUnknown` instead, the test names the wrong error; without the mapping,
+the service sends INTERNAL.
+
+Not checked by a test: that the proposals answered in the same batch keep their real
+results. Answering those as unknown too would be safe, only less exact.

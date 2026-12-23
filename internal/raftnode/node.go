@@ -89,6 +89,13 @@ var ErrBadConfig = errors.New("raftnode: bad configuration")
 // idempotency key, and gets the first result if there was one.
 var ErrOutcomeUnknown = errors.New("raftnode: the leader changed; the proposal's outcome is unknown")
 
+// ErrCoveredBySnapshot is returned for a proposal still waiting when its replica
+// installs a snapshot from the leader. The proposal's entry may be in the snapshot,
+// whose entries the replica never applies one by one, so it would not learn the
+// result; or the entry may come later, or never. As with ErrOutcomeUnknown, the caller
+// retries with the same idempotency key, and gets the first result if there was one.
+var ErrCoveredBySnapshot = errors.New("raftnode: a snapshot was installed; the proposal's outcome is unknown")
+
 // ErrBadSnapshot means a snapshot, from the leader or from the log, does not restore a
 // state machine: it does not decode, its configuration is not the one Raft gives, it
 // breaks the state's rules, or it was made with other timing rules. The replica stops,
@@ -403,8 +410,9 @@ func (n *Node) Step(m *pb.Message) {
 
 // Propose proposes a command, dated now by this replica's clock, and waits until it is
 // committed and applied here, or ctx ends (after ProposeTimeout, if ctx has no
-// deadline). A proposal that ends with ctx, with ErrOutcomeUnknown, or with the replica
-// stopping, may still be applied later, or never: the caller retries with the same
+// deadline). A proposal that ends with ctx, with ErrOutcomeUnknown or
+// ErrCoveredBySnapshot, or with the replica stopping, may still be applied later, or
+// never: the caller retries with the same
 // idempotency key, and gets the first result if there was one.
 func (n *Node) Propose(ctx context.Context, c assign.Command) (assign.Result, error) {
 	c.At = n.cfg.Now().UnixNano()
@@ -555,6 +563,15 @@ func (n *Node) ready() error {
 			return err
 		}
 		n.appliedIdx = e.GetIndex()
+	}
+	// A snapshot installed: the proposals still waiting, after this Ready's commands
+	// have answered theirs, may be in it, and would otherwise wait until their callers
+	// give up.
+	if restored != nil {
+		for seq, p := range n.waiting {
+			delete(n.waiting, seq)
+			p.reply(assign.Result{}, ErrCoveredBySnapshot)
+		}
 	}
 	if n.appliedIdx-max(n.snapIdx, n.skipped) >= n.cfg.SnapshotEvery {
 		if err := n.snapshot(); err != nil {
