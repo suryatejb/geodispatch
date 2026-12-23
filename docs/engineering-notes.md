@@ -3488,12 +3488,15 @@ client run against all six as-built configurations. The token check removed from
 complete is caught through the stale clients (a stale complete ends another rider's
 ride). Not caught, each for a reason the model makes plain:
 
-- Either guard on forgetting, removed alone. Each lets TLC reach new states (a complete
-  key forgotten while its rider still waits on it, say), but neither breaks an
-  invariant: forgetting also drops the key's requests still in flight, so nothing can
-  come back to use what was forgotten, and the rider still gets its reply. Both removed
-  together is caught: a key forgotten while its ride request still tries candidates is
-  then run again, and assigns a second vehicle.
+- Either guard on forgetting, removed alone, breaks no invariant. Each lets TLC reach
+  new states (a complete key forgotten while its rider still waits on it, say), but
+  forgetting also drops the key's requests still in flight, so nothing can come back to
+  use what was forgotten, and the rider still gets its reply. Both removed together is
+  caught: a key forgotten while its ride request still tries candidates is then run
+  again, and assigns a second vehicle. (The guard for an assigned key, removed alone,
+  does make TLC report a deadlock, but from a limit of the model, not of the protocol:
+  riders hold vehicles from rides started with their last key, which are never ended,
+  and once those keys are forgotten nothing is left in flight.)
 - Forgetting removed altogether: that breaks no safety property, and the deadlock
   check cannot see it (above).
 
