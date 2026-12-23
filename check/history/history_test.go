@@ -87,6 +87,7 @@ func TestKnownBadRunsAreFlagged(t *testing.T) {
 		{"a follower killed, the old leader re-elected", func(r *Run) { r.Killed, r.LeaderAfter = 3, 1 }, "no new leader after the kill"},
 		{"no leader known at the kill", func(r *Run) { r.LeaderAtKill = 0 }, "no replica was known to lead"},
 		{"an election begun before the kill", func(r *Run) { r.HighestTermAtKill = 3 }, "an election at term 3 had begun before the kill"},
+		{"the term lines missing", func(r *Run) { r.HighestTermAtKill = 0 }, "the term lines are missing"},
 		{"the leader stepped down before the kill", func(r *Run) { r.LeaderSteppedDown = true }, "replica 1 had stopped leading before the kill"},
 		{"a read-back refused", func(r *Run) { rb := r.ReadBack["d"]; rb.Code = "CONFLICT"; r.ReadBack["d"] = rb }, "the acknowledged assign d"},
 		{"a success with no assignment", func(r *Run) { r.Ops[4].AssignmentID = "" }, "the assign d succeeded with no assignment"},

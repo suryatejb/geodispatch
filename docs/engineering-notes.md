@@ -3483,6 +3483,8 @@ of it was answered by the killed leader's own state, rebuilt from its disk, and 
 the lagging replica's: it now goes to the lagging replica alone. It found that the
 replica taken for the leader could already have stepped down, with an election under
 way and nothing logged; replicas now log every term change and every step-down, and the
-kill is checked against both. Known-bad runs must now be flagged with exactly their own
+kill is checked against both. So that these checks cannot pass by silence, missing term
+lines are a problem of their own, and `TestStepDownIsLogged` kills both followers of a
+leader and requires its step-down line. Known-bad runs must now be flagged with exactly their own
 problems. A read-back must also answer OK, and an assign that succeeds without an
 assignment is a problem.

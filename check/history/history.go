@@ -130,6 +130,9 @@ func Check(run Run) Report {
 	case run.Killed != run.LeaderAtKill:
 		problem("the leader was not killed: replica %d was, and replica %d led at term %d", run.Killed, run.LeaderAtKill, run.TermAtKill)
 	}
+	if run.Killed != 0 && run.HighestTermAtKill < run.TermAtKill {
+		problem("no replica logged reaching term %d before the kill: the term lines are missing", run.TermAtKill)
+	}
 	if run.HighestTermAtKill > run.TermAtKill {
 		problem("an election at term %d had begun before the kill, past the leader's term %d", run.HighestTermAtKill, run.TermAtKill)
 	}

@@ -449,3 +449,31 @@ func saveReport(t *testing.T, name string, run history.Run, rep history.Report) 
 		t.Fatal(err)
 	}
 }
+
+// The failure test relies on the step-down line: a leader that loses its majority
+// (CheckQuorum) must log that it stopped leading. Both followers are killed, and the
+// leader must say so within a few election timeouts.
+func TestStepDownIsLogged(t *testing.T) {
+	rs := group(t, 3)
+	for _, r := range rs {
+		r.start(t, "-new")
+	}
+	waitFor(t, "a leader", 15*time.Second, func() bool { id, _ := leaderNow(t, rs); return id != 0 })
+	lead, term := leaderNow(t, rs)
+	for _, r := range rs {
+		if r.id != lead {
+			if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			r.wait(t, 5*time.Second)
+		}
+	}
+	waitFor(t, "the leader's step-down line", 10*time.Second, func() bool {
+		for _, l := range logged(t, rs[lead-1:lead], stepDownLine) {
+			if l.id == lead && l.term >= term {
+				return true
+			}
+		}
+		return false
+	})
+}
