@@ -1,9 +1,20 @@
 version: v2
 modules:
   - path: api
+  # The replicas' internal service: linted and checked for breaking changes like the
+  # API, so that replicas of two versions can still talk during a rolling upgrade.
+  - path: internal/raftnode/proto
+  # etcd Raft's message definitions, an unchanged copy (third_party/etcd-raft/README.md),
+  # which the service carries. They are etcd's, so not linted; but they are on the wire,
+  # so they are checked for breaking changes: when go.mod moves to a new etcd Raft
+  # version, check-vendored.sh fails until the copy is replaced by the new file, and
+  # then this check fails if the new messages break the old ones.
+  - path: third_party/etcd-raft
 lint:
   use:
     - STANDARD
+  ignore:
+    - third_party/etcd-raft
 breaking:
   # WIRE_JSON: anything that stops an old and a new binary understanding each other's
   # messages fails. That is the promise rolling upgrades need (Phase 7). A field may
@@ -11,9 +22,12 @@ breaking:
   # The stricter FILE set would also ban that, to protect generated source code used in
   # other repositories; all the code generated from this API lives in this one.
   #
-  # WIRE_JSON covers messages, fields and enums, but not the removal of a method or a
-  # service, which breaks an old client just as badly; those two rules are added by name.
+  # WIRE_JSON covers messages, fields and enums, but not the removal of a method, a
+  # service or a whole package, which breaks an old client just as badly (a package
+  # renamed to version a service changes every method's path); those three rules are
+  # added by name.
   use:
     - WIRE_JSON
     - RPC_NO_DELETE
     - PACKAGE_SERVICE_NO_DELETE
+    - PACKAGE_NO_DELETE
