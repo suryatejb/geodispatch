@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/anishathalye/porcupine"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
 	"github.com/suryatejb/geodispatch/check/linear"
@@ -65,6 +67,9 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	// leader (unless an election happens on its own in between), and calls in flight
 	// then may be committed with no answer: the retries the model's retry rules are for.
 	time.Sleep(1500 * time.Millisecond)
+	rec.mu.Lock()
+	rec.down = 0 // a try before the replicas listen finds one down too: count from here
+	rec.mu.Unlock()
 	for _, r := range rs {
 		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
 			t.Fatal(err)
@@ -127,10 +132,14 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	// The kills must have hit calls in flight: otherwise the history has no tries with
-	// no result, and the fault did not fire.
-	if unknown == 0 {
-		t.Fatal("no call failed: the kills hit no call in flight")
+	// The kills must have hit calls: some try must have found its replica down. (A try
+	// can fail without a kill too: a proposal the replica dropped is UNAVAILABLE as
+	// well, but its message is the replica's own.)
+	rec.mu.Lock()
+	down := rec.down
+	rec.mu.Unlock()
+	if down == 0 {
+		t.Fatal("no try found a replica down: the kills hit no call")
 	}
 	if res == porcupine.Illegal {
 		t.Fatalf("the history is %s: not linearizable", res)
@@ -155,6 +164,7 @@ type calls struct {
 	mu   sync.Mutex
 	cs   []linear.Call
 	pick map[int]int // the replica each client last had a result from
+	down int         // tries since the kills began that could not reach their replica
 }
 
 func (r *calls) all() []linear.Call {
@@ -207,6 +217,9 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 		}
 		r.mu.Lock()
 		r.cs = append(r.cs, c.Call)
+		if st, ok := status.FromError(err); err != nil && ok && st.Code() == codes.Unavailable && !strings.HasPrefix(st.Message(), "raftnode:") {
+			r.down++
+		}
 		if r.pick == nil {
 			r.pick = map[int]int{}
 		}

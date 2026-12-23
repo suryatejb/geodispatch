@@ -3460,7 +3460,9 @@ check itself took milliseconds, and the whole test process peaked at about 214 M
 - That a kill hit the leader is argued, not checked: `assignd` on main logs no
   elections. The failure test, in its own pull request, adds those log lines and kills
   the leader on purpose.
-- The run must show that a kill hit calls in flight: it fails if no call failed. It
+- The run must show that the kills hit calls: it fails unless some try made after the
+  first kill could not reach its replica (UNAVAILABLE without the replica's own
+  message; a proposal the replica dropped is UNAVAILABLE too, but says so). It
   also fails if it lasted as long as a lease, and if a rider stopped for lack of an
   answer before the end.
 - The `Merge` rule for refusals relies on the model's own rules, as noted above: if the
@@ -3502,5 +3504,8 @@ calls give the history refusals for stale tokens and finished assignments, which
 came only from hand-built histories, and two planted faults now break the service's
 idempotency lookup and its token check. Each planted fault now names the failure it
 must cause ("not linearizable", for the faults in the service), so that a fault caught
-for another reason is not counted. The test now fails if no call failed, if the run
-lasted as long as a lease, on a NOT_FOUND, and when a rider stops early.
+for another reason is not counted. The test now fails if no try after the first kill
+found its replica down (a first version, "no call failed", passed with the kills
+removed, as the planted fault `kills-skipped` showed: tries also fail when a replica
+drops a proposal, and before the replicas listen), if the run lasted as long as a
+lease, on a NOT_FOUND, and when a rider stops early.
