@@ -271,8 +271,8 @@ func (m Marker) writeDisk(bootID string) error {
 }
 
 // Exit is what a replica does when the log returns ErrUnsafe: it writes the marker,
-// says on w what happened and what to do, and returns the status to exit with, which is
-// never 0. cause is the log's error. A disk that stalls may hold Exit in its sync; the
+// says on w what happened and what to do, and returns the status to exit with,
+// ExitStatus. cause is the log's error. A disk that stalls may hold Exit in its sync; the
 // tmpfs copy is written before that.
 func (m Marker) Exit(bootID string, cause error, w io.Writer) int {
 	err := m.Write(bootID)
@@ -284,8 +284,13 @@ func (m Marker) Exit(bootID string, cause error, w io.Writer) int {
 	default:
 		_, _ = fmt.Fprintf(w, "the write-ahead log failed (%v); %v; that copy keeps the log closed until the machine restarts\n", cause, err)
 	}
-	return 2
+	return ExitStatus
 }
+
+// ExitStatus is the status a replica exits with after Exit: 3, which neither the flag
+// package (2 for a bad flag) nor Go's runtime (2 after a panic) uses, so that the
+// status alone says the marker was written, or tried.
+const ExitStatus = 3
 
 // Check runs at start, before the log is opened. It takes the state directory's lock,
 // which the replica keeps until it exits: Check returns it, and the caller must keep it

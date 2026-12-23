@@ -285,9 +285,10 @@ without review by me. The outline says that the core distributed-systems code is
 by hand; the code that falls under that so far is listed in each pull request. In Phase 1,
 that is the assignment state machine (`internal/assign`) and the replication code: the
 replica's write-ahead log (`internal/raftnode/wal`), the boot-ID marker that keeps it
-closed after a failed write (`internal/raftnode/bootmark`), and Raft's storage on the
-log, the replica's loop and its snapshots and compaction (`internal/raftnode`). An AI
-tool wrote all of them.
+closed after a failed write (`internal/raftnode/bootmark`), Raft's storage on the
+log, the replica's loop, the transport between replicas and its snapshots and
+compaction (`internal/raftnode`), and the replica's process (`cmd/assignd`). An AI tool
+wrote all of them.
 
 ## What I'd do next
 

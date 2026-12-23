@@ -1,0 +1,131 @@
+syntax = "proto3";
+
+package geodispatch.v1;
+
+option go_package = "github.com/suryatejb/geodispatch/api/geodispatch/v1;geodispatchv1";
+
+// AssignmentService is one shard's replicated assignment state: which vehicle serves
+// which rider. Every call is a command in the shard's Raft log, applied in the same
+// order on every replica, and answered once a majority has it on disk. Any replica
+// takes a call; a follower hands it to the leader.
+//
+// A call that ends with UNAVAILABLE, DEADLINE_EXCEEDED or CANCELED may still be
+// applied, or not: retry it unchanged. INTERNAL is a failure a retry would not mend,
+// and INVALID_ARGUMENT a command too large for the log: do not retry either.
+// An Assign needs an idempotency key (one without is INVALID), and a Complete may have
+// one; retried with the same key, either returns the first result, with retried set.
+// (A Complete without a key, retried after it was applied, gets NOT_ACTIVE.) A Renew retried
+// only moves the lease's end to a lease after the retry's time, never further. A
+// request over gRPC's 4 MiB limit is refused with RESOURCE_EXHAUSTED: do not retry it.
+// An UpdateVehicle retried with the same seq answers STALE_SEQ if the first was
+// applied.
+service AssignmentService {
+  // UpdateVehicle records a vehicle's own status, available or offline, at seq. An
+  // update whose seq is not above the last one applied changes nothing.
+  rpc UpdateVehicle(UpdateVehicleRequest) returns (UpdateVehicleResponse);
+  // Assign gives the vehicle to the rider if the vehicle is available at
+  // expected_version.
+  rpc Assign(AssignRequest) returns (AssignResponse);
+  // Renew extends an active assignment's lease. The fencing token must be the one the
+  // assignment was given.
+  rpc Renew(RenewRequest) returns (RenewResponse);
+  // Complete ends an active assignment, and the vehicle becomes available.
+  rpc Complete(CompleteRequest) returns (CompleteResponse);
+}
+
+// SelfStatus is what a vehicle may say about itself here. UNSPECIFIED is refused, with
+// the result code INVALID.
+enum SelfStatus {
+  SELF_STATUS_UNSPECIFIED = 0;
+  SELF_STATUS_AVAILABLE = 1;
+  SELF_STATUS_OFFLINE = 2;
+}
+
+message UpdateVehicleRequest {
+  string vehicle_id = 1;
+  uint64 seq = 2;
+  SelfStatus status = 3;
+}
+
+message AssignRequest {
+  string vehicle_id = 1;
+  uint64 expected_version = 2;
+  string rider_id = 3;
+  string idempotency_key = 4;
+}
+
+message RenewRequest {
+  string assignment_id = 1;
+  uint64 fencing_token = 2;
+}
+
+message CompleteRequest {
+  string assignment_id = 1;
+  uint64 fencing_token = 2;
+  // A retry with the same key returns the first result.
+  string idempotency_key = 3;
+}
+
+message UpdateVehicleResponse {
+  AssignmentResult result = 1;
+}
+
+message AssignResponse {
+  AssignmentResult result = 1;
+}
+
+message RenewResponse {
+  AssignmentResult result = 1;
+}
+
+message CompleteResponse {
+  AssignmentResult result = 1;
+}
+
+// ResultCode is how a command ended. Everything but OK left the state as it was.
+enum ResultCode {
+  RESULT_CODE_UNSPECIFIED = 0;
+  RESULT_CODE_OK = 1;
+  // The request itself is malformed.
+  RESULT_CODE_INVALID = 2;
+  // No such vehicle or assignment.
+  RESULT_CODE_NOT_FOUND = 3;
+  // The vehicle is not available, or not at the expected version.
+  RESULT_CODE_CONFLICT = 4;
+  // The update's seq is not above the last one applied.
+  RESULT_CODE_STALE_SEQ = 5;
+  // The fencing token is not the vehicle's current one.
+  RESULT_CODE_STALE_TOKEN = 6;
+  // The assignment has already ended.
+  RESULT_CODE_NOT_ACTIVE = 7;
+}
+
+enum AssignmentState {
+  ASSIGNMENT_STATE_UNSPECIFIED = 0;
+  ASSIGNMENT_STATE_ACTIVE = 1;
+  ASSIGNMENT_STATE_COMPLETED = 2;
+  ASSIGNMENT_STATE_EXPIRED = 3;
+}
+
+// Assignment is an assignment as the command left it.
+message Assignment {
+  string id = 1;
+  string rider_id = 2;
+  string vehicle_id = 3;
+  uint64 fencing_token = 4;
+  int64 lease_expiry_unix_nano = 5;
+  AssignmentState state = 6;
+}
+
+// AssignmentResult is the state machine's answer.
+message AssignmentResult {
+  ResultCode code = 1;
+  string reason = 2;
+  // The vehicle's version after the command, for the next Assign's expected_version.
+  uint64 vehicle_version = 3;
+  Assignment assignment = 4;
+  // Set when this is the result of an earlier call with the same idempotency key.
+  bool retried = 5;
+  // For a retried call, the assignment as it is now; unset if it has been forgotten.
+  Assignment current = 6;
+}
