@@ -52,10 +52,10 @@ type Rides struct {
 	completed atomic.Int64
 	mu        sync.Mutex
 	failures  map[string]int64 // by what failed and how, e.g. "assign answered CONFLICT"
-	// When each complete was answered OK, as the time since epoch: 8 bytes each and no
-	// pointers for the collector to scan, as a long run at a high rate holds millions,
-	// and on the monotonic clock, so a step of the wall clock moves no complete across
-	// the window's bounds.
+	// When each complete was answered OK, as the time since epoch (when SetUpVehicles
+	// began): 8 bytes each and no pointers for the collector to scan, as a long run at a
+	// high rate holds millions, and on the monotonic clock, so a step of the wall clock
+	// moves no complete across the window's bounds.
 	epoch  time.Time
 	doneAt []time.Duration
 }
@@ -230,7 +230,9 @@ func (r *Rides) Report() RideReport {
 		NoFreeVehicle: r.noFree.Load(), Failures: f, FreeAtEnd: len(r.free)}
 }
 
-// CompletedBetween counts the completes answered OK in [from, to).
+// CompletedBetween counts the completes answered OK in [from, to). from and to must
+// carry a monotonic clock reading (come from time.Now, maybe through Add; not through
+// UTC, Round(0) or time.Date): without one, the bounds fall back to the wall clock.
 func (r *Rides) CompletedBetween(from, to time.Time) int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()

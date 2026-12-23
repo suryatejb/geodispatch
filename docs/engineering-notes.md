@@ -3974,7 +3974,9 @@ gives the generator's numbers only.
 - `TestSetUpVehiclesAfterALostReply` and `TestRidesRetryACompleteWithItsKey`: an update
   or a complete applied whose answer was lost. The update is retried with the next seq;
   the complete with the same key, and the vehicle comes back at the version the replayed
-  result gives, so its next assign is accepted.
+  result gives, so its next assign is accepted. The second test also counts the completes
+  only inside the window asked for, at both bounds (`CompletedBetween`), with the time
+  between the two rides taken after the clock has moved past the first complete.
 - `TestWatchServerReadsOtherHistogramsAndGauges`, `TestRaftChecks` and
   `TestWatchServerWithoutOtherMeasures`: only the window counted, with means; gauges at
   both ends; a new term alone and a lost leadership alone, each a problem with its own

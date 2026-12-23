@@ -389,6 +389,18 @@ func TestRidesRetryACompleteWithItsKey(t *testing.T) {
 			t.Fatal("complete still running after 5 s")
 		}
 		if i == 0 {
+			// mid must come after the first complete's time: on a clock that advances in
+			// coarse steps, a read just after it can give the same time. (None recorded:
+			// the checks below say so.)
+			var first time.Duration
+			r.mu.Lock()
+			for _, d := range r.doneAt {
+				first = max(first, d)
+			}
+			r.mu.Unlock()
+			for time.Since(r.epoch) <= first {
+				time.Sleep(time.Millisecond)
+			}
 			mid = time.Now()
 		}
 	}
