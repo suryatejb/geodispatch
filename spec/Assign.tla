@@ -18,10 +18,13 @@
 (* group knows nothing of another group's keys.                           *)
 (*                                                                        *)
 (* Configurations:                                                        *)
-(* - SplitGroups: each vehicle in a group of its own (else one group).    *)
+(* - SplitGroups: the vehicles of GroupA share one group, and every other *)
+(*   vehicle has a group of its own (else all are in one group).          *)
 (* - CrossGroupWait: a rider tries a candidate in another group only      *)
 (*   once its tries in other groups were refused. FALSE with SplitGroups  *)
 (*   is a known-bad client: TLC finds one key assigning two vehicles.     *)
+(* - StaleClients: riders may send a complete for a ride already ended   *)
+(*   (StaleComplete), which only the fencing token refuses.               *)
 (* - CheckVersion = FALSE is the outline's planted flaw: an assign that   *)
 (*   does not check the expected version. TLC must find it breaking       *)
 (*   NoOrphan.                                                            *)
@@ -31,13 +34,13 @@
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
-CONSTANTS Riders, Vehicles, MaxKeys, CheckVersion, EagerGiveUp, SplitGroups, CrossGroupWait,
-          NoRider, NoVehicle
+CONSTANTS Riders, Vehicles, MaxKeys, CheckVersion, EagerGiveUp, SplitGroups, GroupA, CrossGroupWait,
+          StaleClients, NoRider, NoVehicle
 
 NoKey == <<NoRider, 0>>
 
 \* The Raft group a vehicle's assign goes to.
-Group(v) == IF SplitGroups THEN v ELSE "one group"
+Group(v) == IF ~SplitGroups THEN "one group" ELSE IF v \in GroupA THEN "group A" ELSE v
 
 VARIABLES
     veh,        \* each vehicle's state, in its group's state machine
@@ -55,7 +58,8 @@ Init ==
     /\ msgs = {}
     /\ replies = {}
     /\ rider = [r \in Riders |-> [pc |-> "idle", n |-> 0, v |-> NoVehicle, akey |-> NoKey, ckey |-> NoKey,
-                                  tok |-> 0, known |-> [v \in Vehicles |-> 1], tried |-> {}, refused |-> {}]]
+                                  tok |-> 0, known |-> [v \in Vehicles |-> 1], tried |-> {}, refused |-> {},
+                                  lastV |-> NoVehicle, lastTok |-> 0]]
     /\ assignedBy = {}
 
 -----------------------------------------------------------------------------
@@ -101,13 +105,29 @@ GiveUp(r) ==
     /\ rider' = [rider EXCEPT ![r].pc = "idle", ![r].v = NoVehicle]
     /\ UNCHANGED <<veh, remembered, msgs, replies, assignedBy>>
 
-\* A rider holding a vehicle ends the ride, with a new key and its token.
+\* A rider holding a vehicle ends the ride, with a new key and its token. (The complete
+\* takes a key from MaxKeys too, so a ride started with the last key is never ended:
+\* letting it end grew AssignTwoGroupsThreeKeys.cfg past what TLC finished in 5
+\* minutes.)
 StartComplete(r) ==
     /\ rider[r].pc = "holding"
     /\ rider[r].n < MaxKeys
     /\ LET k == <<r, rider[r].n + 1>>
        IN /\ msgs' = msgs \cup {[type |-> "complete", key |-> k, rider |-> r, v |-> rider[r].v, exp |-> 0, tok |-> rider[r].tok]}
           /\ rider' = [rider EXCEPT ![r].pc = "completing", ![r].n = @ + 1, ![r].ckey = k]
+    /\ UNCHANGED <<veh, remembered, replies, assignedBy>>
+
+\* A confused or slow client: an idle rider sends a complete for the ride it last ended,
+\* with that ride's vehicle and token, under a new key, and does not wait for the answer.
+\* The vehicle may by now be another rider's: only the fencing token keeps that ride.
+StaleComplete(r) ==
+    /\ StaleClients
+    /\ rider[r].pc = "idle"
+    /\ rider[r].n < MaxKeys
+    /\ rider[r].lastV # NoVehicle
+    /\ msgs' = msgs \cup {[type |-> "complete", key |-> <<r, rider[r].n + 1>>, rider |-> r, v |-> rider[r].lastV, exp |-> 0,
+                           tok |-> rider[r].lastTok]}
+    /\ rider' = [rider EXCEPT ![r].n = @ + 1, ![r].lastV = NoVehicle]
     /\ UNCHANGED <<veh, remembered, replies, assignedBy>>
 
 \* A rider takes a reply to the call it is waiting on; replies to other keys are
@@ -122,9 +142,9 @@ Receive(r, p) ==
                                             ![r].known[p.res.v] = p.res.ver]
                 ELSE rider' = [rider EXCEPT ![r].refused = @ \cup {[v |-> p.res.v, exp |-> p.exp]},
                                             ![r].known[p.res.v] = p.res.ver]
-       \/ /\ rider[r].pc = "completing" /\ p.key = rider[r].ckey
+       \/ /\ rider[r].pc = "completing" /\ p.key = rider[r].ckey /\ p.res.code = "ok"
           /\ rider' = [rider EXCEPT ![r].pc = "idle", ![r].v = NoVehicle, ![r].tok = 0,
-                                    ![r].known[rider[r].v] = p.res.ver]
+                                    ![r].known[rider[r].v] = p.res.ver, ![r].lastV = rider[r].v, ![r].lastTok = rider[r].tok]
     /\ UNCHANGED <<veh, remembered, msgs, replies, assignedBy>>
 
 -----------------------------------------------------------------------------
@@ -182,10 +202,11 @@ Forget(x) ==
     /\ UNCHANGED <<veh, replies, rider, assignedBy>>
 
 \* The normal end of a run: every rider has used its keys and is idle, and nothing is
-\* in flight or remembered. TLC's deadlock check stays on: only this state may stutter,
-\* so a run that stops anywhere else is still reported as a deadlock.
+\* in flight or remembered. TLC's deadlock check stays on, but it guards little: a
+\* request in flight can always be delivered once more, so a state with one never
+\* counts as deadlocked, and a refused request stays in flight for good.
 Done ==
-    /\ \A r \in Riders : rider[r].pc = "idle" /\ rider[r].n = MaxKeys
+    /\ \A r \in Riders : rider[r].pc = "idle" /\ rider[r].n >= MaxKeys
     /\ msgs = {}
     /\ remembered = {}
     /\ UNCHANGED vars
@@ -196,6 +217,7 @@ Next ==
     \/ \E r \in Riders, v \in Vehicles : TryNext(r, v)
     \/ \E r \in Riders : GiveUp(r)
     \/ \E r \in Riders : StartComplete(r)
+    \/ \E r \in Riders : StaleComplete(r)
     \/ \E r \in Riders, p \in replies : Receive(r, p)
     \/ \E m \in msgs : Deliver(m)
     \/ \E x \in remembered : Forget(x)

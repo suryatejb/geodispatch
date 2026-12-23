@@ -3372,7 +3372,8 @@ An AI tool wrote this, and I have not reviewed it.
 The outline's specification check (section 7): "TLA+ model of the assign protocol,
 checked with TLC", with "a version of the protocol without the version check" as the
 known-bad input. The model is `spec/Assign.tla`; `tools/tlc.sh` runs TLC on it, and the
-CI job `spec` runs all eight configurations below.
+CI job `spec` runs all nine configurations below, and checks that `tools/tlc.sh`
+refuses a jar that is not the pinned one.
 
 ### What the model says
 
@@ -3399,8 +3400,15 @@ still in the network. That stands for the real rule, a day's retention, on two
 assumptions: no client retries a key for a day, and no request stays in the network, or
 uncommitted in a Raft log, for a day. TLC showed the second assumption is needed (below).
 
+Some riders are confused or slow clients (`StaleClients`): once a ride has ended, the
+rider may send a complete for it again, with its old vehicle and token, under a new key,
+and not wait for the answer. By then the vehicle may be another rider's, and only the
+fencing token keeps that ride.
+
 A run ends when every rider has used its keys, is idle, and nothing is in flight or
-remembered (`Done`); TLC's deadlock check stays on for every other state.
+remembered (`Done`). TLC's deadlock check stays on, but it guards little: a request in
+flight can always be delivered once more, so a state with one never counts as
+deadlocked, and a refused request stays in flight for good.
 
 Invariants:
 
@@ -3421,11 +3429,12 @@ TLC from the TLA+ tools v1.7.4 jar, SHA-256
 
 | Configuration | What it is | Result |
 |---|---|---|
-| `Assign.cfg` | as built, 1 vehicle, 3 keys per rider | no error: 11,432 distinct states, depth 30 |
+| `Assign.cfg` | as built, 1 vehicle, 3 keys per rider (a ride, its complete, a stale complete or a second ride) | no error: 14,400 distinct states, depth 30 |
 | `AssignTwoVehicles.cfg` | as built, 2 vehicles in one group, 2 keys per rider | no error: 8,794 distinct states, depth 23 |
+| `AssignThreeVehicles.cfg` | as built, 3 vehicles in one group, 2 keys per rider | no error: 100,291 distinct states, depth 25, 4 s |
 | `AssignTwoGroups.cfg` | as built, 2 vehicles in two groups, 2 keys per rider | no error: 1,731 distinct states, depth 21 |
-| `AssignTwoGroupsThreeKeys.cfg` | as built, 2 vehicles in two groups, 3 keys per rider (a second ride) | no error: 318,275 distinct states, depth 38, 19 s |
-| `AssignThreeVehicles.cfg` | as built, 3 vehicles in one group, 2 keys per rider | no error: 100,291 distinct states, depth 25, 6 s |
+| `AssignMixedGroups.cfg` | as built, v1 and v2 in one group, v3 in another, 2 keys per rider | no error: 13,799 distinct states, depth 23 |
+| `AssignTwoGroupsThreeKeys.cfg` | as built, 2 vehicles in two groups, 3 keys per rider, no stale clients | no error: 318,275 distinct states, depth 38, 17 s |
 | `AssignNoVersionCheck.cfg` | the planted flaw: no version check | NoOrphan violated |
 | `AssignEagerGiveUp.cfg` | a client that gives up while a try is open | NoOrphan violated |
 | `AssignTwoGroupsNoWait.cfg` | a client that tries another group while a try is open | OneVehiclePerKey violated |
@@ -3450,7 +3459,8 @@ names a version the vehicle has left behind, and is refused again.
   client therefore tries a candidate in another group only once its tries in other
   groups were refused (`CrossGroupWait`), and TLC finds no violation with that rule. The
   gateway, when it is built, must follow it, or settle the first try's outcome some
-  other way; I have to decide which. (A reviewer found this; the first models had one
+  other way; I have to decide which. `AssignMixedGroups.cfg` checks the rule with two
+  vehicles in one group beside a third in another. (A reviewer found this; the first models had one
   key memory for every vehicle, which hid it.)
 - **Giving up.** A rider that ends a ride request when its current candidate refuses,
   while an earlier try is still open, is unsafe (`AssignEagerGiveUp.cfg`): the earlier
@@ -3473,39 +3483,47 @@ names a version the vehicle has left behind, and is refused again.
 Each invariant has a fault that trips it, with that invariant alone in the
 configuration: the group forgetting nothing (NoOrphan), an assign that skips the status
 check (NoLostAck), a rider that stays holding after its complete (OneHolder), and the
-cross-group rule removed (OneVehiclePerKey). Other faults in the protocol and client are
-caught too. Four are not, each for a reason the model makes plain:
+cross-group rule removed (OneVehiclePerKey). The other faults in the protocol and the
+client run against all six as-built configurations. The token check removed from
+complete is caught through the stale clients (a stale complete ends another rider's
+ride). Not caught, each for a reason the model makes plain:
 
-- Either guard on forgetting, removed alone: each is implied by the other (a key whose
-  rider is still assigning has a vehicle assigned under it, as far as forgetting can
-  matter). Both removed together is caught.
-- The token check on complete: see below.
-- Forgetting removed altogether: that breaks no safety property (see liveness, below).
+- Either guard on forgetting, removed alone. Each lets TLC reach new states (a complete
+  key forgotten while its rider still waits on it, say), but neither breaks an
+  invariant: forgetting also drops the key's requests still in flight, so nothing can
+  come back to use what was forgotten, and the rider still gets its reply. Both removed
+  together is caught: a key forgotten while its ride request still tries candidates is
+  then run again, and assigns a second vehicle.
+- Forgetting removed altogether: that breaks no safety property, and the deadlock
+  check cannot see it (above).
 
 ### What the model does not cover
 
 - Raft itself: each group is taken to be linearizable. The Porcupine check (open as PR
   #22, not yet on main) tests that claim on real histories.
 - Leases and their expiry, renew, the lease check on complete, offline vehicles, and
-  the `Current` read the failure test uses. Without expiry, **the fencing token is not
-  exercised**, so outline invariant 6 is not checked by this model: the fault that
-  drops the token check on complete is not caught. Forgetting a key drops its requests
-  still in flight, so no stale complete can arrive, and only an expired lease would let
-  a former holder act after the vehicle moved on. Modelling expiry is a follow-up; it
-  also changes what OneHolder can promise, since a former holder only learns of the
-  expiry later.
+  the `Current` read the failure test uses. The fencing token is exercised only by
+  stale clients, and only in `Assign.cfg` (the other configurations leave a rider no
+  key for a stale complete): outline invariant 6 is checked for a client that sends a
+  complete after its ride ended, not for a holder whose lease ran out. Modelling expiry
+  is a follow-up; it also changes what OneHolder can promise, since a former holder
+  only learns of the expiry later.
 - Liveness. Only safety is checked. A request can always be delivered once more, so a
   run with requests in flight never deadlocks, and the deadlock check guards only the
   states with nothing in flight.
 - A complete without a key: every complete here carries one. Riders abandon a request
   only when every try was refused. Keys are never reused. A rider does not retry the
-  same vehicle within one ride request.
+  same vehicle within one ride request. Messages are never lost for good: a lost
+  message is one never delivered, and a refused one stays in flight.
+- The complete of a ride started with a rider's last key: the complete takes a key too,
+  so that ride is never ended. Letting it end made `AssignTwoGroupsThreeKeys.cfg` grow
+  past 4.5 million distinct states without finishing in 5 minutes.
 - Only 2 riders. Two vehicles in one group with 3 keys per rider did not finish: after
   4 minutes TLC had found 3,368,492 distinct states and no violation, with 641,006
   states still queued (its configuration and output are in the evidence folder
-  `2026-12-23/tla-larger`). So a second ride in one group with two vehicles is checked
-  only that far; with two groups it is checked in full, and three vehicles with one
-  ride each. A bug that needs three riders is outside what was checked.
+  `2026-12-23/tla-larger`, run on 652c657). So a second ride in one group with two
+  vehicles is checked only that far; with two groups it is checked in full, without
+  stale clients, and three vehicles with one ride each. A bug that needs three riders is outside what was checked.
 - The jar's hash was taken from the download itself: GitHub publishes no digest for
   this release's files. Its size matches the release listing.
 - The CI job could not run (GitHub Actions was not starting jobs when this was written),
