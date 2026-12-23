@@ -1,0 +1,50 @@
+## 2026-12-23: a follower cut off from every replica, not only its leader
+
+An AI tool made this change and ran everything below, and I have not reviewed it. I set
+the rule it follows: a flaky test is a bug until shown otherwise.
+
+### The failure
+
+`TestAbandonedProposalsAreForgotten` failed once, in the CI run of #21's commit f864da3
+(a raftnode test that #21 does not change):
+
+    node_test.go:880: a proposal whose forward was lost: <nil>, want the deadline
+
+The test cuts a follower's link to the leader, then has the follower propose with a short
+deadline, expecting each forwarded proposal to be lost. `<nil>` means one was committed.
+The test's log in that run shows a leader change: replica 1 the leader at term 2, then
+replica 3 at term 3. The likely course, inferred from the code and not reproduced: the
+follower learned of the new leader, forwarded its next proposal to replica 3 over a link
+the test had not cut, and that proposal was committed. A replica's proposal still waiting
+when the leader changes ends with `ErrOutcomeUnknown`, not with a result, so the one that
+succeeded was most likely made after the follower knew the new leader. What made the
+leader change in that run is not known.
+
+Run 100 times under -race on two CPUs with four busy loops, on #21's commit and on main
+(`evidence/2026-12-23/flake-abandoned-load-f864da3-...` and `-c05522d-...`), the test
+passed every time: the failure did not reproduce here.
+
+### The fix
+
+A new test helper, `cutOff`, loses everything the follower sends to every other replica,
+whichever of them leads; the follower still hears them, so it still knows the leader.
+`TestAbandonedProposalsAreForgotten` and `TestProposeTimeoutBoundsAWait`, which cut the
+same single link, now use it. Neither test's assertions changed.
+
+A new test, `TestForwardsAreLostWhicheverReplicaLeads`, makes the leader change happen
+every run: after the cut, it hands the third replica a `MsgTimeoutNow`, as etcd Raft's own
+leadership transfer does, waits until every replica names it the leader, and then has the
+follower propose. With the old single-link cut, its proposals reach the new leader. The
+test turns the periodic expiry off, so that the old leader's log cannot get ahead of the
+third replica's and refuse it the vote; so it does not check that the proposals are then
+forgotten, which the first test still does.
+
+### Checks
+
+- Planted faults, each alone, 3 runs each, from a clean copy: the new test with the old
+  single-link cut, and the helper cutting only the link to the follower's leader of the
+  moment, each fail with "a proposal forwarded to the new leader over a cut link: <nil>";
+  without the `MsgTimeoutNow`, it fails with "the leadership did not move"; with the
+  leadership handed back before its last check, "the leader changed again".
+- The three tests, 100 runs each under -race on two CPUs with four busy loops, all passed
+  (`evidence/2026-12-23/abandoned-load-c8dddbf-20261223T2211Z`, 2:04).
