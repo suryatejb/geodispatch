@@ -157,9 +157,10 @@ for m in "${modules[@]}"; do
   selftest "$m"
 done
 
-# A package renamed (as when a service is versioned v1 -> v2) changes every method's
-# path, so it must be reported too (PACKAGE_NO_DELETE), compared with the current tree
-# under the current rules.
+# A package renamed (as when a service is versioned: v1/ moved to v2/, package v1 to v2)
+# changes every method's path, so it must be reported too. Renamed in place, another
+# rule already reports it ("File package changed"); moved, only PACKAGE_NO_DELETE does,
+# so the self-test moves it. Compared with the current tree under the current rules.
 rm -rf "$tmp/bad"
 mkdir "$tmp/bad"
 cp buf.yaml "$tmp/bad/"
@@ -168,8 +169,11 @@ for d in "${modules[@]}"; do
   cp -r "$d" "$tmp/bad/$(dirname "$d")/"
 done
 pkgfile=internal/raftnode/proto/geodispatch/raftnode/v1/transport.proto
-sed -i 's/^package geodispatch\.raftnode\.v1;/package geodispatch.raftnode.v2;/' "$tmp/bad/$pkgfile"
-if cmp -s "$pkgfile" "$tmp/bad/$pkgfile"; then
+moved="${pkgfile/\/v1\//\/v2\/}"
+mkdir -p "$(dirname "$tmp/bad/$moved")"
+sed 's/^package geodispatch\.raftnode\.v1;/package geodispatch.raftnode.v2;/' "$pkgfile" >"$tmp/bad/$moved"
+rm "$tmp/bad/$pkgfile"
+if ! grep -q '^package geodispatch\.raftnode\.v2;' "$tmp/bad/$moved"; then
   echo "self-test: the package rename changed nothing in $pkgfile; update this script" >&2
   exit 1
 fi

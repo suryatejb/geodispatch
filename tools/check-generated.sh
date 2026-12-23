@@ -26,6 +26,16 @@ for m in "${dirs[@]}"; do
     exit 1
   }
 done
+orphans=0
+while IFS= read -r -d '' file; do
+  proto="${file%_grpc.pb.go}"
+  proto="${proto%.pb.go}.proto"
+  if [ ! -f "$proto" ]; then
+    echo "generated file without its .proto: $file" >&2
+    orphans=$((orphans + 1))
+  fi
+done < <(find "${dirs[@]}" -name '*.pb.go' -print0)
+[ "$orphans" -eq 0 ] || exit 1
 if [ -n "$(find "$vendored" -name '*.pb.go' -print -quit)" ]; then
   echo "generated code under $vendored/: etcd's Go module already has it" >&2
   exit 1
