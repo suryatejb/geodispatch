@@ -3891,6 +3891,22 @@ Phase 2 must build, and the model checks that it is enough. The model also needs
 abort to be remembered, and the rider to wait for its answer: the planted faults below
 remove each.
 
+The model shows a second requirement. Forgetting a key also drops that key's requests
+still in the network, and the model is safe only because of that: with the requests
+kept, TLC finds a late try that commits after the key was forgotten, even with both
+guards on forgetting in place (`forget-keeps-requests`, below). The real system can't
+drop a request in flight, so it needs a bound instead: a request's lifetime, from the
+gateway's send to the last moment a replica may apply it, must be shorter than the
+time a key is kept. The replica must enforce it, for example with a deadline in the
+command that the state machine checks against the entry's time. The model's dropping of
+the messages stands for that bound. An aborted key is kept like a successful one, so
+the bound covers it too.
+
+These, the settling step and the bounded request lifetime, are Phase 2 requirements,
+with a third the settling step brings: a key is not forgotten while its ride request is
+open, since the abort's record is what refuses a later try (the planted faults, below).
+None of them is written into `docs/outline.md` yet.
+
 ### Results
 
 TLC from the TLA+ tools v1.7.4 jar, SHA-256
@@ -3919,7 +3935,8 @@ workers. The evidence is the fault run on the PR's final commit, in the latest
 
 The settling step with 2 riders and 2 keys each (a ride and its complete) did not
 finish: after 10 minutes TLC had found 10,057,395 distinct states and no violation,
-with 2,009,485 still queued (evidence `2026-12-23/tla-settle-larger`). So the settling
+with 2,009,485 still queued (evidence `2026-12-23/tla-settle-larger`, which holds the
+spec it ran: this pull request's, but for the wording of one comment). So the settling
 step is checked in full with two riders contending for one ride request each, and over
 whole rides with one rider; two riders over whole rides only that far.
 
@@ -3963,35 +3980,61 @@ check (NoLostAck), a rider that stays holding after its complete (OneHolder), an
 cross-group rule removed (OneVehiclePerKey). With no key memory and no version check, a
 duplicate of a ride's assign commits again after its complete, the same vehicle under
 the same key at a later version: OneVehiclePerKey catches that only because its records
-hold the version (the same fault with records of key and vehicle only is not caught).
-The other faults in the protocol and the client run against all six as-built
-configurations: the token not raised (in both the reply and the vehicle), forgetting
+hold the version (the same fault, with records of key and vehicle only, ran to TLC's 10-minute
+limit without a violation and without finishing).
+The other faults in the protocol and the client run against the six as-built
+configurations, one after another, until TLC first reports a violation: the token not raised (in both the reply and the vehicle), forgetting
 that keeps the key's requests, both guards on forgetting removed, a fresh key for each
 candidate, giving up with a try open, a success taken as the requested vehicle, and the
 token check removed from complete (caught through the stale clients: a stale complete
 ends another rider's ride). Against the three settling configurations: the abort not
 remembered, the abort taken as a refusal without waiting for its answer, an abort that
 overrides an earlier success, and an "aborted" answer that marks every try of the key
-refused, not only those in that group. A deadlock is never counted as a catch.
+refused, not only those in that group. Two of these also run with OneVehiclePerKey alone in
+`AssignTwoGroupsSettle.cfg`: the abort not remembered, and not awaited. Each then
+leads to the double assignment the settling step exists to prevent: a try in one group
+with no answer, a vehicle taken in the other, and the first try committing late under
+the same key. The two forgetting faults also run against the settling
+configurations, where an aborted key can be forgotten too, and so does the guard that
+keeps a key while its rider waits, removed alone, against `AssignMixedGroupsSettle.cfg`
+with the deadlock check off, as it was found (see below). A deadlock is never counted as a catch.
 
-Expected not caught, and not counted:
+Expected not caught, and not counted. Each was run against all nine configurations,
+with the deadlock check off, so that no run stops at a deadlock before it reaches a
+violation (evidence `2026-12-23/tla-expected-nodeadlock`, run on 129587b, whose spec
+this pull request's final commit keeps):
 
-- Either guard on forgetting, removed alone. Neither is needed for safety in the model:
-  forgetting also drops the key's requests still in the network, so nothing can come
-  back to use what was forgotten, and a rider waiting on the key still gets its reply.
-  They stand for the real rule, a day's retention, and are kept because the real system
-  cannot drop requests in flight; both removed together is caught (above).
-- Forgetting removed altogether: that breaks no safety property, and the deadlock check
-  cannot see it.
+- The guard that keeps a key while it is assigned, removed alone: no error in any of
+  the nine. Forgetting also drops the key's requests still in the network, so nothing
+  can come back to use what was forgotten.
+- Forgetting removed altogether: no error in any of the nine. It breaks no safety
+  property, and the deadlock check cannot see it.
+
+The guard that keeps a key while its rider waits, removed alone, was in this list too:
+it was taken to be unneeded for safety, since a rider waiting on a forgotten key still
+gets its reply. It finds no error in the six as-built configurations or in
+`AssignTwoGroupsSettle.cfg`, and `AssignTwoGroupsSettleOneRider.cfg` ran to the
+10-minute limit without finishing. But in `AssignMixedGroupsSettle.cfg` TLC found
+NoOrphan violated: a rider tries a vehicle, sends an abort for that try, and the group
+applies the abort and remembers it; the key is then forgotten while the rider waits,
+which also drops the try's request still in flight. The rider tries a second vehicle in
+the same group. The "aborted" answer then marks both tries refused, and the rider gives
+up; the second try's assign arrives, finds no record of the abort, and commits, with
+nobody waiting for it. So once the gateway settles, a key must not be forgotten while
+its ride request is open: the abort's record is what refuses a later try. That fault is
+now counted (above). The guards stand for the real rule, a day's retention, and are
+kept because the real system cannot drop requests in flight.
 
 ### What the model does not cover
 
-- Raft itself: each group is taken to be linearizable. The Porcupine check (open as PR
-  #22, not yet on main) tests that claim on real histories.
+- Raft itself: each group is taken to be linearizable. The Porcupine check (#22, on
+  main) tests that claim on real histories.
 - Leases and their expiry, renew, the lease check on complete, offline vehicles, and
   the `Current` read the failure test uses. The fencing token is exercised only by
-  stale clients, and only in `Assign.cfg` (the other configurations leave a rider no
-  key for a stale complete): outline invariant 6 is checked for a client that sends a
+  stale clients, and only in `Assign.cfg`. The other configurations leave a rider no key
+  for a stale complete, or, in `AssignTwoGroupsSettleOneRider.cfg`, no other rider for
+  one to harm. `StaleClients` is on in the settling configurations, but it changes
+  nothing there. Outline invariant 6 is checked for a client that sends a
   complete after its ride ended, not for a holder whose lease ran out. Modelling expiry
   is a follow-up; it also changes what OneHolder can promise, since a former holder
   only learns of the expiry later.
