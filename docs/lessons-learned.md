@@ -299,7 +299,8 @@ model (`spec/Assign.tla`, #23; merged on the evening of 2026-12-23). I decided o
 2026-12-23 that these are not the outline's hand-written simulation harness, which belongs
 to Phase 4. I decided on 2026-12-23 that each pull request's notes go in a dated file of
 their own; an AI tool moved the earlier notes into `docs/notes/` and wrote the script
-that checks the move (`tools/split_notes.py`). Whether `internal/assign` is
+that checked the move, run once on the commit that made it and not kept on main. Whether
+`internal/assign` is
 kept as it is, although an AI tool wrote it, is still my decision to make.
 
 ## What I'd do next

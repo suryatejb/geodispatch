@@ -21,6 +21,10 @@ Each after automated review, without my review:
   clients off there changes the number of states. Its notes ("the TLA+ model of the
   assign protocol") now say what the runs show, and a new planted fault counts the second
   catch (`evidence/2026-12-23/proofs-tla12-20261223T1935Z`: 26 of 26 caught).
+- **#37**, the abandoned-proposals test (aed5aac; its notes: "the abandoned-proposals
+  test", `2026-12-23-abandoned-proposals-test.md`).
+- **#30**, the replica's own measures (b7e1cd2; its notes: "the replica's own measures",
+  `2026-12-23-the-replica-s-own-measures.md`).
 
 ### Found
 
@@ -64,8 +68,6 @@ Each after automated review, without my review:
   commit.
 - **#29, batching**: in that order of work, after #21 is on main.
 - **#25, using less of GitHub Actions**: its last allowed review found a blocker.
-- **#30, the replica metrics**: its last allowed review found a should-fix item; the fix
-  has not been reviewed.
 - **Unplanned elections in the `internal/raftnode` tests in CI.** On #36's first CI
   attempt on 2457589, which changed no Go code, `TestReplicasAgree` failed with "the
   leader changed; the proposal's outcome is unknown", which the node reports when the
@@ -105,10 +107,14 @@ Each after automated review, without my review:
 ### The notes themselves
 
 I decided that from this entry on, each pull request writes its notes in a dated file of
-its own in `docs/notes/`, and that `docs/engineering-notes.md` lists them. The AI tool
-moved the earlier sections there word for word, with only relative links adjusted for
-the folder, and wrote `tools/split_notes.py`, which checks that each section is its own
-file, holding that section alone, and rebuilds the old file byte for byte from them.
+its own in `docs/notes/`, and on 2026-12-24 that `docs/engineering-notes.md` says only
+that the notes are there, with no list. The AI tool moved the earlier sections there
+word for word, with only relative links adjusted for the folder, and wrote a script,
+`tools/split_notes.py`, which checks that each section is its own file, holding that
+section alone, and rebuilds the old file byte for byte from them. As I decided, it was
+run once, on the commit that made the move (020ed96, in #36's history; it found them
+identical, `evidence/2026-12-24/proof-split-36-020ed96-20261224T0549Z`), and it is not
+kept on main.
 
 Not done: the Phase 1 measurements, which need batching, the metrics and the failure test
 on main first.
