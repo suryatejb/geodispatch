@@ -62,12 +62,12 @@ type Config struct {
 	// the replica was busy may be counted just after a message that came in meanwhile.
 	// So its shortest wait is about ElectionTicks-2 ticks, and its longest 2*ElectionTicks-1
 	// ticks, more if its own ticks are late. A leader that hears from no majority steps
-	// down within one to two timeouts (CheckQuorum). It is needed, and at least 2 (etcd
-	// Raft panics on less); DefaultElectionTicks is the one to use unless there is a
-	// reason. A leader sends nothing while its log syncs, and one whose sync outlasts a
-	// follower's wait loses its leadership: the shortest wait, (ElectionTicks-2) times
-	// Tick, should be at least twice the slowest log write and sync measured where the
-	// replicas run.
+	// down within one to two timeouts (CheckQuorum). It is needed, at least 2 (etcd
+	// Raft panics on less) and at most MaxElectionTicks; DefaultElectionTicks is the one
+	// to use unless there is a reason. A leader sends nothing while its log syncs, and
+	// one whose sync outlasts a follower's wait loses its leadership: the shortest wait,
+	// (ElectionTicks-2) times Tick, should be at least twice the slowest log write and
+	// sync measured where the replicas run.
 	ElectionTicks int
 	Now           func() time.Time // the clock commands are dated with; nil: time.Now
 	// ProposeTimeout bounds a proposal whose context has no deadline; 0: 10 s.
@@ -95,6 +95,15 @@ type Config struct {
 // follower waits about 0.8 to 1.9 s at assignd's tick of 100 ms. The notes say what it is
 // checked against.
 const DefaultElectionTicks = 10
+
+// MaxElectionTicks is the most ElectionTicks may be. A failover waits for a follower's
+// election timeout (a leader that is gone sends nothing, and a follower campaigns only
+// after about ElectionTicks to twice as many ticks), so the time it takes grows with it:
+// at assignd's tick of 100 ms, 100 ticks are a wait of about 10 to 20 s before a new
+// leader is even sought. The limit stops a gross misconfiguration; it does not keep the
+// outline's target of a shard writable again within 2 s, which rests on the default and
+// the tick (Tick has no limit of its own).
+const MaxElectionTicks = 100
 
 // ErrStopped is returned for a proposal to a replica that has stopped.
 var ErrStopped = errors.New("raftnode: the replica has stopped")
@@ -373,6 +382,10 @@ func (cfg Config) check() error {
 	if cfg.ElectionTicks < 2 { // more than the heartbeat's one tick: etcd Raft panics on less
 		return fmt.Errorf("%w: ElectionTicks is %d; it is needed, and at least 2 (DefaultElectionTicks is %d)",
 			ErrBadConfig, cfg.ElectionTicks, DefaultElectionTicks)
+	}
+	if cfg.ElectionTicks > MaxElectionTicks {
+		return fmt.Errorf("%w: ElectionTicks is %d, over the most allowed, %d: a failover waits for a follower's election timeout, about ElectionTicks to twice as many ticks, so the time it takes grows with it (DefaultElectionTicks is %d)",
+			ErrBadConfig, cfg.ElectionTicks, MaxElectionTicks, DefaultElectionTicks)
 	}
 	seen := map[uint64]bool{}
 	for _, id := range cfg.Peers {

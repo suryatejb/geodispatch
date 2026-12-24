@@ -700,12 +700,20 @@ func TestStartRefusals(t *testing.T) {
 		{"no election timeout", func(c *Config) { c.ElectionTicks = 0 }},
 		{"an election timeout of one tick", func(c *Config) { c.ElectionTicks = 1 }},
 		{"a negative election timeout", func(c *Config) { c.ElectionTicks = -10 }},
+		{"an election timeout over the most allowed", func(c *Config) { c.ElectionTicks = MaxElectionTicks + 1 }},
+		{"an election timeout far over the most allowed", func(c *Config) { c.ElectionTicks = 1000 }},
 	} {
 		b := cfg
 		bad.edit(&b)
 		if _, err := Start(b); !errors.Is(err, ErrBadConfig) {
 			t.Fatalf("%s: %v, want ErrBadConfig", bad.name, err)
 		}
+	}
+	// The refusal of a timeout over the limit says why: the time a failover takes.
+	over := cfg
+	over.ElectionTicks = MaxElectionTicks + 1
+	if _, err := Start(over); err == nil || !strings.Contains(err.Error(), "ElectionTicks is 101, over the most allowed, 100: a failover waits for a follower's election timeout") {
+		t.Fatalf("an election timeout of 101 ticks: %v, want a refusal that names the limit and the failover", err)
 	}
 	n, err = Start(cfg)
 	if err != nil {

@@ -416,9 +416,9 @@ func TestLostLogRefusesTheStart(t *testing.T) {
 
 // The process refuses to start with an -id not in -peers, a relative -data, a -data
 // on a memory file system, a relative -tmpfs-dir, a -tmpfs-dir on a disk (the
-// marker's own check), or an -election-ticks under 2 (the replica's own check, which
-// names the value it was given, so it shows that the flag reaches the replica); the
-// first four before it touches the directory refused.
+// marker's own check), or an -election-ticks under 2 or over 100 (the replica's own
+// check, which names the value it was given, so it shows that the flag reaches the
+// replica); the first four before it touches the directory refused.
 func TestStartRefusesBadArguments(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -430,6 +430,7 @@ func TestStartRefusesBadArguments(t *testing.T) {
 		{[]string{"-tmpfs-dir", "relative/shm"}, "-tmpfs-dir must be an absolute path"},
 		{[]string{"-tmpfs-dir", diskTempDir(t)}, "not on a tmpfs"},
 		{[]string{"-election-ticks", "1"}, "ElectionTicks is 1;"},
+		{[]string{"-election-ticks", "101"}, "ElectionTicks is 101, over the most allowed, 100: a failover waits"},
 	} {
 		r := group(t, 1)[0]
 		r.start(t, append([]string{"-new"}, c.args...)...)

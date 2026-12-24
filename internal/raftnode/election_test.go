@@ -212,6 +212,33 @@ func TestAStalledFollowerKeepsTheLeader(t *testing.T) {
 	t.Logf("%d updates in %v, with %d stalls of %v on the follower, and the same leader and term", updates, took, stalls, stall)
 }
 
+// The most ticks an election timeout may be is the owner's 100 (MaxElectionTicks): the
+// time a failover takes grows with it.
+func TestMaxElectionTicksIsTheOwnersLimit(t *testing.T) {
+	if MaxElectionTicks != 100 {
+		t.Fatalf("MaxElectionTicks is %d; the owner set 100", MaxElectionTicks)
+	}
+}
+
+// The longest timeout Config allows, MaxElectionTicks, is accepted: a group of one
+// starts with it and leads, after one timeout, about 98 to 199 ticks. Its tick is 1 ms,
+// not the test tick, so that its wait for a leader, about 0.2 s at the most, is far
+// under waitFor's 10 s whatever the test tick is; a group of one has no follower to
+// lose, so a stall can only delay it.
+func TestStartAcceptsTheMostElectionTicks(t *testing.T) {
+	dir := t.TempDir()
+	n, err := Start(Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
+		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: time.Millisecond, ElectionTicks: MaxElectionTicks, ExpireEvery: never})
+	if err != nil {
+		t.Fatalf("ElectionTicks %d, the most allowed, was refused: %v", MaxElectionTicks, err)
+	}
+	t.Cleanup(func() { _ = n.Stop() }) // if waitFor fails; a second Stop only waits and returns
+	waitFor(t, func() bool { s, _ := n.Status(); return s.IsLeader })
+	if err := n.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The shortest timeout Config allows, 2 ticks (one more than the heartbeat's), is
 // accepted: a group of one starts with it and leads.
 func TestStartAcceptsTwoElectionTicks(t *testing.T) {

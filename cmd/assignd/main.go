@@ -68,7 +68,7 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.StringVar(&o.tmpfs, "tmpfs-dir", "/dev/shm/geodispatch", "a directory on a tmpfs, for the marker that outlives the process but not the machine")
 	fs.BoolVar(&o.isNew, "new", false, "create the group: only at the replica's first start")
 	fs.DurationVar(&o.tick, "tick", 100*time.Millisecond, "Raft's tick: the leader's heartbeat")
-	fs.IntVar(&o.electionTicks, "election-ticks", raftnode.DefaultElectionTicks, "Raft's election timeout in ticks: a follower that hears no leader for this many ticks to twice as many less one starts an election")
+	fs.IntVar(&o.electionTicks, "election-ticks", raftnode.DefaultElectionTicks, "Raft's election timeout in ticks: a follower that hears no leader for this many ticks to twice as many less one starts an election; 2 to 100 (a failover waits for it)")
 	fs.DurationVar(&o.expireEvery, "expire-every", time.Second, "how often the leader ends leases that were not renewed")
 	fs.Uint64Var(&o.snapshotEvery, "snapshot-every", 0, "Raft entries applied between snapshots of the state machine (0: 10,000)")
 	fs.Uint64Var(&o.keepEntries, "keep-entries", 0, "entries before a snapshot kept in memory for a follower a little behind (0: 5,000)")
