@@ -72,7 +72,7 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.DurationVar(&o.expireEvery, "expire-every", time.Second, "how often the leader ends leases that were not renewed")
 	fs.Uint64Var(&o.snapshotEvery, "snapshot-every", 0, "Raft entries applied between snapshots of the state machine (0: 10,000)")
 	fs.Uint64Var(&o.keepEntries, "keep-entries", 0, "entries before a snapshot kept in memory for a follower a little behind (0: 5,000)")
-	fs.StringVar(&o.metrics, "metrics", "", "HTTP address for /metrics: call, commit and snapshot times; a loopback IP until TLS is built; empty: none")
+	fs.StringVar(&o.metrics, "metrics", "", "HTTP address for /metrics: call, commit and snapshot times, the Raft term and leadership, and how the replica was started; a loopback IP until TLS is built; empty: none")
 	return o
 }
 
@@ -229,6 +229,7 @@ func run(ctx context.Context, o options) int {
 	defer tr.Close()
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	reg.MustRegister(serverInfo(o))
 	m := newMetrics(reg)
 	n, err := raftnode.Start(raftnode.Config{
 		ID: o.id, Peers: ids, New: o.isNew, LogDir: logDir, StateDir: stateDir,
@@ -244,6 +245,8 @@ func run(ctx context.Context, o options) int {
 		}
 		return 1
 	}
+
+	registerRaftGauges(reg, n.Status)
 
 	unsafe := func(cause error) int { return marker.Exit(bootID, cause, os.Stderr) }
 	stop := func(status int) int { return stopReplica(n, status, unsafe, logf) }
