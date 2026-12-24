@@ -35,13 +35,18 @@ func TestCheckRefusesBadSettings(t *testing.T) {
 
 // A run is invalid for each reason alone, and valid with none. A run counts only if the
 // election check ran and found no election, and the server reported its Assign times:
-// without -metrics, against a server without the Raft gauges, or with no Assign answered
-// OK counted by the server in the window, it is invalid.
+// with an election or a change of leadership in the window, without -metrics, against a
+// server without the Raft gauges, with the check incomplete or in any state but done, or
+// with no Assign answered OK counted by the server in the window, it is invalid.
 func TestInvalidBecause(t *testing.T) {
 	times := map[string]loadgen.ServerSide{"Assign": {Count: 40}}
 	steady := &loadgen.ServerReport{RaftChecks: "done", Times: times, Gauges: map[string]loadgen.GaugeReading{"geodispatch_raft_term": {Start: 2, End: 2}}}
 	election := &loadgen.ServerReport{RaftChecks: "done", Times: times, Gauges: map[string]loadgen.GaugeReading{"geodispatch_raft_term": {Start: 2, End: 3}}}
 	notServed := &loadgen.ServerReport{RaftChecks: "not served", Times: times}
+	leaderChanged := &loadgen.ServerReport{RaftChecks: "done", Times: times, Gauges: map[string]loadgen.GaugeReading{
+		"geodispatch_raft_term": {Start: 2, End: 2}, "geodispatch_raft_is_leader": {Start: 1, End: 0}}}
+	incomplete := &loadgen.ServerReport{RaftChecks: "incomplete", Times: times, GaugeGaps: []string{"geodispatch_raft_term: 2 at the start, NaN at the end"}}
+	unknown := &loadgen.ServerReport{RaftChecks: "", Times: times}
 	noTimes := &loadgen.ServerReport{RaftChecks: "done", Times: map[string]loadgen.ServerSide{"UpdateVehicle": {Count: 40}}}
 	noneInWindow := &loadgen.ServerReport{RaftChecks: "done", Times: map[string]loadgen.ServerSide{"Assign": {}}}
 	rides := loadgen.RideReport{Vehicles: 2, FreeAtEnd: 2}
@@ -61,6 +66,9 @@ func TestInvalidBecause(t *testing.T) {
 		{"completes still running", steady, nil, false, rides, "completes still running"},
 		{"a vehicle not back", steady, nil, true, loadgen.RideReport{Vehicles: 2, FreeAtEnd: 1}, "1 of 2 vehicles free at the end"},
 		{"no -metrics", nil, nil, true, rides, "no -metrics: the election check did not run"},
+		{"the leadership changed", leaderChanged, nil, true, rides, "whether the server leads changed during the run"},
+		{"the check incomplete", incomplete, nil, true, rides, "the election check is incomplete"},
+		{"the check in no known state", unknown, nil, true, rides, `the election check's state is "", not done`},
 		{"no Raft gauges", notServed, nil, true, rides, "serves neither geodispatch_raft_term nor geodispatch_raft_is_leader: the election check did not run"},
 		{"no Assign times", noTimes, nil, true, rides, "the server reported no Assign times"},
 		{"no Assign in the window", noneInWindow, nil, true, rides, "the server reported no Assign times"},

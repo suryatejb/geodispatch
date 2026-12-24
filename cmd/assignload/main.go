@@ -292,8 +292,14 @@ func invalidBecause(server *loadgen.ServerReport, assign []string, completesEnde
 		out = append(out, "no -metrics: the election check did not run, and the server's own Assign times were not read")
 	} else {
 		out = append(out, server.Problems()...)
-		if server.RaftChecks == "not served" {
+		// The run counts only if the election check was done: any other state fails it.
+		switch server.RaftChecks {
+		case "done":
+		case "not served":
 			out = append(out, "the server serves neither geodispatch_raft_term nor geodispatch_raft_is_leader: the election check did not run")
+		case "incomplete": // Problems says so, and what was missing
+		default:
+			out = append(out, fmt.Sprintf("the election check's state is %q, not done: it did not run", server.RaftChecks))
 		}
 		if t, ok := server.Times["Assign"]; !ok || !(t.Count > 0) {
 			out = append(out, "the server reported no Assign times: none of its Assign calls answered OK was counted in the window")

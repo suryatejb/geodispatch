@@ -277,13 +277,14 @@ func TestMetricsServeTheRaftStateAndHowTheReplicaStarted(t *testing.T) {
 		r.start(t, "-new", "-metrics", addrs[i], "-snapshot-every", "50", "-keep-entries", "7")
 	}
 	c := rs[0].client(t)
-	update := func(v string) {
+	update := func(v string) uint64 { // the vehicle's version after it
 		res := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
 			return c.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: v, Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
 		})
 		if res.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK {
 			t.Fatalf("%s: %v", v, res)
 		}
+		return res.GetResult().GetVehicleVersion()
 	}
 	update("warm-up") // the group has a leader
 
@@ -299,7 +300,7 @@ func TestMetricsServeTheRaftStateAndHowTheReplicaStarted(t *testing.T) {
 		}
 		for k, want := range map[string]string{
 			"server": "assignd", "id": fmt.Sprint(i + 1), "tick": "20ms", "election_ticks": "50", "expire_every": "200ms",
-			"snapshot_every": "50", "keep_entries": "7", "faults": "none (built without faultinject)",
+			"snapshot_every": "50", "keep_entries": "7", "faults": wantFaults,
 		} {
 			if labels[k] != want {
 				t.Errorf("replica %d: server info %s=%q, want %q", i+1, k, labels[k], want)
@@ -345,17 +346,32 @@ func TestMetricsServeTheRaftStateAndHowTheReplicaStarted(t *testing.T) {
 	}
 	t.Logf("Raft gauges: %s", strings.Join(read, "; "))
 
+	// The watch's first read starts at once (from is now); the calls wait a second for it
+	// to be taken, so that it counts none of them, and the second read counts them all.
 	watch := loadgen.WatchServer("http://"+addrs[0]+"/metrics", time.Now())
+	time.Sleep(time.Second)
+	var v0 uint64
 	for i := range 5 {
-		update(fmt.Sprintf("v%d", i))
+		if version := update(fmt.Sprintf("v%d", i)); i == 0 {
+			v0 = version
+		}
+	}
+	// One assign, as a measured run makes, of the vehicle v0, registered just above.
+	req := &geov1.AssignRequest{VehicleId: "v0", ExpectedVersion: v0, RiderId: "r0", IdempotencyKey: "k0"}
+	if res := retry(t, func(ctx context.Context) (*geov1.AssignResponse, error) { return c.Assign(ctx, req) }); res.GetResult().GetCode() != geov1.ResultCode_RESULT_CODE_OK {
+		t.Fatalf("assign: %v", res)
 	}
 	time.Sleep(200 * time.Millisecond) // gRPC counts a call after its response is sent
 	report, err := watch()
 	if err != nil {
 		t.Fatalf("the load generator could not watch replica 1: %v", err)
 	}
-	if _, ok := report.Times["UpdateVehicle"]; report.RaftChecks != "done" || len(report.Problems()) != 0 || report.Info["id"] != "1" || !ok {
-		t.Fatalf("the load generator's watch of replica 1: raft_checks %q, problems %q, info %v, call times %v; want the check done, no problem, replica 1's info and its UpdateVehicle times",
+	// What a measured run needs of the server: the election check done, no problem, the
+	// replica's own description, and its times for the calls in the window, the Assign
+	// among them.
+	if report.RaftChecks != "done" || len(report.Problems()) != 0 || report.Info["id"] != "1" ||
+		report.Times["UpdateVehicle"].Count != 5 || report.Times["Assign"].Count != 1 {
+		t.Fatalf("the load generator's watch of replica 1: raft_checks %q, problems %q, info %v, call times %v; want the check done, no problem, replica 1's info, and 5 UpdateVehicle and 1 Assign counted",
 			report.RaftChecks, report.Problems(), report.Info, report.Times)
 	}
 }
