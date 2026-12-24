@@ -44,6 +44,40 @@ Each after automated checks, without my review.
   and from CI's samples (203 ms). The fourth review found that a follower's shortest
   wait is about `ElectionTicks`-2 ticks, not -1, by reading the code; the tables use it.
   Four full reviews and one final-diff review; the last left five nits for me.
+- **#44, a measured assignment run needs the election check** (10c7586), under the full
+  gate, as I set it in answer 2: a run is invalid without `-metrics`, when the server
+  serves no Raft gauges, when the check is incomplete or in any state but done, when the
+  term or the leadership changed, or when the server reported no Assign times. `assignd`
+  now serves the Raft term and leadership, and its server info. Two full reviews; the
+  second left six nits for me, with six from the first, listed in the pull request.
+- **#48, no local path in the Phase 0 runner's failed-run files** (8d2256f), under the
+  full gate. `bench/baseline.sh` named a failed run's log by its absolute path in
+  `runN.json.failed`, which a whole run copies into the repo; it now names it relative to
+  the evidence folder, and a whole run refuses to copy a staged file that names the
+  evidence folder. No committed file had such a path. A review of #47 found it. One full
+  review and two final-diff reviews; the last left three nits for me.
+
+### Open, for my decision
+
+- **#21, the Phase 1 failure test**: not mergeable by my rules. Its one extra final-diff
+  review found one should-fix item: the notes did not say that its two tests about
+  elections, at 10 ticks of their 20 ms tick, wait at least about 160 ms, under the
+  election timeout's rule against CI's slowest sync (203 ms). The AI tool answered it,
+  and the three nits, in a6f90bf, which no review may now cover; every planted fault was
+  caught on it (45 of 45, and the diagnostics' 35 of 35). CI on a6f90bf failed in that
+  very way: the lagging replica, leading, stepped down when its one follower's ticks
+  came up to 260 ms apart, and the read-back went to the other replica. It was not
+  rerun; the case is on issue #42.
+- **#29, batching**: still a draft. Its merge with #21's tree is made and tested in both
+  modes, on the AI tool's machine only; it is pushed once #21 is on main, as I set.
+- **#47, the Phase 1 measurement scripts and their rules**, written before any run. The
+  runs need #29's switch. Three full reviews: the first found two blockers (a run whose
+  script failed could still count, and runs that did not count were run again until
+  they passed), the second one (a local path in a run's status file, which a whole run
+  would have committed), the third none. The AI tool answered every finding but one,
+  which is mine to decide: a run counts with no latency bound, with 4,096 assigns in
+  flight and 8,000 vehicles, so that the server rather than the generator sets the
+  limit. That loosens what counts, so the last allowed review waits for my decision.
 
 ### Closed
 
@@ -56,8 +90,7 @@ Each after automated checks, without my review.
   the `internal/raftnode` tests on CI) and
   [#43](https://github.com/suryatejb/geodispatch/issues/43) (the largest-entry transport
   test, late or lost under load), as I asked: one for each open problem.
-- In review, not yet merged: #44 (a measured assignment run needs the
-  election check and the server's Assign times). The benchmark (#45) was split out of
+- The benchmark (#45) was split out of
   #40 so that the default is justified from a measurement from main. #45 merged first: the default in #40 is then justified from the benchmark run on main.
   An earlier plan put #40 first with a provisional justification; its review said that
   changed the order I set, and it went back.
@@ -87,3 +120,27 @@ Each is in the session log, with what the AI tool did about it.
   against my rule; it was deleted and saved again to the evidence folder through a script.
 - One planted-fault run for #45 did not start (the fault file was given by a relative
   path: "0 of 0 caught"); its folder is marked outdated, and the faults ran again.
+- To fit the block, #44's planted faults ran while #21's were still running, #44's pinned
+  to four CPUs of its own. The check after each run that nothing was left running then lists the
+  other run's test processes; each such folder's README says so.
+- #44 merged while #21's planted faults were running. Main then conflicted with #21 (one
+  flag's help text), so #21 needed a new merge commit, and its planted faults had to run
+  again on it: the first run was stopped part way, and its folder is marked outdated.
+  Merging #21 first, then #44, would have saved that hour.
+- One of #44's planted faults was wrong at first: it renamed a case of a switch, and the
+  new default branch still named the run invalid, with another reason. The test failed,
+  but not with the message expected, so the fault counted as not caught. The fault was
+  changed to delete the reason itself, and all 16 were run again.
+- In a known-bad run of `tools/assigntest.sh` for #47, the pattern used to kill one
+  replica also matched the shell running the cases, which ended it; that case's exit
+  status was not captured (its folder's README says so), and its message was.
+- One of #47's planted faults had its expected message quoted wrongly; the faults ran
+  again with it fixed (15 of 15), and the first folder is marked outdated. The second
+  run's summary was printed to the session, not saved; each fault's output is saved.
+- Two of #47's planted faults expected a message the code no longer gives, so its fifth
+  fault run caught 61 of 63; the two were fixed and run again on the same commit (2 of 2).
+- The final-diff reviewer for #48 was told to run nothing and ran one read-only search.
+- The summary of #48's first fault run was printed only to the session, not saved (its
+  README says so); later runs save it as they run. The second run's README said one fault
+  was caught by one case only, when two caught it; a correction is added to that README.
+- One more log time was written before the clock was read (12:45 for 12:38); corrected.
