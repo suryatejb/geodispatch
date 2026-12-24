@@ -11,7 +11,8 @@
 # bench/results/phase1 at the end, to be committed as they are, and writes the summary
 # there.
 #
-# Every run is made once per commit, never again. Before it starts, the script writes
+# Every run is made at most once per commit in its folder (once as a trial, once in the
+# records, which only a whole call makes), never again. Before it starts, the script writes
 # runN.status ("started; did not finish") in its folder, and after it, how
 # tools/assigntest.sh ended ("exit 0" if cleanly); the result, if there is one, goes
 # beside it as runN.json, whether it counts or not. A later call skips every run that has

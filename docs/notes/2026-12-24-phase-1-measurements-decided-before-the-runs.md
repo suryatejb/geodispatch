@@ -74,9 +74,9 @@ The AI tool's reasons for its size:
   for a stalled shard.
 - It is a p99, not a median, so a slow tail fails it as well as a slow middle.
 
-The AI tool proposed the limit after the two trial runs below had been seen (their
-latency is quoted here). The limit was not fitted to them: at the trials' latency, the
-rate without batching may not meet it at all.
+The AI tool proposed the limit after the two trial runs above had been seen (their
+latency is quoted below). The limit was not fitted to them: at the trials' latency, the
+rate without batching may not meet it at all (anticipated, not yet encountered).
 
 The latency is assignload's: from each assign's scheduled send time to its answer, so a
 backlog in the generator or the server counts (open loop).
@@ -110,12 +110,18 @@ A run counts only if (`bench/summarize_phase1.py`, tested in
 A setting is reported only if all three of its runs count. No setting is reported if the
 runs come from more than one commit, or from more than one machine set-up (the kernel,
 the CPU model, the CPU count or the memory, as each run recorded them): their medians
-would mix commits or machines. Every run is made once, never
-again at the same commit: `bench/phase1.sh` records how each ended before and after it
-runs, and a later call skips every recorded run. A run that left no result, was invalid,
+would mix commits or machines. Every run is made at most once per commit in its folder
+(once as a trial, and once in the records, which only a whole call makes), never again:
+`bench/phase1.sh` records how each ended before and after it runs, and a later call skips
+every run recorded in its folder. A run that left no result, was invalid,
 did not end cleanly or was cut off stays recorded as it is, and is listed in the summary
 with its reason and, if it has a result, the assigns per second and the assign p50 and
-p99 it measured, marked as not counted.
+p99 it measured, marked as not counted. A censored assign (sent and never answered, or
+never sent) is recorded with the time it had waited when the run gave up on it, so where
+a run has any, its p50 and p99 are lower bounds and are marked "≥". The counted runs of a
+setting that is not reported are listed with their p50 and p99 too. A setting not
+reported because the runs come from more than one commit or machine set-up says so, in
+its row and where the highest rate stops.
 
 ## What is reported
 
@@ -134,17 +140,20 @@ For each setting, the medians of its three runs:
   with what it measured, marked as not counted;
 - assign latency from its scheduled send time, p50, p99 and p99.9, as the generator saw
   it, and whether every run's p99 was under the limit. Every setting whose runs all
-  counted is in the table, under the limit or not, and each run that did not count is
-  listed with its assign p50 and p99, marked as not counted: together they are the whole
-  latency-versus-rate curve. The charts draw each mode's line up to the first rate where
+  counted is in the table, under the limit or not; each run that did not count is
+  listed with its assign p50 and p99, marked as not counted, and each counted run of a
+  setting not reported with its own: together they are the whole latency-versus-rate
+  curve. The charts draw each mode's line up to the first rate where
   a run did not count, and draw hollow the points at which a run's p99 was not under the
-  limit (a median can be under it while one run was over);
+  limit (a median can be under it while one run was over). Every point after the first
+  hollow one is above the figure too;
 - commit latency, p50 and p99, from the leader's own histogram: from the call's proposal
   to its result, so the wait to be taken, the commit by a quorum's log writes and syncs,
   and the apply;
 - snapshots taken by the leader, and their time, p50 and p99, from its histogram. The
-  summary gives the fewest and the most snapshots a counted run took, and names each
-  setting with a run that took none (it gives no snapshot time). Anticipated, not yet
+  summary gives the fewest and the most snapshots a run of a reported setting took, and
+  names each setting with a run that took none or reported no snapshot histogram (it
+  gives no snapshot time). Anticipated, not yet
   encountered: a run takes from a few snapshots (at 250 a second) to about 30 (at 2,000 a
   second without batching), and with batching, several commands may share one log entry,
   so a run at 250 a second may take none. With few snapshots, the p99 is in effect the

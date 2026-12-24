@@ -159,7 +159,7 @@ def summarize(results):
     out = {"settings": {}, "problems": [], "machine": "", "limits": LIMITS}
     notes, commits = set(), set()
     for setting in settings():
-        runs, problems = [], []
+        runs, counted, problems = [], [], []
         for run in range(1, RUNS + 1):
             path = os.path.join(results, setting, f"run{run}.json")
             status = read_status(path)
@@ -170,6 +170,7 @@ def summarize(results):
                 problem = run_problem(d, setting, run, status)
                 if not problem:
                     runs.append(figures(d))
+                    counted.append(run)
             except FileNotFoundError:
                 problem = "no result" + (f" ({status})" if status else "")
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
@@ -181,8 +182,7 @@ def summarize(results):
                 except (KeyError, TypeError, IndexError, ValueError, AttributeError):
                     pass
                 try:  # its latency too, so that the curve's end past the counted rates is not lost
-                    lat = d["assign"]["latency_from_scheduled"]
-                    problem += f"; assign p50 / p99 {lat['p50_ms']:.2f} / {lat['p99_ms']:.2f} ms, not counted"
+                    problem += "; " + not_counted_latency(d["assign"])
                 except (KeyError, TypeError, IndexError, ValueError, AttributeError):
                     pass
                 problems.append(f"{setting} run {run}: {problem}")
@@ -190,18 +190,23 @@ def summarize(results):
                 notes.add(note_machine(d["config"].get("note", "")))
                 commits.add(d["git_commit"])
         out["problems"] += problems
+        # Every counted run's latency, by its number, so that a setting not reported still
+        # gives the latency of the runs it counted.
+        counted_runs = [{"run": n, "assign_p50_ms": r["assign_p50_ms"], "assign_p99_ms": r["assign_p99_ms"]}
+                        for n, r in zip(counted, runs)]
         if problems:
-            out["settings"][setting] = {"reported": False}
+            out["settings"][setting] = {"reported": False, "why": "a run did not count", "counted_runs": counted_runs}
             continue
         med = {k: statistics.median(r[k] for r in runs) for k in runs[0]
                if k != "lower_bounds" and all(r[k] is not None for r in runs)}
         # A median that may rest on a lower bound is marked as one.
         med["lower_bounds"] = sorted({k for r in runs for k in r["lower_bounds"]})
-        out["settings"][setting] = {"reported": True, "median": med, "runs": runs}
+        out["settings"][setting] = {"reported": True, "median": med, "runs": runs, "counted_runs": counted_runs}
     if len(commits) > 1:
         out["problems"].append(f"the runs come from more than one commit: {sorted(commits)}")
         for v in out["settings"].values():
             v["reported"] = False
+            v.setdefault("why", "the runs come from more than one commit")
     # Where the runs ran, as each recorded it (the replicas' and the generator's CPUs, the
     # kernel, the CPU model and the memory). Runs from more than one machine set-up (after
     # a kernel update between two calls, say) can't share a median or a machine line.
@@ -210,6 +215,7 @@ def summarize(results):
         out["problems"].append(f"the runs come from more than one machine set-up: {machines}")
         for v in out["settings"].values():
             v["reported"] = False
+            v.setdefault("why", "the runs come from more than one machine set-up")
     out["machine"] = "; ".join(machines)
     out["commits"] = sorted(commits)
     # The highest rate at which every run counts and has its assign p99 under the latency
@@ -220,7 +226,7 @@ def summarize(results):
         for rate in RATES:
             v = out["settings"][f"batch-{mode}-{rate}"]
             if not v["reported"]:
-                stopped = (rate, "a run did not count")
+                stopped = (rate, v["why"])
                 break
             if any(over_latency_limit(r) for r in v["runs"]):
                 stopped = (rate, f"a run's assign p99 was not under {LATENCY_P99_LIMIT_MS} ms")
@@ -241,6 +247,23 @@ def summarize(results):
     out["no_snapshot"] = [name for name, v in out["settings"].items()
                           if v["reported"] and any(r["snapshots"] == 0 for r in v["runs"])]
     return out
+
+
+def not_counted_latency(a):
+    """The assign p50 and p99 of a run that did not count, from its result's "assign" part,
+    marked as not counted. A censored assign (sent and never answered, or never sent) is
+    recorded with the time it had waited when the run gave up on it, and a value past the
+    histogram at its top, so with either the quantiles are only lower bounds ("≥")."""
+    lat = a["latency_from_scheduled"]
+    censored, beyond = a.get("censored", 0), a.get("values_beyond_histogram", 0)
+    errors = sum(a.get("errors", {}).values())
+    pre = "≥ " if censored or beyond else ""
+    text = f"assign p50 / p99 {pre}{lat['p50_ms']:.2f} / {pre}{lat['p99_ms']:.2f} ms, not counted"
+    parts = [f"{n} {what}" for n, what in ((censored, "censored"), (errors, "answered with an error"),
+                                           (beyond, "past the histogram")) if n]
+    if pre:
+        parts.append("so these are lower bounds")
+    return text + (f" ({', '.join(parts)})" if parts else "")
 
 
 def over_latency_limit(r):
@@ -299,7 +322,8 @@ def throughput_caption(s):
     return (f"The throughput figure is the highest rate at which every run counts and every run's assign p99 is "
             f"under {limit:g} ms, a provisional limit the AI tool proposed (the outline sets none), at that rate and "
             f"every lower one: batching on, {throughput(s, 'on')}; batching off, {throughput(s, 'off')}. A hollow "
-            "point is a rate at which a run's p99 was not under the limit: drawn, but above the figure.")
+            "point is a rate at which a run's p99 was not under the limit: drawn, but above the figure, as is every "
+            "point after the first hollow one.")
 
 
 def ms(m, key, digits=2):
@@ -312,22 +336,25 @@ def markdown(s):
              "Assign latency is the generator's, over the 60 s window; commit and snapshot times are the leader's "
              "own histograms (bucket estimates; \"≥\" marks a lower bound), from the end of the warm-up until the "
              "generator's last read, after its drain.", "",
-             "Snapshots taken per counted run: " + (f"{s['snapshot_counts'][0]:g} to {s['snapshot_counts'][1]:g}"
-                                                    if s["snapshot_counts"] else "none counted")
-             + (f". A run took no snapshot, so gave no snapshot time, in: {', '.join(s['no_snapshot'])}" if s["no_snapshot"] else "")
+             "Snapshots taken per run of a reported setting: " + (f"{s['snapshot_counts'][0]:g} to {s['snapshot_counts'][1]:g}"
+                                                                  if s["snapshot_counts"] else "none reported")
+             + (f". A run took no snapshot (or reported no snapshot histogram), so gave no snapshot time, in: "
+                f"{', '.join(s['no_snapshot'])}" if s["no_snapshot"] else "")
              + ". With few snapshots in a run, its snapshot p99 is in effect the slowest one's bucket.", "",
              f"Commit: {', '.join(s['commits']) or 'none counted'}", "",
              f"Limits: {s['limits']}", "",
              f"Where they ran: {s['machine'] or 'not recorded'}", "",
              f"Latency limit (provisional; the outline sets none): in every run, the generator's assign p99 under "
              f"{s['latency_p99_limit_ms']} ms. The throughput figure and the target keep to it. The table gives every "
-             "setting that counted, under the limit or not, and the list of runs that did not count gives each one's "
-             "latency, marked as not counted: together they are the whole latency-versus-rate curve.", "",
+             "setting that counted, under the limit or not; the problems below give the latency of each run that did "
+             "not count, marked as not counted (\"≥\" where censored assigns make it a lower bound), and the list "
+             "after them the latency of each counted run of a setting not reported: together they are the whole "
+             "latency-versus-rate curve.", "",
              f"| Setting | OK assigns/s | assign p50 / p99 / p99.9 (ms) | every run's assign p99 under {s['latency_p99_limit_ms']} ms | commit p50 / p99 (ms) | snapshots, p50 / p99 (ms) |",
              "|---|---|---|---|---|---|"]
     for name, v in s["settings"].items():
         if not v["reported"]:
-            lines.append(f"| {name} | not reported: a run did not count | | | | |")
+            lines.append(f"| {name} | not reported: {v['why']} | | | | |")
             continue
         m = v["median"]
         snap = f"{m['snapshots']:.0f}, {ms(m, 'snapshot_p50_ms', 1)} / {ms(m, 'snapshot_p99_ms', 1)}" if "snapshot_p50_ms" in m else f"{m['snapshots']:.0f}"
@@ -340,7 +367,12 @@ def markdown(s):
               f"and its assign p99 under {s['latency_p99_limit_ms']} ms): "
               + {True: "met", False: "not met", None: "not reported"}[s["target"]], ""]
     if s["problems"]:
-        lines += ["Runs that did not count:", ""] + [f"- {p}" for p in s["problems"]] + [""]
+        lines += ["Problems (runs that did not count, and why settings are not reported):", ""] + [f"- {p}" for p in s["problems"]] + [""]
+    kept = [f"- {name} run {r['run']}: assign p50 / p99 {r['assign_p50_ms']:.2f} / {r['assign_p99_ms']:.2f} ms, "
+            "counted; the setting is not reported" for name, v in s["settings"].items() if not v["reported"]
+            for r in v.get("counted_runs", [])]
+    if kept:
+        lines += ["Counted runs of settings not reported (their latency, so that the latency-versus-rate curve is whole):", ""] + kept + [""]
     return "\n".join(lines)
 
 

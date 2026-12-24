@@ -116,6 +116,22 @@ s=$(run whole)
   [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | sed -n '9,16p' | sort -u)" = " run 2 (" ]
 verdict "a whole run takes the settings in rounds, copies every result and status into the repo, and the summary finds no problem" $? whole
 git checkout -q -- . && git clean -qfd bench/results
+# A second whole call at the same commit: every run is in the records, so none is run again.
+s=$(run whole-again)
+[ "$s" = 0 ] && [ "$(ran whole-again)" = 0 ] && [ "$(grep -c 'recorded before (exit 0); not run again' "$work/whole-again.txt")" = 24 ]
+verdict "a whole call runs none again of the runs a whole call recorded before" $? whole-again
+git checkout -q -- . && git clean -qfd bench/results
+
+ev="$work/ev-whole-cut"
+# A whole call that was cut off left "started; did not finish" in the records: the next
+# whole call does not run that run again, and it does not count.
+mkdir -p "$ev/phase1-results/$(git rev-parse HEAD | cut -c1-12)/batch-on-250"
+echo "started; did not finish" > "$ev/phase1-results/$(git rev-parse HEAD | cut -c1-12)/batch-on-250/run1.status"
+s=$(run whole-cut)
+[ "$s" = 1 ] && [ "$(ran whole-cut)" = 23 ] && grep -q 'batch-on-250 run 1: recorded before (started; did not finish); not run again' "$work/whole-cut.txt" &&
+  grep -q 'did not count: batch-on-250 run 1' "$work/whole-cut.txt"
+verdict "a whole call does not run again a run that a cut-off whole call left in the records" $? whole-cut
+git checkout -q -- . && git clean -qfd bench/results
 
 ev="$work/ev-invalid"
 # A run that is invalid does not count; the script says so and fails.

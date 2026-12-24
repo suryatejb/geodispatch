@@ -217,6 +217,33 @@ class Summary(unittest.TestCase):
         self.assertFalse(any(v["reported"] for v in s["settings"].values()))
         self.assertIsNone(s["target"])
         self.assertEqual(s["highest_rate"], {"on": None, "off": None})
+        # Each row and the stop say why, though every run counted.
+        self.assertEqual(s["stopped_at"]["on"], (250, "the runs come from more than one machine set-up"))
+        self.assertIn("| batch-on-250 | not reported: the runs come from more than one machine set-up |", p1.markdown(s))
+
+    def test_the_counted_runs_of_a_setting_not_reported_keep_their_latency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            runs[("batch-off-1000", 2)]["valid"] = False
+            runs[("batch-off-1000", 3)]["assign"]["latency_from_scheduled"].update(p50_ms=40.0, p99_ms=90.0)
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        v = s["settings"]["batch-off-1000"]
+        self.assertFalse(v["reported"])
+        self.assertEqual([r["run"] for r in v["counted_runs"]], [1, 3])
+        md = p1.markdown(s)
+        self.assertIn("- batch-off-1000 run 1: assign p50 / p99 2.00 / 6.00 ms, counted; the setting is not reported", md)
+        self.assertIn("- batch-off-1000 run 3: assign p50 / p99 40.00 / 90.00 ms, counted; the setting is not reported", md)
+        self.assertNotIn("batch-off-500 run 1: assign p50 / p99", md)  # reported settings are in the table
+
+    def test_a_not_counted_latency_without_censored_assigns_is_not_a_lower_bound(self):
+        a = {"latency_from_scheduled": {"p50_ms": 2.0, "p99_ms": 6.0}, "censored": 0, "errors": {}}
+        self.assertEqual(p1.not_counted_latency(a), "assign p50 / p99 2.00 / 6.00 ms, not counted")
+        a["values_beyond_histogram"] = 3
+        self.assertEqual(p1.not_counted_latency(a), "assign p50 / p99 ≥ 2.00 / ≥ 6.00 ms, not counted "
+                                                    "(3 past the histogram, so these are lower bounds)")
+        a["values_beyond_histogram"], a["errors"] = 0, {"Unavailable": 4}
+        self.assertEqual(p1.not_counted_latency(a), "assign p50 / p99 2.00 / 6.00 ms, not counted (4 answered with an error)")
 
     def test_the_snapshot_counts_are_the_runs_own(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -229,7 +256,8 @@ class Summary(unittest.TestCase):
         self.assertEqual(s["snapshot_counts"], [0, 31])
         self.assertEqual(s["no_snapshot"], ["batch-on-250"])
         md = p1.markdown(s)
-        self.assertIn("Snapshots taken per counted run: 0 to 31. A run took no snapshot, so gave no snapshot time, in: batch-on-250.", md)
+        self.assertIn("Snapshots taken per run of a reported setting: 0 to 31. A run took no snapshot (or reported no "
+                      "snapshot histogram), so gave no snapshot time, in: batch-on-250.", md)
         self.assertNotIn("about 30", md)
 
     def test_the_throughput_caption_states_the_figure_and_the_limit(self):
@@ -263,9 +291,12 @@ class Summary(unittest.TestCase):
         self.assertIn("batching off: 500 assigns/s", p1.markdown(s))
         # What a run that did not count measured is listed, its latency too, marked as not
         # counted: the end of the latency-versus-rate curve.
+        # Its latency is a lower bound: censored assigns count only the time until the run
+        # gave up on them.
         self.assertIn("batch-off-1000 run 2: the run is invalid: ['in-flight bound reached']; "
                       "500.0 assigns/s answered OK in the window, not counted; "
-                      "assign p50 / p99 2.00 / 6.00 ms, not counted", s["problems"])
+                      "assign p50 / p99 ≥ 2.00 / ≥ 6.00 ms, not counted (10000 censored, 20000 answered with an error, "
+                      "so these are lower bounds)", s["problems"])
         self.assertIn("batch-on-250 run 1: tools/assigntest.sh did not end cleanly: exit 1; "
                       "250.0 assigns/s answered OK in the window, not counted; "
                       "assign p50 / p99 2.00 / 6.00 ms, not counted", s["problems"])
