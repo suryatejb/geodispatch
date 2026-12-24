@@ -7,6 +7,9 @@
 // filtered subsets (-run) in which most packages match nothing. A package whose TestMain
 // returns without calling m.Run therefore isn't caught here; none of ours has a TestMain.
 //
+// A test's log line whose text starts with "report: " is printed whether the test
+// passes or not, so that a test can show what it measured on a CI runner.
+//
 //	go test -json ./... | go run ./tools/testgate
 package main
 
@@ -16,9 +19,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 )
+
+// reportLine is a test's log line (t.Logf: indented, then file:line) that starts with
+// "report: ".
+var reportLine = regexp.MustCompile(`^\s+[A-Za-z0-9_]+\.go:[0-9]+: report: `)
 
 // event is the part of a "go test -json" line that the gate needs.
 type event struct {
@@ -39,7 +47,8 @@ func (r result) ok() bool {
 	return len(r.failed) == 0 && len(r.skipped) == 0 && r.passed > 0
 }
 
-// check reads events from in, and writes the output of everything that failed to out.
+// check reads events from in, and writes to out the report lines as they come and the
+// output of everything that failed.
 func check(in io.Reader, out io.Writer) (result, error) {
 	var r result
 	logs := map[string]*strings.Builder{}
@@ -63,6 +72,11 @@ func check(in io.Reader, out io.Writer) (result, error) {
 				logs[name] = &strings.Builder{}
 			}
 			logs[name].WriteString(e.Output)
+			if reportLine.MatchString(e.Output) {
+				if _, err := io.WriteString(out, name+":"+e.Output); err != nil {
+					return r, err
+				}
+			}
 		case "pass":
 			if e.Test != "" {
 				r.passed++

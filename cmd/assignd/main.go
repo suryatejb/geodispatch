@@ -309,8 +309,26 @@ func run(ctx context.Context, o options) int {
 	apiSrv.Stop()
 	raftSrv.Stop()
 	status = stop(status)
+	fmt.Printf("assignd: stalls: %s\n", stallsLine(n.Stalls()))
 	fmt.Println("assignd: stopped")
 	return status
+}
+
+// stallsLine says how long the replica went without a tick, and without a message of
+// one term from each other replica, at the longest (raftnode.Stalls), on one line: the
+// tests report it.
+func stallsLine(s raftnode.Stalls) string {
+	from := make([]uint64, 0, len(s.From))
+	for id := range s.From {
+		from = append(from, id)
+	}
+	sort.Slice(from, func(i, j int) bool { return from[i] < from[j] })
+	var b strings.Builder
+	fmt.Fprintf(&b, "the longest gap between two ticks %v", s.Tick.Round(time.Millisecond))
+	for _, id := range from {
+		fmt.Fprintf(&b, "; between two messages from replica %d %v", id, s.From[id].Round(time.Millisecond))
+	}
+	return b.String()
 }
 
 // stopper is the part of raftnode.Node that stopping it uses.
