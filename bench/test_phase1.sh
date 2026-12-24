@@ -27,6 +27,10 @@ if [ -n "${FAKE_KILL_RUNNER:-}" ] && [[ "$1" == "phase1-$FAKE_KILL_RUNNER-"* ]];
   kill -9 "$PPID"
   exit 1
 fi
+if [ -n "${ASSIGNTEST_BIN_DIR:-}" ]; then
+  echo "fake assigntest.sh: ASSIGNTEST_BIN_DIR reached me" >&2
+  exit 1
+fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 - "$root" "$GEODISPATCH_EVIDENCE" "${SERVER_FLAGS:-}" "$@" <<'PY'
 import json, os, subprocess, sys
@@ -52,7 +56,7 @@ d = {"valid": valid, "invalid_because": [] if valid else ["planted"], "git_commi
      "config": {"assign_rate_per_sec": rate, "duration": v["-duration"], "warmup": v["-warmup"],
                 "vehicles": int(v["-vehicles"]), "max_in_flight": int(v["-max-in-flight"]),
                 "arrivals": v["-arrivals"], "seed": int(v["-seed"]),
-                "note": "fake replicas; replica data directories on ext2/ext3 (stat -f); fake; leader: replica 1; extra"},
+                "note": "fake replicas; replica data directories on ext4 (findmnt); fake; leader: replica 1; extra"},
      "server": {"info": {"server": "assignd", "git_commit": c, "faults": "none (built without faultinject)",
                          "batch": sflags[0].split("=")[1], "tick": "100ms", "election_ticks": "10",
                          "expire_every": "1s", "snapshot_every": "0", "keep_entries": "0",
@@ -102,8 +106,10 @@ ev="$work/ev-whole"
 s=$(run whole)
 [ "$s" = 0 ] && [ "$(staged)" = 24 ] && [ "$(find bench/results/phase1 -name 'run*.json' | wc -l)" = 24 ] &&
   [ "$(find bench/results/phase1 -name 'run*.status' | wc -l)" = 24 ] && ! grep -rqF "$work" bench/results/phase1 &&
-  python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if not s["problems"] and s["target"] is True and s["highest_rate"] == {"on": 2000, "off": 2000} else 1)' bench/results/phase1/summary.json
-verdict "a whole run copies every result and status into the repo, and the summary finds no problem" $? whole
+  python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if not s["problems"] and s["target"] is True and s["highest_rate"] == {"on": 2000, "off": 2000} else 1)' bench/results/phase1/summary.json &&
+  [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | head -8 | sort -u)" = " run 1 (" ] &&
+  [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | sed -n '9,16p' | sort -u)" = " run 2 (" ]
+verdict "a whole run takes the settings in rounds, copies every result and status into the repo, and the summary finds no problem" $? whole
 git checkout -q -- . && git clean -qfd bench/results
 
 ev="$work/ev-invalid"
@@ -122,7 +128,8 @@ verdict "a run that did not count is not run again" $? invalid-again
 ev="$work/ev-none"
 # A run that leaves no result fails the script, and is not retried.
 s=$(FAKE_NO_RESULT=batch-on-2000 run none batch-on-2000)
-[ "$s" = 1 ] && [ "$(grep -c 'left no result' "$work/none.txt")" = 3 ] && ! grep -rqF "$work" "$ev/phase1-results"
+[ "$s" = 1 ] && [ "$(grep -c 'left no result' "$work/none.txt")" = 3 ] && ! grep -rqF "$work" "$ev/phase1-results" &&
+  grep -q 'see [0-9-]*/phase1-[0-9TZ]*/batch-on-2000-run1.out in the evidence folder' "$ev"/phase1-results/*/batch-on-2000/run1.status
 verdict "a run that leaves no result is recorded as failed, without a local path" $? none
 s=$(run none-again batch-on-2000)
 [ "$s" = 1 ] && [ "$(ran none-again)" = 0 ] && [ "$(grep -c 'recorded before (exit 1, no result' "$work/none-again.txt")" = 3 ]
@@ -189,14 +196,26 @@ verdict "a commit that is not on main is refused" $? branch
 git reset -q --hard "$fake"
 
 ev="$work/ev-lock"
-# A second call beside a running one is refused.
-mkdir -p "$ev/phase1-results"
-exec 8> "$ev/phase1-results/${fake:0:12}.lock"
+# A second call beside a running one is refused, whatever commit the first runs.
+mkdir -p "$ev"
+exec 8> "$ev/phase1.lock"
 flock -n 8
 s=$(run lock batch-on-250)
 exec 8>&-
-[ "$s" = 1 ] && grep -q 'another call is running for this commit' "$work/lock.txt" && [ "$(ran lock)" = 0 ]
+[ "$s" = 1 ] && grep -q 'another call is running' "$work/lock.txt" && [ "$(ran lock)" = 0 ]
 verdict "a second call beside a running one is refused" $? lock
+
+ev="$work/ev-bindir"
+# Prebuilt binaries are for tools/test_assigntest.sh only: phase1.sh does not pass them on.
+s=$(ASSIGNTEST_BIN_DIR=/nonexistent run bindir batch-on-250)
+[ "$s" = 0 ] && ! grep -q 'reached me' "$ev"/*/phase1-*/*.out
+verdict "ASSIGNTEST_BIN_DIR does not reach the runs" $? bindir
+
+ev="$work/ev-noprefix"
+# A prefix that names no setting is refused.
+s=$(run noprefix batch-sideways)
+[ "$s" = 1 ] && grep -q 'no setting starts with: batch-sideways' "$work/noprefix.txt"
+verdict "a prefix that names no setting is refused" $? noprefix
 
 ev="$work/ev-other"
 # A result built from another commit stops the runs, and does not count.

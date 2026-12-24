@@ -12,22 +12,26 @@
 #                         from there instead of building them (bench/phase1.sh unsets it)
 #
 # The three replicas start together with -new, each with its own data directory (under
-# TMPDIR, else /tmp; the script accepts only an ext4 disk there, "ext2/ext3" to stat -f,
-# since a tmpfs or a Windows drive would give other sync costs, and records it in the
+# TMPDIR, else /tmp; the script accepts only an ext4 file system there, as findmnt names
+# it, since a tmpfs or a Windows drive would give other sync costs, and records it in the
 # result's note), its own tmpfs marker directory and -metrics, on 127.0.0.1 ports below
-# the ephemeral range. Once one of them serves geodispatch_raft_is_leader 1, assignload
-# runs against that one, and reads its metrics. The note also records the kernel, the CPU
-# model and the memory. -duration must be whole seconds; the generator gets two minutes
-# for its vehicles, the run, its 15 s wait for the completes, its final read of the
-# metrics, and a minute for its files; the replicas 45 s more than that.
+# the ephemeral range. Once one of them serves geodispatch_raft_is_leader 1, the script
+# checks that every replica's server info names its own CPU list, GOMAXPROCS 2 and the
+# same settings, then assignload runs against the leader, and reads its metrics. The note
+# also records the kernel, the CPU model and the memory. -duration must be whole seconds;
+# the generator gets two minutes for its vehicles, the run, its 15 s drain, its 15 s wait
+# for the completes, its final read of the metrics, and a minute for its files; the
+# replicas 45 s more than that.
 #
 # Exit status: the generator's (3 means an invalid run), or 1 if a replica was not running
 # at the end or did not stop cleanly, or no leader was found within 15 s (or every replica
-# had stopped), 2 if a flag is wrong or the data directories would not be on ext4. Each replica's
+# had stopped), or a replica's server info was not as started; 2 if an argument or a flag
+# is wrong or the data directories would not be on ext4. Each replica's
 # output is saved beside the result, as <result>-replica<N>.log.
 set -euo pipefail
 
-label="${1:?usage: assigntest.sh <label> -duration <N>s [assignload flags...]}"
+[ $# -gt 0 ] || { echo "usage: assigntest.sh <label> -duration <N>s [assignload flags...]" >&2; exit 2; }
+label="$1"
 shift
 seconds=""
 args=("$@")
@@ -41,7 +45,7 @@ for i in "${!args[@]}"; do
   seconds="${BASH_REMATCH[1]}"
 done
 [ -n "$seconds" ] || { echo "assigntest.sh: give -duration <N>s" >&2; exit 2; }
-loadgen_limit=$((120 + seconds + 1 + 15 + 60))
+loadgen_limit=$((120 + seconds + 1 + 15 + 15 + 60))
 replica_limit=$((loadgen_limit + 45))
 
 read -r -a cpus <<< "${REPLICA_CPUS:-0-1 2-3 4-5}"
@@ -64,9 +68,9 @@ cleanup() {
 }
 trap cleanup EXIT
 work="$(mktemp -d)"
-fs="$(stat -f -c %T "$work")"
-if [ "$fs" != "ext2/ext3" ]; then
-  echo "assigntest.sh: the data directories would be on $fs, not an ext4 disk (ext2/ext3), so syncs would cost something else; set TMPDIR to a directory on the Linux disk" >&2
+fs="$(findmnt -no FSTYPE -T "$work")"
+if [ "$fs" != ext4 ]; then
+  echo "assigntest.sh: the data directories would be on $fs, not ext4, so syncs would cost something else; set TMPDIR to a directory on the Linux disk" >&2
   exit 2
 fi
 shm="$(mktemp -d /dev/shm/geodispatch-assigntest.XXXXXX)"
@@ -134,9 +138,34 @@ if [ -z "$target" ]; then
 fi
 echo "assigntest.sh: replica $leader leads; assignload runs against $target"
 
+# Every replica as started: its own CPU list, GOMAXPROCS 2, and the same settings as the
+# others (every server info label but id and cpus), from its own metrics.
+urls=()
+for id in 1 2 3; do
+  urls+=("http://$(grep -m1 '^assignd: id=' "$work/replica$id.out" | grep -o 'metrics=[0-9.:]*' | cut -d= -f2)/metrics")
+done
+if ! python3 - "${cpus[@]}" "${urls[@]}" <<'PY'
+import re, sys, urllib.request
+cpus, urls = sys.argv[1:4], sys.argv[4:7]
+infos = []
+for i, url in enumerate(urls):
+    text = urllib.request.urlopen(url, timeout=5).read().decode()
+    m = re.search(r"^geodispatch_server_info\{(.*)\} ", text, re.M)
+    info = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1))) if m else {}
+    if info.get("cpus") != cpus[i] or info.get("gomaxprocs") != "2":
+        sys.exit(f"assigntest.sh: replica {i + 1} reports CPUs {info.get('cpus')!r} and GOMAXPROCS {info.get('gomaxprocs')!r}, not {cpus[i]!r} and '2'")
+    infos.append({k: v for k, v in info.items() if k not in ("id", "cpus")})
+for i, info in enumerate(infos[1:], 2):
+    if info != infos[0]:
+        sys.exit(f"assigntest.sh: replica {i}'s settings differ from replica 1's: {sorted(set(info.items()) ^ set(infos[0].items()))}")
+PY
+then
+  exit 1
+fi
+
 # The machine's part first; summarize_phase1.py keeps what comes before "; leader:".
 machine="kernel $(uname -r), $(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1), $(nproc --all) CPUs, $(awk '/MemTotal/ {printf "%.1f GiB", $2 / 1048576}' /proc/meminfo) of memory"
-note="three assignd replicas on CPUs ${cpus[*]}, assignload on CPUs $loadgen_cpus (taskset); replica data directories on $fs (stat -f); $machine; leader: replica $leader; extra assignd flags: '${SERVER_FLAGS:-}'"
+note="three assignd replicas on CPUs ${cpus[*]}, assignload on CPUs $loadgen_cpus (taskset); replica data directories on $fs (findmnt); $machine; leader: replica $leader; extra assignd flags: '${SERVER_FLAGS:-}'"
 status=0
 timeout "$loadgen_limit" taskset -c "$loadgen_cpus" "$work/assignload" -target "$target" -metrics "http://$metrics/metrics" \
   -label "$label" -note "$note" "$@" | tee "$work/assignload.out" || status=${PIPESTATUS[0]}
@@ -149,7 +178,7 @@ for id in 1 2 3; do
     echo "assigntest.sh: replica $id was not running at the end of the run (exit status $s)" >&2
     replica_status=1
   else
-    kill -TERM "$p"
+    kill -TERM "$p" 2>/dev/null || true
     wait "$p" || s=$?
     if [ "$s" != 0 ]; then
       echo "assigntest.sh: replica $id did not stop cleanly (exit status $s)" >&2

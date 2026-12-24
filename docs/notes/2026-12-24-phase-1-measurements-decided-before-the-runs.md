@@ -1,7 +1,8 @@
 # Phase 1 measurements, decided before the runs (2026-12-24)
 
-An AI tool chose these settings and rules, wrote the scripts and these notes, and ran
-nothing yet with them; I have not reviewed them. They are written down before the runs,
+An AI tool chose these settings and rules, wrote the scripts and these notes, and made no
+measurement with them yet; it ran only two trial runs of `tools/assigntest.sh` to check
+the script, described below. I have not reviewed any of it. They are written down before the runs,
 as Phase 0's were, so that the results can't shape the rules.
 
 The outline's Phase 1 asks to measure commit latency with and without batching,
@@ -14,22 +15,24 @@ assignments per second, and snapshot time. The target is 500 assignments per sec
   (`tools/assigntest.sh`, given those CPUs by `bench/phase1.sh`). Each replica's log is
   on the Linux file system of WSL 2, an ext4 virtual disk on the laptop's NVMe SSD, and it
   syncs every write. `tools/assigntest.sh` accepts only that kind of disk for the data
-  directories (`ext2/ext3`, as `stat -f` names ext4), since a tmpfs or a Windows drive
-  would give other sync costs, and records it in each result's note, with the kernel,
-  the CPU model and the memory. Nothing else heavy should run during the measurements;
+  directories (`ext4`, as `findmnt` names it), since a tmpfs or a Windows drive would
+  give other sync costs, and records it in each result's note, with the kernel, the CPU
+  model and the memory. Before the generator starts, it checks that every replica's
+  server info names its own CPU list, GOMAXPROCS 2 and the same settings as the others.
+  The CPUs are WSL 2's virtual CPUs, so two of them may share a physical core. Nothing else heavy should run during the measurements;
   the script does not check that, but it logs the load average before each run.
 - The replicas run at the production settings: a 100 ms tick, an election timeout of 10
   ticks, a snapshot every 10,000 entries and 5,000 entries kept. Only `-batch` changes.
   That switch comes with the batching pull request (#29), not yet on main, so the runs
   wait for it; the scripts and these rules come first, so that they are fixed before
   any number is seen. The runs are made only from main: `bench/phase1.sh` refuses a
-  commit that origin/main does not contain, and holds a lock so that no second call runs
-  beside it.
+  commit that origin/main does not contain, and holds a lock, one per machine, so that
+  no second call runs beside it.
 - assignload sends assigns at 250, 500, 1,000 and 2,000 per second, evenly spaced, to
   the leader, over 8,000 vehicles, with at most 4,096 in flight. Each assign answered OK
   is followed by its ride's complete, so each ride is two commands to the group.
-- Those two limits are set so that the generator is not what stops a run. Two trial
-  runs of `tools/assigntest.sh`, built from this pull request's branch (main's `assignd`
+- Those two limits are set so that the generator is not what stops a run. The AI tool
+  ran two trial runs of `tools/assigntest.sh`, built from this pull request's branch (main's `assignd`
   and `assignload`, without batching), at 200 assigns per second for 20 s, while other
   tests ran on the same laptop, answered in 0.89 s and 0.83 s at the median (p90 0.97 s
   and 0.89 s). They are checks of the script, not measurements; their output is in my
@@ -93,7 +96,8 @@ For each setting, the medians of its three runs:
   to its result, so the wait to be taken, the commit by a quorum's log writes and syncs,
   and the apply;
 - snapshots taken by the leader, and their time, p50 and p99, from its histogram. A run
-  takes only a few snapshots, so the p99 is in effect the slowest one's bucket.
+  takes from a few snapshots (at 250 a second) to about 30 (at 2,000 a second without
+  batching), so the p99 is in effect the slowest one's bucket.
 
 The server's histograms cover more than the 60 s window: from the end of the warm-up
 until the generator's last read, after its drain and the rides' completes.
@@ -101,6 +105,9 @@ until the generator's last read, after its drain and the rides' completes.
 The target is met if, with batching on at 500 assigns per second, every one of the three
 runs has at least 99% of them answered OK in the window (495 a second). Batching off is
 compared at each rate, by the same figures; there is no pass or fail for the comparison.
+The target and the highest rate are separate rules: the target can be met while a lower
+rate did not count (the highest rate is then "none of the rates" or lower), and the
+summary prints both as they come out.
 
 The histograms' quantiles are bucket estimates: the summary gives the estimate, and the
 result files keep the bounds of the bucket each quantile falls in. A quantile past the

@@ -45,7 +45,7 @@ were written down before the runs, in
 
 | File | What it is |
 |---|---|
-| `phase1.sh` | Runs every setting, three times each, in rounds (in WSL or Linux), each against a fresh group started by `tools/assigntest.sh`. Each run is made once per commit and recorded however it ends (`runN.status`), never run again; a whole run copies every result and status into `results/phase1` and writes the summary there |
+| `phase1.sh` | Runs every setting, three times each, in rounds (in WSL), each against a fresh group started by `tools/assigntest.sh`. Each run is made once per commit and recorded however it ends (`runN.status`), never run again; a whole run copies every result and status into `results/phase1` and writes the summary there |
 | `summarize_phase1.py` | The settings, the checks a run must pass to count, and the summary: medians of three runs per setting, and whether the 500 assigns/s target was met |
 | `test_summarize_phase1.py` | Tests of those checks and the summary on made-up results, run in CI |
 | `test_phase1.sh` | Tests of `phase1.sh` with a fake `tools/assigntest.sh`, run in CI |
@@ -53,7 +53,7 @@ were written down before the runs, in
 | `plot_phase1.py` | Draws the commit-latency and assigns-per-second charts from `summary.json` |
 
 ```sh
-bash bench/phase1.sh              # about an hour (an estimate); or give a setting's name prefix
+bash bench/phase1.sh              # about an hour (anticipated, not yet encountered); or give a setting's name prefix
 python bench/summarize_phase1.py
 python bench/plot_phase1.py       # needs matplotlib (requirements.txt)
 ```

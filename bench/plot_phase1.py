@@ -39,23 +39,12 @@ def caption(fig, text, width=130):
     fig.text(0.01, 0.01, textwrap.fill(text, width), ha="left", va="bottom", fontsize=8, color=MUTED)
 
 
-def series(summary, mode, key):
-    """(rates, values) of the settings of a mode that were reported."""
-    xs, ys = [], []
-    for rate in p1.RATES:
-        s = summary["settings"].get(f"batch-{mode}-{rate}", {})
-        if s.get("reported") and key in s["median"]:
-            xs.append(rate)
-            ys.append(s["median"][key])
-    return xs, ys
-
-
 def commit_latency(summary, machine):
     fig, axes = plt.subplots(1, 2, figsize=(9, 4.4), sharex=True)
     fig.subplots_adjust(left=0.08, right=0.9, top=0.82, bottom=0.33, wspace=0.3)
     for ax, key, title in ((axes[0], "commit_p50_ms", "p50"), (axes[1], "commit_p99_ms", "p99")):
         for mode, label, color, marker in MODES:
-            xs, ys = series(summary, mode, key)
+            xs, ys = p1.series(summary, mode, key)
             ax.plot(xs, ys, color=color, linewidth=2, marker=marker, markersize=8,
                     markeredgecolor="white", markeredgewidth=2, label=label)
             if xs:
@@ -72,11 +61,12 @@ def commit_latency(summary, machine):
     fig.suptitle("Phase 1: commit latency on the leader, with and without batching", x=0.01, ha="left", fontsize=12)
     lower = sorted({f"{name} {k[len('commit_'):-len('_ms')]}" for name, v in summary["settings"].items()
                     if v.get("reported") for k in v["median"]["lower_bounds"] if k.startswith("commit_")})
-    caption(fig, "Medians of three runs per point, from the leader's own histogram (bucket estimates), from the end "
+    caption(fig, f"Medians of {p1.RUNS} runs per point (a line stops at the first rate where a run did not count), "
+            "from the leader's own histogram (bucket estimates), from the end "
             "of the warm-up until after the generator's drain: from the proposal to its result. Each assign "
             "answered OK is followed by its ride's complete, so the group commits about twice the assign rate. "
             + (f"Lower bounds only (past the last bucket): {', '.join(lower)}. " if lower else "")
-            + f"{p1.LIMITS} Where they ran: {machine}")
+            + f"{p1.LIMITS} Where they ran: {machine}. Commit: {', '.join(summary['commits'])}.")
     return fig
 
 
@@ -87,7 +77,7 @@ def assigns_per_second(summary, machine):
     ax.annotate("all sent answered", (p1.RATES[-1], p1.RATES[-1]), xytext=(6, 0), textcoords="offset points",
                 va="center", fontsize=8, color=MUTED)
     for mode, label, color, marker in MODES:
-        xs, ys = series(summary, mode, "ok_assigns_per_sec")
+        xs, ys = p1.series(summary, mode, "ok_assigns_per_sec")
         ax.plot(xs, ys, color=color, linewidth=2, marker=marker, markersize=8, markeredgecolor="white",
                 markeredgewidth=2, label=label)
     ax.set_xscale("log")
@@ -99,11 +89,12 @@ def assigns_per_second(summary, machine):
     ax.set_ylabel("assigns answered OK per second")
     ax.legend(frameon=False, fontsize=8, loc="upper left")
     fig.suptitle("Phase 1: assignments per second", x=0.01, ha="left", fontsize=12)
-    caption(fig, "Medians of three 60 s windows per point; a rate is drawn only if every run there counts, and a "
+    window = int(p1.DURATION[:-1]) - int(p1.WARMUP[:-1])
+    caption(fig, f"Medians of {p1.RUNS} {window} s windows per point; a rate is drawn only if every run there counts, and a "
             "run counts only if nearly all it sent was answered, so the points sit near the dashed line by "
             "construction: the figure is where the line stops, and a line that reaches the highest rate tried "
             "shows only that the group kept up that far. The target is 500 per second. "
-            f"{p1.LIMITS} Where they ran: {machine}", width=100)
+            f"{p1.LIMITS} Where they ran: {machine}. Commit: {', '.join(summary['commits'])}.", width=100)
     return fig
 
 

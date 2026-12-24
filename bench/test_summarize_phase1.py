@@ -25,7 +25,7 @@ def run(setting="batch-on-500", run_no=1, ok_per_sec=None, commit_p99=4.0):
     return {
         "config": {"assign_rate_per_sec": rate, "duration": "1m10s", "warmup": "10s", "vehicles": 8000,
                    "max_in_flight": 4096, "arrivals": "even", "seed": run_no,
-                   "note": f"replicas on CPUs 0-1 2-3 4-5; replica data directories on ext2/ext3 (stat -f); 16 CPUs; "
+                   "note": f"replicas on CPUs 0-1 2-3 4-5; replica data directories on ext4 (findmnt); 16 CPUs; "
                            f"leader: replica {run_no}; extra assignd flags: '{server[0]}'"},
         "valid": True,
         "invalid_because": [],
@@ -118,13 +118,13 @@ class RunChecks(unittest.TestCase):
         self.bad(d, "the generator ran on CPUs '14-15', not '6-9'")
 
     def test_data_not_on_an_ext4_disk_does_not_count(self):
-        for fs in ("tmpfs", "v9fs", "overlayfs"):
+        for fs in ("tmpfs", "9p", "overlay", "ext3"):
             d = run()
-            d["config"]["note"] = d["config"]["note"].replace("ext2/ext3", fs)
-            self.bad(d, f"not on an ext4 disk (ext2/ext3): {fs}")
+            d["config"]["note"] = d["config"]["note"].replace("ext4", fs)
+            self.bad(d, f"data directories were not on ext4: {fs}")
         d = run()
         d["config"]["note"] = "replicas on CPUs 0-1 2-3 4-5"
-        self.bad(d, "not on an ext4 disk (ext2/ext3): not recorded")
+        self.bad(d, "data directories were not on ext4: not recorded")
 
     def test_another_server_does_not_count(self):
         d = run()
@@ -178,7 +178,7 @@ class Summary(unittest.TestCase):
         self.assertEqual(m["snapshots"], 2)
         self.assertIs(s["target"], True)
         # The per-run parts of the notes (the leader, the flags) are left out.
-        self.assertEqual(s["machine"], "replicas on CPUs 0-1 2-3 4-5; replica data directories on ext2/ext3 (stat -f); 16 CPUs")
+        self.assertEqual(s["machine"], "replicas on CPUs 0-1 2-3 4-5; replica data directories on ext4 (findmnt); 16 CPUs")
         self.assertEqual(s["highest_rate"], {"on": 2000, "off": 2000})
         # Every rate counted: the throughput is only known to be at least the highest tried.
         self.assertIn("batching on: at least 2,000 assigns/s (the highest rate tried)", p1.markdown(s))
@@ -257,6 +257,24 @@ class Summary(unittest.TestCase):
         self.assertEqual(len(bad), 1)
         self.assertIn("unreadable result:", bad[0])
         self.assertNotIn(os.path.basename(tmp), str(s))  # the folder's random name
+
+    def test_a_result_that_is_not_an_object_is_listed_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write(tmp, self.all_runs())
+            with open(os.path.join(tmp, "batch-on-250", "run2.json"), "w", encoding="utf-8") as f:
+                json.dump([1, 2], f)
+            s = p1.summarize(tmp)
+        self.assertIn("batch-on-250 run 2: unreadable result: AttributeError", s["problems"])
+
+    def test_a_chart_line_stops_at_the_first_rate_not_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            runs[("batch-on-1000", 1)]["valid"] = False
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertEqual(p1.series(s, "on", "ok_assigns_per_sec"), ([250, 500], [250, 500]))
+        self.assertEqual(p1.series(s, "off", "ok_assigns_per_sec")[0], [250, 500, 1000, 2000])
+        self.assertEqual(s["highest_rate"]["on"], 500)
 
     def test_the_target_is_not_reported_without_its_setting(self):
         with tempfile.TemporaryDirectory() as tmp:

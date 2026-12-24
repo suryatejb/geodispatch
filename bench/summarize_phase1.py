@@ -38,10 +38,10 @@ LEADER = "geodispatch_raft_is_leader"
 TARGET_RATE, TARGET_SHARE = 500, 0.99
 # Beside every number these scripts write.
 LIMITS = ("One machine (its kernel, CPU and memory are under \"Where they ran\"), one shard: the three replicas and "
-          "the generator share its CPUs (pinned apart), all three replicas' logs sync to one shared disk, and every "
+          "the generator share its CPUs (pinned apart, but to virtual CPUs, which may share physical cores), all three replicas' logs sync to one shared disk, and every "
           "message goes over loopback, so there is no network delay. Separate machines would give other numbers.")
-# The only file system the replicas' data directories may be on: ext4, as stat -f names it.
-DATA_FS = "ext2/ext3"
+# The only file system the replicas' data directories may be on, as findmnt names it.
+DATA_FS = "ext4"
 
 
 def settings():
@@ -69,7 +69,7 @@ def read_status(path):
     try:
         with open(status_path(path), encoding="utf-8") as f:
             return f.read().strip()
-    except FileNotFoundError:
+    except OSError:
         return None
 
 
@@ -94,7 +94,7 @@ def run_problem(d, setting, run, status):
         return f"the generator ran on CPUs {d.get('cpu_affinity')!r}, not {LOADGEN_CPUS!r}"
     fs = re.search(r"replica data directories on (\S+) ", d["config"].get("note", ""))
     if not fs or fs.group(1) != DATA_FS:
-        return f"the replicas' data directories were not on an ext4 disk ({DATA_FS}): {fs.group(1) if fs else 'not recorded'}"
+        return f"the replicas' data directories were not on {DATA_FS}: {fs.group(1) if fs else 'not recorded'}"
     if d["server"].get("gauges", {}).get(LEADER) != {"start": 1, "end": 1}:
         return f"the target did not lead through the window: {d['server'].get('gauges', {}).get(LEADER)}"
     flags = loadgen_flags + ["-seed", str(run)]
@@ -168,13 +168,13 @@ def summarize(results):
                     runs.append(figures(d))
             except FileNotFoundError:
                 problem = "no result" + (f" ({status})" if status else "")
-            except (OSError, ValueError, KeyError, TypeError) as e:
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
                 # The type only: an OSError's text holds the file's absolute path.
                 problem = f"unreadable result: {type(e).__name__}"
             if problem:
                 try:  # what it measured, labelled as not counting
                     problem += f"; {ok_per_sec(d):.1f} assigns/s answered OK in the window, not counted"
-                except (KeyError, TypeError, IndexError, ValueError):
+                except (KeyError, TypeError, IndexError, ValueError, AttributeError):
                     pass
                 problems.append(f"{setting} run {run}: {problem}")
             else:
@@ -195,6 +195,7 @@ def summarize(results):
             v["reported"] = False
     # Where the runs ran, as each recorded it (the replicas' and the generator's CPUs).
     out["machine"] = "; ".join(sorted(n for n in notes if n))
+    out["commits"] = sorted(commits)
     # The highest rate at which every run counts, at that rate and at every lower one.
     out["highest_rate"], out["highest_rate_is_the_highest_tried"] = {}, {}
     for mode in ("on", "off"):
@@ -212,6 +213,20 @@ def summarize(results):
     return out
 
 
+def series(summary, mode, key):
+    """(rates, values) of a mode's reported settings, from the lowest rate up to the first
+    that is not reported: a chart's line stops where the summary's highest rate does."""
+    xs, ys = [], []
+    for rate in RATES:
+        v = summary["settings"].get(f"batch-{mode}-{rate}", {})
+        if not v.get("reported"):
+            break
+        if key in v["median"]:
+            xs.append(rate)
+            ys.append(v["median"][key])
+    return xs, ys
+
+
 def ms(m, key, digits=2):
     return ("≥ " if key in m["lower_bounds"] else "") + f"{m[key]:.{digits}f}"
 
@@ -221,8 +236,9 @@ def markdown(s):
              "Written by bench/summarize_phase1.py from the result files beside it. Medians of three runs. "
              "Assign latency is the generator's, over the 60 s window; commit and snapshot times are the leader's "
              "own histograms (bucket estimates; \"≥\" marks a lower bound), from the end of the warm-up until the "
-             "generator's last read, after its drain. A run takes only a few snapshots, so the snapshot p99 is in "
-             "effect the slowest one's bucket.", "",
+             "generator's last read, after its drain. A run takes from a few snapshots to about 30, so the snapshot "
+             "p99 is in effect the slowest one's bucket.", "",
+             f"Commit: {', '.join(s['commits']) or 'none counted'}", "",
              f"Limits: {s['limits']}", "",
              f"Where they ran: {s['machine'] or 'not recorded'}", "",
              "| Setting | OK assigns/s | assign p50 / p99 / p99.9 (ms) | commit p50 / p99 (ms) | snapshots, p50 / p99 (ms) |",
@@ -266,7 +282,9 @@ def main(argv):
         try:
             with open(path, encoding="utf-8") as f:
                 problem = run_problem(json.load(f), setting, run, read_status(path))
-        except (OSError, ValueError, KeyError, TypeError) as e:
+        except FileNotFoundError:
+            problem = f"no result ({read_status(path) or 'no exit status recorded'})"
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
             problem = f"unreadable result: {type(e).__name__}"
         if problem:
             print(f"{path}: {problem}", file=sys.stderr)

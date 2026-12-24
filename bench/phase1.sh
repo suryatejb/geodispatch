@@ -53,10 +53,11 @@ meminfo="${PHASE1_MEMINFO:-/proc/meminfo}"
 evidence="$base/$(date -u +%F)/phase1-$(date -u +%Y%m%dT%H%M%SZ)"
 results="$base/phase1-results/${head:0:12}"
 mkdir -p "$results" "$evidence"
-# One call at a time: a second one would share the CPUs and the staging folder.
-exec 9> "$results.lock"
+# One call at a time on this machine, whatever its commit: a second one would share the
+# CPUs (and, at the same commit, the staging folder).
+exec 9> "$base/phase1.lock"
 if ! flock -n 9; then
-  echo "phase1.sh: another call is running for this commit; stopping" >&2
+  echo "phase1.sh: another call is running; stopping" >&2
   exit 1
 fi
 only=("$@")
@@ -68,6 +69,10 @@ wanted() {
 }
 
 mapfile -t lines < <(python3 bench/summarize_phase1.py --settings)
+[ ${#lines[@]} = 8 ] || { echo "phase1.sh: expected 8 settings, got ${#lines[@]}" >&2; exit 1; }
+matched=0
+for line in "${lines[@]}"; do if wanted "${line%% *}"; then matched=$((matched + 1)); fi; done
+[ "$matched" -gt 0 ] || { echo "phase1.sh: no setting starts with: $*" >&2; exit 1; }
 mapfile -t placement < <(python3 bench/summarize_phase1.py --placement)
 runs="$(python3 -c 'import sys; sys.path.insert(0, "bench"); import summarize_phase1 as s; print(s.RUNS)')"
 failed=()
@@ -95,18 +100,20 @@ for run in $(seq "$runs"); do
       echo "phase1.sh: only ${avail:-no} MiB of memory available, under 3 GB; stopping" >&2
       exit 1
     fi
-    echo "phase1.sh: $name run $run ($(date -u +%H:%M:%S), load average $(cut -d' ' -f1-3 /proc/loadavg)): assignd $server_flags; assignload $loadgen_flags -seed $run"
     log="$evidence/$name-run$run.out"
+    # The log is named relative to the evidence base, so that no local path is written.
+    logname="${evidence#"$base"/}/$name-run$run.out"
+    echo "phase1.sh: $name run $run ($(date -u +%H:%M:%S), load average $(cut -d' ' -f1-3 /proc/loadavg)): assignd $server_flags; assignload $loadgen_flags -seed $run" | tee "$log"
     mkdir -p "$results/$name"
     echo "started; did not finish" > "$status_file"
     status=0
     # shellcheck disable=SC2086 # the flags are lists of words
     env -u ASSIGNTEST_BIN_DIR GEODISPATCH_EVIDENCE="$evidence" SERVER_FLAGS="$server_flags" \
       REPLICA_CPUS="${placement[0]}" LOADGEN_CPUS="${placement[1]}" \
-      bash tools/assigntest.sh "phase1-$name-run$run" $loadgen_flags -seed "$run" > "$log" 2>&1 || status=$?
+      bash tools/assigntest.sh "phase1-$name-run$run" $loadgen_flags -seed "$run" >> "$log" 2>&1 || status=$?
     result="$(sed -n 's/^result: //p' "$log")"
     if [ -z "$result" ]; then
-      echo "exit $status, no result; see $name-run$run.out in the evidence folder" > "$status_file"
+      echo "exit $status, no result; see $logname in the evidence folder" > "$status_file"
       echo "phase1.sh: $name run $run left no result (exit status $status); see $log" >&2
       failed+=("$name run $run")
       continue

@@ -6,7 +6,8 @@
 #
 #   bash tools/test_assigntest.sh
 #
-# Needs python3, timeout and taskset. Exits 1 if any case fails, or if a fake is left running.
+# Needs python3, timeout, taskset, findmnt and two CPUs. Exits 1 if any case fails, or if a
+# fake is left running.
 set -uo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,16 +19,29 @@ mkdir -p "$bin" "$work/ev" "$work/tmp"
 cat > "$bin/assignd" <<'FAKE'
 #!/usr/bin/env python3
 # Fake assignd: prints the start line, serves geodispatch_raft_is_leader (1 for replica 1,
-# unless FAKE_NO_LEADER), exits 7 after a second if it is FAKE_DIE_ID, and on SIGTERM exits
-# FAKE_TERM_EXIT if it is FAKE_TERM_ID, else 0.
+# unless FAKE_NO_LEADER) and a server info with its real CPU affinity (or "99" if it is
+# FAKE_WRONG_CPUS_ID) and a batch label ("false" if it is FAKE_FLAG_ID), exits 7 after a
+# second if it is FAKE_DIE_ID, and on SIGTERM exits FAKE_TERM_EXIT if it is FAKE_TERM_ID,
+# else 0.
 import http.server, os, signal, sys, threading, time
 a = sys.argv[1:]
 v = {a[i]: a[i + 1] for i in range(len(a) - 1) if a[i].startswith("-") and not a[i + 1].startswith("-")}
 me = v["-id"]
 lead = "1" if me == "1" and not os.environ.get("FAKE_NO_LEADER") else "0"
+def ranges(cpus):
+    out, cpus = [], sorted(cpus)
+    while cpus:
+        lo = hi = cpus.pop(0)
+        while cpus and cpus[0] == hi + 1:
+            hi = cpus.pop(0)
+        out.append(str(lo) if lo == hi else f"{lo}-{hi}")
+    return ",".join(out)
+cpus = "99" if os.environ.get("FAKE_WRONG_CPUS_ID") == me else ranges(os.sched_getaffinity(0))
+batch = "false" if os.environ.get("FAKE_FLAG_ID") == me else "true"
+info = 'geodispatch_server_info{batch="%s",cpus="%s",gomaxprocs="2",id="%s",server="assignd"} 1' % (batch, cpus, me)
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = f"# fake\ngeodispatch_raft_is_leader {lead}\n".encode()
+        body = f"# fake\n{info}\ngeodispatch_raft_is_leader {lead}\n".encode()
         self.send_response(200); self.end_headers(); self.wfile.write(body)
     def log_message(self, *_):
         pass
@@ -68,7 +82,7 @@ run() { # run <name> [VAR=value...] [-- assigntest flags]: the script under env,
   done
   # assigntest.sh copies the fakes into its own folder under TMPDIR: $work/tmp, unless the
   # case gives another.
-  env TMPDIR="$work/tmp" ASSIGNTEST_BIN_DIR="$bin" GEODISPATCH_EVIDENCE="$work/ev" REPLICA_CPUS="0 0 0" LOADGEN_CPUS=0 "${vars[@]}" \
+  env TMPDIR="$work/tmp" ASSIGNTEST_BIN_DIR="$bin" GEODISPATCH_EVIDENCE="$work/ev" REPLICA_CPUS="0 1 0" LOADGEN_CPUS=0 "${vars[@]}" \
     timeout 120 bash "$repo/tools/assigntest.sh" "$name" "${flags[@]}" > "$work/$name.txt" 2>&1
   echo $?
 }
@@ -84,7 +98,7 @@ verdict() { # verdict <case> <status of the check> <name>
 
 s=$(run good)
 [ "$s" = 0 ] && [ -f "$work/ev/assignload-good-replica3.log" ] &&
-  grep -q 'replica data directories on [^ ]* (stat -f); kernel [^,]*, .*, [0-9]* CPUs, [0-9.]* GiB of memory; leader: replica 1;' "$work/ev/assignload-good.json"
+  grep -q 'replica data directories on ext4 (findmnt); kernel [^,]*, .*, [0-9]* CPUs, [0-9.]* GiB of memory; leader: replica 1;' "$work/ev/assignload-good.json"
 verdict "a good run exits 0, saves every replica's log, and records the data's file system, the machine and the leader" $? good
 
 s=$(run invalid FAKE_LOADGEN_EXIT=3)
@@ -112,11 +126,19 @@ verdict "replicas that all stop before one leads end the wait early ($took s)" $
 
 if [ -d /dev/shm ] && [ "$(stat -f -c %T /dev/shm)" = tmpfs ]; then
   s=$(run ontmpfs TMPDIR=/dev/shm)
-  [ "$s" = 2 ] && grep -q 'would be on tmpfs, not an ext4 disk' "$work/ontmpfs.txt"
+  [ "$s" = 2 ] && grep -q 'would be on tmpfs, not ext4' "$work/ontmpfs.txt"
   verdict "data directories on a tmpfs are refused" $? ontmpfs
 else
   echo "FAILED: no tmpfs at /dev/shm to test the refusal with"; fails=$((fails + 1))
 fi
+
+s=$(run wrongcpus FAKE_WRONG_CPUS_ID=2)
+[ "$s" = 1 ] && grep -q "replica 2 reports CPUs '99' and GOMAXPROCS '2', not '1' and '2'" "$work/wrongcpus.txt" && ! grep -q '^result:' "$work/wrongcpus.txt"
+verdict "a replica not on its own CPU list stops the run before the generator" $? wrongcpus
+
+s=$(run flags FAKE_FLAG_ID=3)
+[ "$s" = 1 ] && grep -q "replica 3's settings differ from replica 1's" "$work/flags.txt" && ! grep -q '^result:' "$work/flags.txt"
+verdict "a replica started with other settings stops the run before the generator" $? flags
 
 s=$(run fraction -- -duration 1.5s)
 [ "$s" = 2 ] && grep -q 'must be whole seconds' "$work/fraction.txt"
