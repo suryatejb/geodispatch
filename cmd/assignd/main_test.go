@@ -159,7 +159,7 @@ func tmpfsDir(t *testing.T) string {
 // start runs the replica, for at most a minute; the test's cleanup stops it if it is
 // still running. Its election timeout is 50 ticks of a 30 ms tick (a follower waits about
 // 1.44 to 2.97 s), as the test clusters' in internal/raftnode, so that neither a leader
-// slowed by its syncs on the CI runner nor the worst stall seen there (680 ms, #42)
+// slowed by its syncs on the CI runner nor the worst stall seen there (700 ms, #42)
 // ends a leadership: the rule is a shortest wait of at least twice each
 // (internal/raftnode's worstStall). A test about elections gives "-election-ticks" and
 // "-tick" again in extra, and the last value wins.
@@ -221,6 +221,8 @@ func lastFlag(args []string, flag string) string {
 	for i, a := range args {
 		if a == flag && i+1 < len(args) {
 			v = args[i+1]
+		} else if after, ok := strings.CutPrefix(a, flag+"="); ok {
+			v = after
 		}
 	}
 	return v
@@ -399,9 +401,25 @@ func TestATestReplicaReportsItsStalls(t *testing.T) {
 // stallsLine gives the tick gap, then each sender's message gap in the order of their
 // IDs, rounded to the millisecond.
 func TestStallsLine(t *testing.T) {
-	got := stallsLine(raftnode.Stalls{Tick: 25400 * time.Microsecond, From: map[uint64]time.Duration{3: 40 * time.Millisecond, 1: 10 * time.Millisecond}})
-	if want := "the longest gap between two ticks 25ms; between two messages from replica 1 10ms; between two messages from replica 3 40ms"; got != want {
+	got := stallsLine(raftnode.Stalls{Tick: 25400 * time.Microsecond, From: map[uint64]time.Duration{
+		3: 40 * time.Millisecond, 1: 10 * time.Millisecond, 2: 20600 * time.Microsecond}})
+	if want := "the longest gap between two ticks 25ms; between two messages from replica 1 10ms; between two messages from replica 2 21ms; between two messages from replica 3 40ms"; got != want {
 		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// lastFlag gives a flag's last value, in either form ("-tick 200ms" or "-tick=200ms"),
+// as the flag package takes the last one.
+func TestLastFlag(t *testing.T) {
+	args := []string{"-tick", "30ms", "-election-ticks", "50", "-tick=200ms", "-ticks", "9"}
+	if got := lastFlag(args, "-tick"); got != "200ms" {
+		t.Errorf("-tick: %q, want the last value, 200ms", got)
+	}
+	if got := lastFlag(args, "-election-ticks"); got != "50" {
+		t.Errorf("-election-ticks: %q, want 50", got)
+	}
+	if got := lastFlag(args, "-new"); got != "" {
+		t.Errorf("-new, not given: %q, want none", got)
 	}
 }
 
@@ -763,10 +781,12 @@ func TestReplicaPortsAreTakenBackWhenTheTestEnds(t *testing.T) {
 
 // The test replicas' timing (replica.start). worstStall is internal/raftnode's: the
 // worst stall seen on the CI runner (#42), which the timing must withstand twice over.
+// The two packages cannot share a test constant, so each keeps its own; the notes of
+// #42's fix give its source.
 const (
 	testReplicaTick          = 30 * time.Millisecond
 	testReplicaElectionTicks = 50
-	worstStall               = 680 * time.Millisecond
+	worstStall               = 700 * time.Millisecond
 )
 
 // The test replicas run at 50 ticks of 30 ms (replica.start), not the production 10, as

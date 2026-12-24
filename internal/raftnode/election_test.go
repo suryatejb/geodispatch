@@ -147,25 +147,49 @@ func requireProductionTimeout(t *testing.T, c *cluster) {
 	}
 }
 
-// A leader keeps its leadership while its only follower stalls again and again, each
-// time for 260 ms, the longest gap between two ticks of the follower whose stall ended
-// a leadership on CI (#42, run 51563746642). The third replica is stopped, so the
-// leader hears from a quorum only through the stalled follower. The stalls are the
-// follower's log syncs, slowed to 260 ms (slowFS): its loop takes no tick and sends
-// nothing while it syncs, and each update makes it sync. The replicas run at the
-// production timeout, 10 ticks, at electionTestTick: the leader steps down only after a
-// whole election timeout of its ticks (2 s) without a message from the follower. At the
-// tick these tests had before, 10 ms, it is 100 ms, and the leader steps down (the
-// planted fault old-election-timing). The term and the leader of both replicas are
-// checked after each update.
+// A leader keeps its leadership while its only follower stalls again and again. The
+// third replica is stopped, so the leader hears from a quorum only through the stalled
+// follower. The stalls are the follower's log syncs, slowed (slowFS): its loop takes no
+// tick and sends nothing while it syncs, and each update makes it sync. The leader steps
+// down only after a whole election timeout of its ticks without a message from the
+// follower. The term and the leader of both replicas are checked after each update.
+// The cases:
+//   - 260 ms, the longest gap between two ticks of the follower whose stall ended a
+//     leadership on CI (#42, run 51563746642), at the production timeout, 10 ticks, at
+//     electionTestTick: a window of 2 s. At the tick these tests had before, 10 ms, it
+//     is 100 ms, and the leader steps down (the planted fault old-election-timing).
+//   - worstStall at the same timing, and at the test clusters' 50 ticks at testTick, a
+//     window of 1.5 s: the worst stall seen on CI can't end a leadership at either.
 func TestAStalledFollowerKeepsTheLeader(t *testing.T) {
-	const stall, updates = 260 * time.Millisecond, 10
+	for _, tc := range []struct {
+		name       string
+		stall      time.Duration
+		production bool // the production timeout at electionTestTick; else testElectionTicks at testTick
+	}{
+		{"260ms at the production timeout", 260 * time.Millisecond, true},
+		{"the worst stall at the production timeout", worstStall, true},
+		{"the worst stall at the test timing", worstStall, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) { stalledFollowerKeepsTheLeader(t, tc.stall, tc.production) })
+	}
+}
+
+func stalledFollowerKeepsTheLeader(t *testing.T, stall time.Duration, production bool) {
+	const updates = 10
 	slow := map[uint64]*atomic.Bool{1: {}, 2: {}, 3: {}}
 	syncs := &atomic.Int64{}
+	var opts []func(*cluster)
+	if production {
+		opts = append(opts, productionTimeout)
+	}
 	c := newClusterOn(t, 20, assign.DefaultConfig, never, func(id uint64) wal.FS {
 		return slowFS{delay: stall, syncs: syncs, on: slow[id]}
-	}, productionTimeout)
-	requireProductionTimeout(t, c)
+	}, opts...)
+	if production {
+		requireProductionTimeout(t, c)
+	} else if c.electionTicks != testElectionTicks || c.tick != testTick {
+		t.Fatalf("the test timing case runs at ElectionTicks %d with a %v tick, not %d at %v", c.electionTicks, c.tick, testElectionTicks, testTick)
+	}
 	lead := c.leader()
 	c.propose(lead, update("first"))
 	c.settle(1)

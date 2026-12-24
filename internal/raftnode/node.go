@@ -188,8 +188,14 @@ type Node struct {
 	tickAt      time.Time    // when the loop last took a tick; the loop's own
 	longestTick atomic.Int64 // nanoseconds
 	fromMu      sync.Mutex
-	fromAt      map[uint64]time.Time     // by sender: when Step was last handed a message from it
+	fromAt      map[uint64]heard         // by sender: the last message Step was handed from it
 	longestFrom map[uint64]time.Duration // by sender
+}
+
+// heard is when Step was handed a message from a sender, and the message's term.
+type heard struct {
+	at   time.Time
+	term uint64
 }
 
 // Stalls is how long a replica went without a tick, and without a message from each
@@ -199,10 +205,14 @@ type Node struct {
 // replica, of another one or of the machine ends a leadership. A tick is timed when the
 // loop takes it, so a loop that is busy (a slow sync, say) or starved shows a gap; a
 // message is timed when Step is handed it, before the loop's inbox, so a sender that
-// stopped sending shows one, whatever stopped it (a stall, a stop, a cut link).
+// stopped sending shows one, whatever stopped it (a stall, a stop, a cut link). Only two
+// messages of the same term make a message gap: a sender that has nothing to send, such
+// as a follower to another between two elections, is then not counted, as a new term
+// begins with each election. Only the replicas in Config.Peers, other than this one,
+// are counted as senders.
 type Stalls struct {
 	Tick time.Duration            // the longest gap between two ticks
-	From map[uint64]time.Duration // by sender: the longest gap between two of its messages
+	From map[uint64]time.Duration // by sender: the longest gap between two of its messages of one term
 }
 
 // Stalls reports the replica's stalls so far. It never waits for the loop.
@@ -216,16 +226,20 @@ func (n *Node) Stalls() Stalls {
 	return Stalls{Tick: time.Duration(n.longestTick.Load()), From: from}
 }
 
-// noteMessage records that Step was handed a message from a sender.
-func (n *Node) noteMessage(from uint64, now time.Time) {
+// noteMessage records that Step was handed a message of a term from a sender. A sender
+// that is not one of the other peers is not recorded.
+func (n *Node) noteMessage(from, term uint64, now time.Time) {
+	if from == n.cfg.ID || !slices.Contains(n.cfg.Peers, from) {
+		return
+	}
 	n.fromMu.Lock()
 	defer n.fromMu.Unlock()
-	if last, ok := n.fromAt[from]; ok {
-		if gap := now.Sub(last); gap > n.longestFrom[from] {
+	if last, ok := n.fromAt[from]; ok && last.term == term {
+		if gap := now.Sub(last.at); gap > n.longestFrom[from] {
 			n.longestFrom[from] = gap
 		}
 	}
-	n.fromAt[from] = now
+	n.fromAt[from] = heard{at: now, term: term}
 }
 
 // noteTick records that the loop took a tick.
@@ -370,7 +384,7 @@ func Start(cfg Config) (*Node, error) {
 		nonce: binary.BigEndian.Uint64(nb[:]),
 		propc: make(chan *proposal), recvc: make(chan *pb.Message, 4096), statec: make(chan chan Status),
 		stopc: make(chan struct{}), donec: make(chan struct{}), waiting: map[uint64]*proposal{}, maxEntry: wal.MaxEntryData,
-		fromAt: map[uint64]time.Time{}, longestFrom: map[uint64]time.Duration{}}
+		fromAt: map[uint64]heard{}, longestFrom: map[uint64]time.Duration{}}
 	go n.run()
 	return n, nil
 }
@@ -502,7 +516,7 @@ func writeSynced(dir, name string, data []byte) error {
 // lost vote is replaced by a new election; a lost forwarded proposal is not made up
 // for, and its caller's wait ends without a result.
 func (n *Node) Step(m *pb.Message) {
-	n.noteMessage(m.GetFrom(), time.Now())
+	n.noteMessage(m.GetFrom(), m.GetTerm(), time.Now())
 	select {
 	case n.recvc <- m:
 	default:

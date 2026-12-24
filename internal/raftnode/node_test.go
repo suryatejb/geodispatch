@@ -48,11 +48,12 @@ func (f transportFunc) Send(m []*pb.Message) { f(m) }
 // (CheckQuorum), and a follower that hears nothing from the leader for its own timeout
 // campaigns, the shortest of which is about ElectionTicks-2 ticks (Config.ElectionTicks).
 // The rule: that shortest wait, at the test tick, is at least twice worstStall, the
-// longest gap between two ticks, or between two messages, recorded on CI where no test
-// stopped a replica or cut its links on purpose (the notes give each source). The twice
-// is the margin #40's rule against slow syncs has, as a stall longer than any recorded
-// yet may come.
-const worstStall = 680 * time.Millisecond
+// longest gap between two ticks recorded on CI but for those of a replica installing a
+// snapshot (700 ms, #21's CI run 51410154257; the notes give each source, and why the
+// installs, up to 2.36 s, are left out). The twice is the margin #40's rule against slow
+// syncs has, as a stall longer than any recorded yet may come. cmd/assignd's test
+// replicas keep the same value (its worstStall).
+const worstStall = 700 * time.Millisecond
 
 // testTick is the tick of every test replica but those of the tests about elections:
 // at testElectionTicks, a follower waits at least about 48 ticks, 1.44 s, over twice
@@ -112,9 +113,9 @@ type cluster struct {
 
 // reportStalls logs, as a report line (which CI's testgate prints whether the test passes
 // or not), the longest gap between two ticks of any replica the cluster started and the
-// longest between two messages from one replica to another, with the timing they are
-// to be read against. A message gap also counts the time a test stopped a replica or
-// cut its links on purpose.
+// longest between two messages of one term from one replica to another, with the
+// timing they are to be read against. A message gap also counts the time a test stopped
+// a replica or cut its links on purpose, within one term.
 func (c *cluster) reportStalls() {
 	var tick, msg time.Duration
 	var tickAt, msgFrom, msgTo uint64
@@ -136,13 +137,17 @@ func (c *cluster) reportStalls() {
 	if msgTo != 0 {
 		m = fmt.Sprintf("%v (from replica %d to %d)", msg.Round(time.Millisecond), msgFrom, msgTo)
 	}
+	tg := "no tick gap"
+	if tickAt != 0 {
+		tg = fmt.Sprintf("%v (replica %d)", tick.Round(time.Millisecond), tickAt)
+	}
 	cfg := c.started[0].cfg
 	logf := c.t.Logf
 	if c.logf != nil {
 		logf = c.logf
 	}
-	logf("report: stalls: the longest gap between two ticks %v (replica %d), between two messages %s; the tick is %v, ElectionTicks %d",
-		tick.Round(time.Millisecond), tickAt, m, cfg.Tick, cfg.ElectionTicks)
+	logf("report: stalls: the longest gap between two ticks %s, between two messages %s; the tick is %v, ElectionTicks %d",
+		tg, m, cfg.Tick, cfg.ElectionTicks)
 }
 
 // newCluster starts three new replicas. expire is how often the leader proposes an
@@ -563,6 +568,7 @@ func TestFailedSyncStopsTheReplica(t *testing.T) {
 			}
 		}
 		c.faults.Wait()
+		c.reportStalls()
 	})
 	for _, id := range c.ids {
 		if err := c.start(id, true); err != nil {
@@ -936,11 +942,13 @@ func TestMessagesFollowTheLog(t *testing.T) {
 	ids := []uint64{1, 2, 3}
 	ptrs := map[uint64]*atomic.Pointer[Node]{}
 	nodes := map[uint64]*Node{}
+	c := &cluster{t: t, ids: ids, net: net, faults: faults, nodes: nodes}
 	t.Cleanup(func() {
 		for _, n := range nodes {
 			_ = n.Stop()
 		}
 		faults.Wait()
+		c.reportStalls()
 	})
 	for _, id := range ids {
 		ptrs[id] = &atomic.Pointer[Node]{}
@@ -953,9 +961,9 @@ func TestMessagesFollowTheLog(t *testing.T) {
 		}
 		ptrs[id].Store(n)
 		nodes[id] = n
+		c.started = append(c.started, n)
 		net.Join(id, n)
 	}
-	c := &cluster{t: t, ids: ids, net: net, faults: faults, nodes: nodes}
 	// force makes a follower campaign, and waits for a leader of a later term.
 	force := func() {
 		lead := c.leader()

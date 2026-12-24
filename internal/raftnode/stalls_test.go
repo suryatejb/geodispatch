@@ -68,25 +68,34 @@ func TestTheClusterReportsItsStalls(t *testing.T) {
 }
 
 // A replica that has heard from no other replica reports no message gap, and one tick
-// alone no tick gap: a gap needs two of each.
+// alone no tick gap: a gap needs two of each. The longest gap is kept, not the last; a
+// message gap needs two messages of one term from one of the other peers.
 func TestStallsNeedTwoOfEach(t *testing.T) {
-	n := &Node{fromAt: map[uint64]time.Time{}, longestFrom: map[uint64]time.Duration{}}
+	n := &Node{cfg: Config{ID: 1, Peers: []uint64{1, 2, 3, 4}}, fromAt: map[uint64]heard{}, longestFrom: map[uint64]time.Duration{}}
 	at := time.Unix(100, 0)
 	n.noteTick(at)
-	n.noteMessage(2, at)
+	n.noteMessage(2, 5, at)
 	if s := n.Stalls(); s.Tick != 0 || len(s.From) != 0 {
 		t.Fatalf("after one tick and one message: %+v, want no gap", s)
 	}
 	n.noteTick(at.Add(30 * time.Millisecond))
 	n.noteTick(at.Add(40 * time.Millisecond))
-	n.noteMessage(2, at.Add(70*time.Millisecond))
-	n.noteMessage(3, at.Add(80*time.Millisecond))
-	n.noteMessage(2, at.Add(90*time.Millisecond))
+	n.noteMessage(2, 5, at.Add(70*time.Millisecond))
+	n.noteMessage(3, 5, at.Add(80*time.Millisecond))
+	n.noteMessage(2, 5, at.Add(90*time.Millisecond))
+	// Replica 4's two messages are 500ms apart, but of two terms; 1 is this replica and
+	// 9 is no peer.
+	n.noteMessage(4, 5, at)
+	n.noteMessage(4, 6, at.Add(500*time.Millisecond))
+	n.noteMessage(1, 5, at)
+	n.noteMessage(1, 5, at.Add(500*time.Millisecond))
+	n.noteMessage(9, 5, at)
+	n.noteMessage(9, 5, at.Add(500*time.Millisecond))
 	s := n.Stalls()
 	if s.Tick != 30*time.Millisecond {
 		t.Errorf("longest tick gap %v, want the 30ms of the first two ticks", s.Tick)
 	}
 	if s.From[2] != 70*time.Millisecond || len(s.From) != 1 {
-		t.Errorf("message gaps %v, want replica 2's 70ms only (replica 3 sent one)", s.From)
+		t.Errorf("message gaps %v, want replica 2's 70ms only (replica 3 sent one, replica 4's are of two terms, 1 is this replica, 9 no peer)", s.From)
 	}
 }
