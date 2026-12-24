@@ -19,7 +19,10 @@ and leaves the repo's copy as it was.
 `bench/test_baseline.sh` checks the failed-run file's second line exactly, that nothing a
 whole run copies into `bench/results/phase0` holds the test's work folder (its runs' TMPDIR
 is inside it too), and that a staged file in the older format stops the copy. Each check
-has a planted fault that only it catches.
+is the first, or the only, check to fail for one of four planted faults: the absolute path
+put back, a leading slash left in the relative name, the copy's refusal removed, and a
+staged file naming the runs' temporary folder (which only the whole run's check of what
+it copied can catch).
 
 It came up in a review of the Phase 1 scripts (#47), whose runner had the same fault and
 was fixed there before it was ever run.
