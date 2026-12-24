@@ -52,9 +52,9 @@ leader's ticks.
 
 All on GitHub Actions' runner, under the race detector. The logs of #21's two runs are
 in the evidence folder `ci-fail-logs-20261223T1853Z` (2026-12-23). This change's own
-runs are in `ci-51601188464-b3869c2-log.txt`, `ci-51603054480-e12ea60-log.txt` and
-`ci-51607969975-56f1ebf-log.txt` (2026-12-24). GitHub keeps run logs for a limited time
-only.
+runs are in `ci-51601188464-b3869c2-log.txt`, `ci-51603054480-e12ea60-log.txt`,
+`ci-51607969975-56f1ebf-log.txt` and `ci-51611432226-d9bfd29-log.txt` (2026-12-24).
+GitHub keeps run logs for a limited time only.
 
 #21's replicas log a late tick in one of two ways:
 - as a line's own gap, which ends at the line's time, so its place is known;
@@ -66,12 +66,13 @@ install falls inside it.
 
 | Where | The longest gaps between two ticks |
 |---|---|
-| #21's failure test, run 51401152202 (20 ms tick) | 200 to 680 ms on every replica, the leader too, through most of the run. A line's own gap at an install: 2.36 s and 980 ms, each on a replica that had just restarted. 900 ms, the longest of a 7.6 s stretch that includes such an install, so not placed |
-| #21's failure test, run 51410154257 (20 ms tick) | 700 ms on replica 2, then the leader, the longest of a 1.6 s stretch with no install. A line's own gap at an install: 1.28 s, 880 ms and 760 ms (twice), each on a replica that had just restarted. 820 ms and 800 ms, each the longest of a stretch that includes an install, so not placed |
+| #21's failure test, run 51401152202 (20 ms tick) | 200 to 680 ms on every replica, the leader too, through most of the run. A line's own gap at an install: 2.36 s and 980 ms, each on a follower catching up by a snapshot. 900 ms, the longest of a 7.6 s stretch that includes such an install, so not placed |
+| #21's failure test, run 51410154257 (20 ms tick) | 700 ms on replica 2, then the leader, the longest of a 1.6 s stretch with no install. A line's own gap at an install: 1.28 s, 880 ms and 760 ms (twice), each on a follower catching up by a snapshot. 820 ms and 800 ms, each the longest of a stretch that includes an install, so not placed |
 | #21's failure test, run 51563746642 | a follower's ticks 100 to 260 ms apart, and its leader stepped down (CheckQuorum): the case on #42 |
 | This change, run 51601188464 (41 report lines; tick 10 ms) | 201 ms (`cmd/assignd`'s `TestContendedHistoryIsLinearizable`), except in the two tests that stall a replica on purpose (447 ms and 405 ms) |
 | This change, run 51603054480 (42 report lines; ticks 30 and 200 ms) | 201 ms, one tick of the tests about elections' 200 ms tick, except in the three tests that stall a replica on purpose (664 ms, 419 ms and 275 ms) |
 | This change, run 51607969975 (46 report lines; ticks 30 and 200 ms) | 389 ms (`TestCutOffLeaderStepsDown`), except in the tests that stall a replica on purpose. Its 700 ms follower stalls showed as tick gaps of 815 ms and 724 ms, and as gaps of 876 ms and 875 ms between the follower's messages to the leader |
+| This change, run 51611432226 (46 report lines; ticks 40 and 250 ms) | 251 ms (`TestCutOffLeaderStepsDown` and `TestRejoiningReplicaKeepsTheTerm`, one tick of the tests about elections' 250 ms tick), and 201 ms at the 40 ms tick (`cmd/assignd`'s `TestContendedHistoryIsLinearizable`), except in the tests that stall a replica on purpose. Its 900 ms follower stalls showed as tick gaps of 903 ms (at the production timeout) and 1.803 s (at the test timing), and as gaps of 902 ms between the follower's messages to the leader in both |
 
 In this change's runs, every message gap over 1 s was in a test that stops, kills or
 cuts off a replica on purpose. The first two runs' gaps were recorded before message
@@ -85,6 +86,18 @@ gaps were limited to one term:
 - `TestAcknowledgedResultsSurviveLeaderLoss` stops the leader.
 
 A follower killed and restarted within one term still shows its downtime as a gap.
+
+Run 51611432226 shows that an injected stall can reach a follower's ticks as more than
+one stall. In the case at the test timing, two of the follower's slowed syncs came with
+no tick between them, so its longest tick gap was 1.803 s, twice the 900 ms stall and
+117 ms short of the 1.92 s shortest wait. The leader kept its leadership because the
+follower sent its acknowledgement between the two syncs: its longest gap between two
+messages to the leader was 902 ms. That message gap is what the leader's CheckQuorum
+counts; a follower's tick gap only decides when it starts an election itself. In run
+51607969975, the same case showed one stall per tick gap (724 ms). The test does not
+check that the follower keeps sending between syncs; had two stalls come with no message
+between them, the leader, whose other follower the test stops, would have heard from no
+quorum for about 1.8 s, against its 2 s window.
 
 ### The rule, and the timing
 
@@ -114,7 +127,7 @@ election timeout fires) is counted in ticks as in production. Only their tick is
 ### Why the gaps at a snapshot install are left out (my question)
 
 Six of #21's gaps, from 760 ms to 2.36 s, are shown to be at an install: each is a
-line's own gap, on a replica that had just restarted and was catching up, and the
+line's own gap, on a follower that was catching up by a snapshot, and the
 install falls inside it. That replica's loop was writing and syncing the state it was
 sent, by design. The AI tool left these gaps out of `worstStall`, for these reasons:
 

@@ -13,7 +13,7 @@ import (
 	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
 )
 
-// A leader whose log syncs each take 650 ms keeps its leadership with the test clusters'
+// A leader whose log syncs each take 900 ms keeps its leadership with the test clusters'
 // election timeout, 50 ticks: a follower waits at least about 48 ticks (1.92 s at the
 // test tick), more than twice the sync. While it syncs, the leader sends nothing. The slowed
 // syncs sleep instead of syncing (slowFS with on set), so each takes 900 ms whatever the
@@ -173,7 +173,11 @@ func requireTestTiming(t *testing.T, c *cluster) {
 //   - worstStall at the same timing, and at the test clusters' 50 ticks at testTick, a
 //     window of 2 s: the worst stall seen on CI can't end a leadership at either. At
 //     the 10 ms tick each fails too (the planted faults old-election-timing-worst and
-//     test-tick-at-ten). requireTestTiming checks each replica's own timing.
+//     test-tick-at-ten). requireTestTiming checks each replica's own timing. On CI
+//     (run 51611432226), two of the follower's slowed syncs came with no tick between
+//     them at the test timing, a tick gap of 1.8 s, but it sent to the leader between
+//     them, so the leader's CheckQuorum saw a gap of 902 ms. This test does not check
+//     that the follower sends between syncs (see #42's notes).
 func TestAStalledFollowerKeepsTheLeader(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
