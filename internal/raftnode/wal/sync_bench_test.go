@@ -1,6 +1,7 @@
 package wal
 
 import (
+	"flag"
 	"fmt"
 	"slices"
 	"sync/atomic"
@@ -8,7 +9,8 @@ import (
 	"time"
 )
 
-// syncCounter counts the syncs of the files it opens, and makes each take at least
+// syncCounter counts the file syncs of the files it opens (not SyncDir, nor a
+// truncation's sync), and makes each take at least
 // delay longer (none in the benchmark; a test sets it, to see the sync in the time).
 type syncCounter struct {
 	FS
@@ -45,8 +47,8 @@ func (f countedFile) Sync() error {
 
 // saveSyncTimes opens a new log in dir on fs and times n calls of SaveAll, each of one
 // 200-byte entry and the hard state, as a replica saves a Ready with one small entry:
-// one frame, written and synced. It returns each call's time, sorted, and the syncs
-// each call made, in the order of the calls (the log's open is not counted). timer is
+// one frame, written and synced. It returns each call's time, sorted, and the file
+// syncs each call made, in the order of the calls (the log's open is not counted). timer is
 // called with true just before the first call and with false just after the last.
 func saveSyncTimes(fs *syncCounter, dir string, n int, timer func(on bool)) ([]time.Duration, []int64, error) {
 	l, _, err := Open(fs, dir, Options{Create: true})
@@ -160,18 +162,18 @@ func TestSaveSyncTimesSyncEachSave(t *testing.T) {
 // The metrics come from the right elements, in milliseconds, and a call that did not
 // sync, or no calls, is an error.
 func TestSaveSyncMetrics(t *testing.T) {
-	took := make([]time.Duration, 100)
-	syncs := make([]int64, 100)
+	took := make([]time.Duration, 200)
+	syncs := make([]int64, 200)
 	for i := range took {
 		took[i] = time.Duration(i+1) * time.Millisecond
 		syncs[i] = 1
 	}
-	syncs[7] = 3 // a call that also started a new segment
+	syncs[7] = 3 // a call that synced three times
 	m, err := saveSyncMetrics(took, syncs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]float64{"p50-ms": 51, "p99-ms": 100, "max-ms": 100, "syncs/op": 1.02}
+	want := map[string]float64{"p50-ms": 101, "p99-ms": 199, "max-ms": 200, "syncs/op": 1.01}
 	for _, unit := range saveSyncUnits {
 		if m[unit] != want[unit] {
 			t.Errorf("%s: %v, want %v", unit, m[unit], want[unit])
@@ -184,14 +186,25 @@ func TestSaveSyncMetrics(t *testing.T) {
 	if _, err := saveSyncMetrics(nil, nil); err == nil {
 		t.Error("no calls were accepted")
 	}
+	if _, err := saveSyncMetrics(took, syncs[1:]); err == nil {
+		t.Error("200 times with 199 sync counts were accepted")
+	}
 }
 
-// The benchmark itself runs, on every test run, and reports each metric: at least one
-// sync per call and a slowest time above zero.
+// The benchmark itself runs, on every test run, for 20 calls (so that it adds little
+// load to the other tests), and reports each metric: at least one sync per call and a
+// slowest time above zero. A benchmark that fails shows here only as one that did not
+// run: testing.Benchmark drops its output.
 func TestBenchmarkSaveSyncRuns(t *testing.T) {
+	f := flag.Lookup("test.benchtime")
+	old := f.Value.String()
+	if err := f.Value.Set("20x"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Value.Set(old) })
 	r := testing.Benchmark(BenchmarkSaveSync)
-	if r.N < 1 {
-		t.Fatalf("the benchmark did not run: %+v", r)
+	if r.N != 20 {
+		t.Fatalf("the benchmark ran %d calls, want 20 (0: it failed): %+v", r.N, r)
 	}
 	for _, unit := range saveSyncUnits {
 		if _, ok := r.Extra[unit]; !ok {

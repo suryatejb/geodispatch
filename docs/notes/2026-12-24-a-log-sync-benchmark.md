@@ -11,14 +11,17 @@ main, so the benchmark comes first, on its own.
 `BenchmarkSaveSync` (internal/raftnode/wal) opens a new log and times n calls of
 `SaveAll`, each of one 200-byte entry and the hard state. That is the call a replica makes
 for each Ready (internal/raftnode's storage), and for one small entry it writes one frame
-and syncs it once. The benchmark reports the mean (ns/op), the median, the 99th percentile
-and the slowest call in milliseconds, and the syncs per call. A wrapper around the real
-file system counts each call's syncs, and the benchmark fails if any call did not sync.
+and syncs it once. The benchmark reports the median, the 99th percentile and the
+slowest call in milliseconds, and the file syncs per call (Go's ns/op, the mean, comes
+with them, and is not checked). A wrapper around the real file system counts each call's file syncs, and
+the benchmark fails if any call did not sync.
 
 What it leaves out:
 
-- A Ready with more entries than one frame holds is saved in several frames, each synced,
-  and takes longer: 200 bytes is a small assignment command, not the largest.
+- A Ready with several entries writes a larger frame, and one with more than a frame holds
+  is saved in several frames, each synced: both take longer. 200 bytes is a small
+  assignment command, not the largest. For a Ready of k frames, the rule should count k
+  of the slowest calls in a row.
 - A new segment, started once the current one reaches 64 MiB, costs a file creation and
   more syncs. 2,000 calls of about 250 bytes write well under 1 MiB, so no run here starts
   one: the slowest call measured is not a segment's start.
@@ -37,10 +40,11 @@ The quantiles are the element at index q times n, rounded down, of the sorted ti
 - `TestSaveSyncTimesSyncEachSave` runs the timed loop with each sync made 2 ms slower: one
   sorted time per call, each at least 2 ms (so the sync is inside the time), and at least
   one sync per call.
-- `TestSaveSyncMetrics` checks the metrics on known times: the right elements, in
-  milliseconds, and an error for a call without a sync, or for no calls.
+- `TestSaveSyncMetrics` checks the metrics on known times (1 to 200 ms): the median, the
+  99th percentile and the slowest, in milliseconds, the syncs per call, and an error for
+  a call without a sync, for no calls, or for counts that do not match the times.
 - `TestBenchmarkSaveSyncRuns` runs the benchmark itself in every test run, CI's included,
-  and checks that it reports every metric.
+  for 20 calls, and checks that it reports every metric.
 - `TestQuantile` checks the quantile's index.
 
 The AI tool planted a fault for each check and ran them; the pull request names the run.
