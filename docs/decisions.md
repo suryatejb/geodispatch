@@ -77,7 +77,7 @@ time it was due, so a stalled server shows up in the numbers instead of slowing 
 generator down. Shown with a planted pause of 200 ms every 5 s: the p99 from the
 scheduled time rose from 1.7 ms to 155 ms, close to the 150 ms the schedule predicts,
 while the p99 from the send time stayed at 3.5 ms
-([notes](engineering-notes.md#proof-that-it-sees-a-stalled-server)). A run that sends
+([notes](notes/2026-12-20-phase-0-the-load-generator.md#proof-that-it-sees-a-stalled-server)). A run that sends
 less than 99% of its schedule is marked invalid, and its latencies are left out of every
 median; its share sent still counts, for example in the lock rule's first condition. In the baseline, all 64 runs were judged by this rule. 62
 met it; the two that did not were at the step where the server had stopped keeping up.
