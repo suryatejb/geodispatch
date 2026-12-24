@@ -35,7 +35,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   it: they compare the index with a brute-force search on random and crowded fleets, with
   query points on the corners and edges of cells.
 - **Fix:** the search stops only when no unsearched cell can hold a closer vehicle. The
-  bound is derived in the [engineering notes](engineering-notes.md#when-a-nearest-k-search-may-stop).
+  bound is derived in the [engineering notes](notes/2026-12-20-phase-0-the-spatial-index.md#when-a-nearest-k-search-may-stop).
 - **Prevention:** the brute-force comparison runs in CI on every push.
 - **Who did what:** I chose H3, required a conservative bound with a safety margin, and
   required the planted-bug proof. An AI tool wrote the nearest-k search and its tests.
@@ -295,8 +295,12 @@ off (`internal/raftnode` and `cmd/assignd`, #29), and the replica's measures of 
 commits and snapshots (`internal/raftnode` and `cmd/assignd`, #30). It also wrote the
 Phase 1 checks: the Porcupine model (`check/linear`, #22, merged), and, open when that
 session stopped, the failure test and its checks (`check/history`, #21) and the TLA+
-model (`spec/Assign.tla`, #23). I decided on 2026-12-23 that these are not the outline's
-hand-written simulation harness, which belongs to Phase 4. Whether `internal/assign` is
+model (`spec/Assign.tla`, #23; merged on the evening of 2026-12-23). I decided on
+2026-12-23 that these are not the outline's hand-written simulation harness, which belongs
+to Phase 4. I decided on 2026-12-23 that each pull request's notes go in a dated file of
+their own; an AI tool moved the earlier notes into `docs/notes/` and wrote the script
+that checked the move, run once on the commit that made it and not kept on main. Whether
+`internal/assign` is
 kept as it is, although an AI tool wrote it, is still my decision to make.
 
 ## What I'd do next

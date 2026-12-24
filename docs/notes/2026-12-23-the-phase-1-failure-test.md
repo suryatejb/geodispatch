@@ -218,6 +218,17 @@ CPUs, a 20 ms tick), four clients, not a distribution, and nothing of it on AWS.
 Each of the three known-bad runs in the same test was flagged with exactly its own
 problems. The election takes most of the outage: 18 ms pass between the new leader's
 line and the first answered write. A follower starts an election only after hearing
-nothing from a leader for its randomized election timeout, 10 to 20 ticks (200 to 400 ms
-here), so this number moves with the tick and that timeout more than with anything the
-test measures.
+nothing from a leader for its randomized election timeout, 10 to 19 ticks, which is a
+wait of about 8 to 19 ticks (about 160 to 380 ms here; the
+[election timeout's notes](2026-12-24-the-election-timeout.md) say why the shortest is
+two ticks less), so this number moves with the tick and that timeout more than with
+anything the test measures.
+
+### After merging the election timeout (#40)
+
+The election timeout became a setting (`-election-ticks`), and the `cmd/assignd` test
+replicas now run at 50 ticks, not the production 10. This test measures a failover,
+and `TestStepDownIsLogged` a CheckQuorum step-down, both counted in election timeouts,
+so both give their replicas the production 10 (`productionTicks`) and check, from each
+replica's start line, that it runs at it (`requireProductionTicks`). The numbers above
+were taken at 10 ticks, so they stand. The other tests in this file run at 50 ticks.

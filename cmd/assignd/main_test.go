@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -165,7 +166,11 @@ func tmpfsDir(t *testing.T) string {
 
 // start runs the replica, for at most replicaLimit; the test's cleanup kills it if it
 // is still running, and fails the test if the limit killed it (whatever else failed
-// first, so a replica gone silent is never left unexplained).
+// first, so a replica gone silent is never left unexplained). Its election timeout is
+// 50 ticks (a follower waits about 960 ms to 1.98 s at the 20 ms tick), as the test
+// clusters' in internal/raftnode, so that a leader slowed by its syncs on the CI runner
+// keeps its leadership; a test about elections gives "-election-ticks" again in extra,
+// and the last value wins.
 func (r *replica) start(t *testing.T, extra ...string) {
 	t.Helper()
 	limit := replicaLimit
@@ -174,7 +179,7 @@ func (r *replica) start(t *testing.T, extra ...string) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	args := append([]string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
-		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}, extra...)
+		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms", "-election-ticks", "50"}, extra...)
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
 	if r.cwd == "" {
 		r.cwd = t.TempDir() // so that a relative path stays out of the source tree
@@ -376,8 +381,10 @@ func TestLostLogRefusesTheStart(t *testing.T) {
 }
 
 // The process refuses to start with an -id not in -peers, a relative -data, a -data
-// on a memory file system, a relative -tmpfs-dir, or a -tmpfs-dir on a disk (the
-// marker's own check); the first four before it touches the directory refused.
+// on a memory file system, a relative -tmpfs-dir, a -tmpfs-dir on a disk (the
+// marker's own check), or an -election-ticks under 2 (the replica's own check, which
+// names the value it was given, so it shows that the flag reaches the replica); the
+// first four before it touches the directory refused.
 func TestStartRefusesBadArguments(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -388,6 +395,7 @@ func TestStartRefusesBadArguments(t *testing.T) {
 		{[]string{"-data", tmpfsDir(t)}, "not a local disk"},
 		{[]string{"-tmpfs-dir", "relative/shm"}, "-tmpfs-dir must be an absolute path"},
 		{[]string{"-tmpfs-dir", diskTempDir(t)}, "not on a tmpfs"},
+		{[]string{"-election-ticks", "1"}, "ElectionTicks is 1;"},
 	} {
 		r := group(t, 1)[0]
 		r.start(t, append([]string{"-new"}, c.args...)...)
@@ -555,6 +563,18 @@ func diskTempDir(t *testing.T) string {
 	}
 	t.Fatalf("no temporary directory on a local disk: %s is not one, nor the home directory (%v)", d, err)
 	return ""
+}
+
+// A replica started without -election-ticks runs with the production timeout.
+func TestElectionTicksFlagDefault(t *testing.T) {
+	fs := flag.NewFlagSet("assignd", flag.ContinueOnError)
+	o := defineFlags(fs)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if o.electionTicks != raftnode.DefaultElectionTicks {
+		t.Fatalf("-election-ticks defaults to %d, not raftnode.DefaultElectionTicks (%d)", o.electionTicks, raftnode.DefaultElectionTicks)
+	}
 }
 
 // A bad flag is refused with status 1, not the flag package's 2.
@@ -727,5 +747,20 @@ func TestAReplicaPastItsLimitIsRecorded(t *testing.T) {
 	}
 	if lived := r.ended.Sub(r.started); lived < 2*time.Second || lived > 10*time.Second {
 		t.Fatalf("recorded as running %v under a 2 s limit", lived)
+	}
+}
+
+// The test replicas run at 50 ticks (replica.start), not the production 10, as the
+// tests that are not about elections must: a replica says its timeout as it starts.
+func TestTestReplicasRunAtFiftyTicks(t *testing.T) {
+	r := group(t, 1)[0]
+	r.start(t, "-new")
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(r.out.String(), "assignd: id="); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the replica did not start within 10 s; output:\n%s", r.out)
+		}
+	}
+	if !strings.Contains(r.out.String(), " tick=20ms election-ticks=50\n") {
+		t.Fatalf("a test replica does not run at the test tick and 50 ticks; output:\n%s", r.out)
 	}
 }

@@ -23,6 +23,7 @@ import (
 
 	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
 	"github.com/suryatejb/geodispatch/check/history"
+	"github.com/suryatejb/geodispatch/internal/raftnode"
 )
 
 // The Phase 1 failure test: three replicas as processes on 127.0.0.1. One follower is
@@ -105,6 +106,26 @@ func leaderNow(t *testing.T, rs []*replica) (id, term uint64) {
 		}
 	}
 	return id, term
+}
+
+// productionTicks gives a replica the production election timeout, in place of the test
+// replicas' 50 ticks (replica.start), for the two tests about elections here: the
+// failure test measures a failover, and TestStepDownIsLogged a CheckQuorum step-down,
+// both counted in election timeouts.
+var productionTicks = []string{"-election-ticks", fmt.Sprint(raftnode.DefaultElectionTicks)}
+
+// requireProductionTicks fails the test unless each replica says, as it starts, that it
+// runs at the production election timeout.
+func requireProductionTicks(t *testing.T, rs []*replica) {
+	t.Helper()
+	want := fmt.Sprintf(" election-ticks=%d\n", raftnode.DefaultElectionTicks)
+	for _, r := range rs {
+		waitFor(t, fmt.Sprintf("replica %d's start line", r.id), 15*time.Second, func() bool { return strings.Contains(r.out.String(), "assignd: id=") })
+		if !strings.Contains(r.out.String(), want) {
+			t.Fatalf("a test about elections runs replica %d at another election timeout than the production %d ticks; its output:\n%s",
+				r.id, raftnode.DefaultElectionTicks, lastLines(r.out.String(), dumpLines))
+		}
+	}
 }
 
 func waitFor(t *testing.T, what string, within time.Duration, ok func() bool) {
@@ -315,8 +336,9 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	// one. (With 5 kept, under -race on 2 CPUs, it installed snapshot after snapshot, 52
 	// in 15 s, and never caught up.)
 	// -raft-log adds etcd Raft's own log (elections, votes, and why each proposal was
-	// dropped) to each replica's output, which a failure prints.
-	flags := []string{"-snapshot-every", snapEvery, "-keep-entries", "100", "-raft-log"}
+	// dropped) to each replica's output, which a failure prints. The replicas run at the
+	// production election timeout: what this test measures is a failover.
+	flags := append([]string{"-snapshot-every", snapEvery, "-keep-entries", "100", "-raft-log"}, productionTicks...)
 	rs := group(t, 3)
 	t.Cleanup(func() {
 		// Passed or failed, each replica's own account of its leaders, elections, drops,
@@ -335,6 +357,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	for _, r := range rs {
 		r.start(t, append([]string{"-new"}, flags...)...)
 	}
+	requireProductionTicks(t, rs)
 	waitFor(t, "a leader", 15*time.Second, func() bool { id, _ := leaderNow(t, rs); return id != 0 })
 	s := &shard{}
 	for _, r := range rs {
@@ -612,8 +635,9 @@ func TestRaftLogIsWrittenOnlyWhenAsked(t *testing.T) {
 func TestStepDownIsLogged(t *testing.T) {
 	rs := group(t, 3)
 	for _, r := range rs {
-		r.start(t, "-new")
+		r.start(t, append([]string{"-new"}, productionTicks...)...)
 	}
+	requireProductionTicks(t, rs)
 	waitFor(t, "a leader", 15*time.Second, func() bool { id, _ := leaderNow(t, rs); return id != 0 })
 	lead, term := leaderNow(t, rs)
 	before := time.Now()
