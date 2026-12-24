@@ -52,7 +52,7 @@ def series(summary, mode, key):
 
 def commit_latency(summary, machine):
     fig, axes = plt.subplots(1, 2, figsize=(9, 4.4), sharex=True)
-    fig.subplots_adjust(left=0.08, right=0.97, top=0.82, bottom=0.27, wspace=0.25)
+    fig.subplots_adjust(left=0.08, right=0.9, top=0.82, bottom=0.33, wspace=0.3)
     for ax, key, title in ((axes[0], "commit_p50_ms", "p50"), (axes[1], "commit_p99_ms", "p99")):
         for mode, label, color, marker in MODES:
             xs, ys = series(summary, mode, key)
@@ -76,13 +76,13 @@ def commit_latency(summary, machine):
             "of the warm-up until after the generator's drain: from the proposal to its result. Each assign "
             "answered OK is followed by its ride's complete, so the group commits about twice the assign rate. "
             + (f"Lower bounds only (past the last bucket): {', '.join(lower)}. " if lower else "")
-            + f"{p1.LIMITS} {machine}")
+            + f"{p1.LIMITS} Where they ran: {machine}")
     return fig
 
 
 def assigns_per_second(summary, machine):
-    fig, ax = plt.subplots(figsize=(7, 4.4))
-    fig.subplots_adjust(left=0.11, right=0.8, top=0.86, bottom=0.25)
+    fig, ax = plt.subplots(figsize=(7, 5.4))
+    fig.subplots_adjust(left=0.11, right=0.8, top=0.88, bottom=0.36)
     ax.plot(p1.RATES, p1.RATES, color=MUTED, linewidth=1, linestyle="--")
     ax.annotate("all sent answered", (p1.RATES[-1], p1.RATES[-1]), xytext=(6, 0), textcoords="offset points",
                 va="center", fontsize=8, color=MUTED)
@@ -102,7 +102,7 @@ def assigns_per_second(summary, machine):
     caption(fig, "Medians of three 60 s windows per point; a rate is drawn only if every run there counts, and a "
             "run counts only if nearly all it sent was answered, so the points sit near the dashed line by "
             "construction: the figure is where the line stops. The target is 500 per second. "
-            f"{p1.LIMITS} {machine}", width=100)
+            f"{p1.LIMITS} Where they ran: {machine}", width=100)
     return fig
 
 

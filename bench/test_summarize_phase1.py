@@ -95,7 +95,7 @@ class RunChecks(unittest.TestCase):
 
     def test_no_commit_times_does_not_count(self):
         d = run()
-        del d["server"]["histograms"][p1.COMMIT]
+        d["server"]["histograms"][p1.COMMIT]["count"] = 0
         self.bad(d, "no commit times")
 
     def test_a_run_whose_script_did_not_end_cleanly_does_not_count(self):
@@ -139,6 +139,8 @@ class RunChecks(unittest.TestCase):
 
 
 class Summary(unittest.TestCase):
+    maxDiff = None
+
     def write(self, folder, runs, statuses=None):
         for (setting, n), d in runs.items():
             os.makedirs(os.path.join(folder, setting), exist_ok=True)

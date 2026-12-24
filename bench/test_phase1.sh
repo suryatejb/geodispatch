@@ -21,7 +21,11 @@ cat > tools/assigntest.sh <<'FAKE'
 # Fake: records the flags and placement it was given as cmd/assignload and assignd would,
 # at once. FAKE_* pick, by setting-name prefix, a run that leaves no result, an invalid
 # one, one whose script fails after its result, one built from another commit, and one
-# that leaves a stray file in the tree.
+# that leaves a stray file in the tree; FAKE_KILL_RUNNER kills bench/phase1.sh itself.
+if [ -n "${FAKE_KILL_RUNNER:-}" ] && [[ "$1" == "phase1-$FAKE_KILL_RUNNER-"* ]]; then
+  kill -9 "$PPID"
+  exit 1
+fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 - "$root" "$GEODISPATCH_EVIDENCE" "${SERVER_FLAGS:-}" "$@" <<'PY'
 import json, os, subprocess, sys
@@ -131,6 +135,13 @@ echo "started; did not finish" > "$ev/phase1-results/$(git rev-parse HEAD | cut 
 s=$(run cut batch-on-250)
 [ "$s" = 1 ] && [ "$(ran cut)" = 2 ] && grep -q 'did not count: batch-on-250 run 1' "$work/cut.txt"
 verdict "a run that was cut off is not run again, and does not count" $? cut
+
+ev="$work/ev-killed"
+# The runner killed during a run: that run stays recorded as cut off, and is not run again.
+s=$(FAKE_KILL_RUNNER=batch-on-250 run killed batch-on-250)
+[ "$s" = 137 ] && s=$(run killed-again batch-on-250) && [ "$s" = 1 ] && [ "$(ran killed-again)" = 2 ] &&
+  grep -q 'batch-on-250 run 1: recorded before (started; did not finish); not run again' "$work/killed-again.txt"
+verdict "a run whose runner was killed is not run again, and does not count" $? killed-again
 
 ev="$work/ev-memory"
 # Under 3 GB available: stop before the run.
