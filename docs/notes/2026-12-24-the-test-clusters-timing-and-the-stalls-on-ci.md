@@ -88,16 +88,20 @@ gaps were limited to one term:
 A follower killed and restarted within one term still shows its downtime as a gap.
 
 Run 51611432226 shows that an injected stall can reach a follower's ticks as more than
-one stall. In the case at the test timing, two of the follower's slowed syncs came with
-no tick between them, so its longest tick gap was 1.803 s, twice the 900 ms stall and
-117 ms short of the 1.92 s shortest wait. The leader kept its leadership because the
-follower sent its acknowledgement between the two syncs: its longest gap between two
-messages to the leader was 902 ms. That message gap is what the leader's CheckQuorum
-counts; a follower's tick gap only decides when it starts an election itself. In run
-51607969975, the same case showed one stall per tick gap (724 ms). The test does not
-check that the follower keeps sending between syncs; had two stalls come with no message
-between them, the leader, whose other follower the test stops, would have heard from no
-quorum for about 1.8 s, against its 2 s window.
+one stall. In the case at the test timing, the follower's longest tick gap was 1.803 s,
+the length of two of its 900 ms slowed syncs, most likely two that came with no tick
+between them. A follower's own tick gap does not bring its election closer: the loop's
+ticker drops the ticks it misses, so a stalled follower counts less time, not more. What
+counts here is the leader's CheckQuorum, which hears the follower's messages: the
+follower's longest gap between two messages to the leader was 902 ms, under the 2 s
+window (50 ticks of 40 ms), with the leader's other follower stopped by the test. Two
+stalls with no message between them, about 1.8 s, would still keep the leadership, by
+about 200 ms. Three would not, about 2.7 s. An update can make the follower sync more
+than once (its entries, then its state once they commit), so three in a row with no message
+between them is possible (anticipated, not yet encountered). The test does not check
+that the follower sends between syncs. In run 51607969975, the 700 ms case at the test
+timing (a 30 ms tick) showed a tick gap of 724 ms, one stall, and in run 51617148142 (on
+the commit after it), the 900 ms case at the test timing showed 906 ms.
 
 ### The rule, and the timing
 
