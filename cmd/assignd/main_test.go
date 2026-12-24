@@ -157,9 +157,9 @@ func tmpfsDir(t *testing.T) string {
 }
 
 // start runs the replica, for at most a minute; the test's cleanup stops it if it is
-// still running. Its election timeout is 50 ticks of a 30 ms tick (a follower waits about
-// 1.44 to 2.97 s), as the test clusters' in internal/raftnode, so that neither a leader
-// slowed by its syncs on the CI runner nor the worst stall seen there (700 ms, #42)
+// still running. Its election timeout is 50 ticks of a 40 ms tick (a follower waits about
+// 1.92 to 3.96 s), as the test clusters' in internal/raftnode, so that neither a leader
+// slowed by its syncs on the CI runner nor the worst stall seen there (900 ms, #42)
 // ends a leadership: the rule is a shortest wait of at least twice each
 // (internal/raftnode's worstStall). A test about elections gives "-election-ticks" and
 // "-tick" again in extra, and the last value wins.
@@ -215,7 +215,8 @@ func (r *replica) start(t *testing.T, extra ...string) {
 }
 
 // lastFlag returns the value a flag was last given in args (the one the replica runs
-// with), or "" if it was not given.
+// with), or "" if it was not given. It reads "-flag value" and "-flag=value", the forms
+// the tests use, not the "--flag" forms the flag package also takes.
 func lastFlag(args []string, flag string) string {
 	v := ""
 	for i, a := range args {
@@ -392,7 +393,7 @@ func TestATestReplicaReportsItsStalls(t *testing.T) {
 		}
 		time.Sleep(3 * testReplicaTick) // a few ticks, so that there is a gap between two
 	}) // its cleanup, which stops it and reports, has run
-	want := regexp.MustCompile(`^report: stalls: replica 1: the longest gap between two ticks [0-9.]+m?s; the tick is 30ms, election ticks 50$`)
+	want := regexp.MustCompile(`^report: stalls: replica 1: the longest gap between two ticks [0-9.]+m?s; the tick is 40ms, election ticks 50$`)
 	if len(lines) != 1 || !want.MatchString(lines[0]) {
 		t.Fatalf("the replica reported %q, want one line like %v", lines, want)
 	}
@@ -784,12 +785,12 @@ func TestReplicaPortsAreTakenBackWhenTheTestEnds(t *testing.T) {
 // The two packages cannot share a test constant, so each keeps its own; the notes of
 // #42's fix give its source.
 const (
-	testReplicaTick          = 30 * time.Millisecond
+	testReplicaTick          = 40 * time.Millisecond
 	testReplicaElectionTicks = 50
-	worstStall               = 700 * time.Millisecond
+	worstStall               = 900 * time.Millisecond
 )
 
-// The test replicas run at 50 ticks of 30 ms (replica.start), not the production 10, as
+// The test replicas run at 50 ticks of 40 ms (replica.start), not the production 10, as
 // the tests that are not about elections must: a replica says its timing as it starts.
 // A follower's shortest wait, about ElectionTicks-2 ticks, is at least twice worstStall.
 func TestTestReplicasRunAtFiftyTicks(t *testing.T) {
@@ -803,7 +804,7 @@ func TestTestReplicasRunAtFiftyTicks(t *testing.T) {
 			t.Fatalf("the replica did not start within 10 s; output:\n%s", r.out)
 		}
 	}
-	if !strings.Contains(r.out.String(), " tick=30ms election-ticks=50\n") {
+	if !strings.Contains(r.out.String(), " tick=40ms election-ticks=50\n") {
 		t.Fatalf("a test replica does not run at the test tick and 50 ticks; output:\n%s", r.out)
 	}
 }

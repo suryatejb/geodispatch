@@ -14,14 +14,14 @@ import (
 )
 
 // A leader whose log syncs each take 650 ms keeps its leadership with the test clusters'
-// election timeout, 50 ticks: a follower waits at least about 48 ticks (1.44 s at the
+// election timeout, 50 ticks: a follower waits at least about 48 ticks (1.92 s at the
 // test tick), more than twice the sync. While it syncs, the leader sends nothing. The slowed
-// syncs sleep instead of syncing (slowFS with on set), so each takes 650 ms whatever the
+// syncs sleep instead of syncing (slowFS with on set), so each takes 900 ms whatever the
 // disk does. They are slow only on the leader, and only once it leads, as in a scratch
 // experiment of 2026-12-23 in which the production timeout's 10 ticks (at a 10 ms tick)
 // lost the leadership at syncs of 100 ms in 3 of 5 runs and at 150 ms in 5 of 5 (WSL 2,
 // 4 of 16 CPUs, the race detector; the notes give the evidence). With that
-// timeout a follower waits at most 19 ticks, 570 ms at the test tick, less than one slowed
+// timeout a follower waits at most 19 ticks, 760 ms at the test tick, less than one slowed
 // sync, so this test fails (the planted fault short-timeout-slow-syncs). (Before #42 the
 // test tick was 10 ms and the syncs 220 ms: the same proportions.) The term and
 // the leader of every replica are checked after each update, so a follower that left
@@ -31,9 +31,9 @@ import (
 // the Save of the hard state once the entry commits (the test logs the count per
 // update, with -v). The leader sends each Ready's messages after
 // its sync, so its silence is one sync; were no message to go out between the two, it
-// would be 1.3 s, still under the 1.44 s.
+// would be 1.8 s, still under the 1.92 s.
 func TestSlowSyncsStartNoElection(t *testing.T) {
-	const delay, proposals = 650 * time.Millisecond, 15
+	const delay, proposals = 900 * time.Millisecond, 15
 	slow := map[uint64]*atomic.Bool{1: {}, 2: {}, 3: {}}
 	syncs := &atomic.Int64{}
 	c := newClusterOn(t, 18, assign.DefaultConfig, never, func(id uint64) wal.FS {
@@ -147,6 +147,18 @@ func requireProductionTimeout(t *testing.T, c *cluster) {
 	}
 }
 
+// requireTestTiming fails the test unless every replica of c runs at the test clusters'
+// timing, testElectionTicks at testTick, as its own Config says.
+func requireTestTiming(t *testing.T, c *cluster) {
+	t.Helper()
+	for _, id := range c.ids {
+		if got, tick := c.nodes[id].cfg.ElectionTicks, c.nodes[id].cfg.Tick; got != testElectionTicks || tick != testTick {
+			t.Fatalf("a test at the test timing runs replica %d at ElectionTicks %d with a %v tick, not %d at testTick, %v",
+				id, got, tick, testElectionTicks, testTick)
+		}
+	}
+}
+
 // A leader keeps its leadership while its only follower stalls again and again. The
 // third replica is stopped, so the leader hears from a quorum only through the stalled
 // follower. The stalls are the follower's log syncs, slowed (slowFS): its loop takes no
@@ -156,10 +168,12 @@ func requireProductionTimeout(t *testing.T, c *cluster) {
 // The cases:
 //   - 260 ms, the longest gap between two ticks of the follower whose stall ended a
 //     leadership on CI (#42, run 51563746642), at the production timeout, 10 ticks, at
-//     electionTestTick: a window of 2 s. At the tick these tests had before, 10 ms, it
+//     electionTestTick: a window of 2.5 s. At the tick these tests had before, 10 ms, it
 //     is 100 ms, and the leader steps down (the planted fault old-election-timing).
 //   - worstStall at the same timing, and at the test clusters' 50 ticks at testTick, a
-//     window of 1.5 s: the worst stall seen on CI can't end a leadership at either.
+//     window of 2 s: the worst stall seen on CI can't end a leadership at either. At
+//     the 10 ms tick each fails too (the planted faults old-election-timing-worst and
+//     test-tick-at-ten). requireTestTiming checks each replica's own timing.
 func TestAStalledFollowerKeepsTheLeader(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -187,8 +201,8 @@ func stalledFollowerKeepsTheLeader(t *testing.T, stall time.Duration, production
 	}, opts...)
 	if production {
 		requireProductionTimeout(t, c)
-	} else if c.electionTicks != testElectionTicks || c.tick != testTick {
-		t.Fatalf("the test timing case runs at ElectionTicks %d with a %v tick, not %d at %v", c.electionTicks, c.tick, testElectionTicks, testTick)
+	} else {
+		requireTestTiming(t, c)
 	}
 	lead := c.leader()
 	c.propose(lead, update("first"))

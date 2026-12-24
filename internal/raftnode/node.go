@@ -208,8 +208,10 @@ type heard struct {
 // stopped sending shows one, whatever stopped it (a stall, a stop, a cut link). Only two
 // messages of the same term make a message gap: a sender that has nothing to send, such
 // as a follower to another between two elections, is then not counted, as a new term
-// begins with each election. Only the replicas in Config.Peers, other than this one,
-// are counted as senders.
+// begins with each election that reaches a vote. Only the replicas in Config.Peers,
+// other than this one, are counted as senders. A message without a term (a forwarded
+// proposal or read index: Raft sends them with term 0) is not counted, and does not
+// move its sender's last message either.
 type Stalls struct {
 	Tick time.Duration            // the longest gap between two ticks
 	From map[uint64]time.Duration // by sender: the longest gap between two of its messages of one term
@@ -227,8 +229,11 @@ func (n *Node) Stalls() Stalls {
 }
 
 // noteMessage records that Step was handed a message of a term from a sender. A sender
-// that is not one of the other peers is not recorded.
+// that is not one of the other peers, and a message without a term, are not recorded.
 func (n *Node) noteMessage(from, term uint64, now time.Time) {
+	if term == 0 {
+		return
+	}
 	if from == n.cfg.ID || !slices.Contains(n.cfg.Peers, from) {
 		return
 	}

@@ -48,34 +48,34 @@ func (f transportFunc) Send(m []*pb.Message) { f(m) }
 // (CheckQuorum), and a follower that hears nothing from the leader for its own timeout
 // campaigns, the shortest of which is about ElectionTicks-2 ticks (Config.ElectionTicks).
 // The rule: that shortest wait, at the test tick, is at least twice worstStall, the
-// longest gap between two ticks recorded on CI but for those of a replica installing a
-// snapshot (700 ms, #21's CI run 51410154257; the notes give each source, and why the
-// installs, up to 2.36 s, are left out). The twice is the margin #40's rule against slow
-// syncs has, as a stall longer than any recorded yet may come. cmd/assignd's test
-// replicas keep the same value (its worstStall).
-const worstStall = 700 * time.Millisecond
+// longest gap between two ticks recorded on CI that is not shown to be at a replica's
+// snapshot install (900 ms, #21's CI run 51401152202; the notes give each source, and why
+// the gaps shown to be at an install, up to 2.36 s, are left out). The twice is the
+// margin #40's rule against slow syncs has, as a stall longer than any recorded yet may
+// come. cmd/assignd's test replicas keep the same value (its worstStall).
+const worstStall = 900 * time.Millisecond
 
 // testTick is the tick of every test replica but those of the tests about elections:
-// at testElectionTicks, a follower waits at least about 48 ticks, 1.44 s, over twice
+// at testElectionTicks, a follower waits at least about 48 ticks, 1.92 s, over twice
 // worstStall (TestTheTestTimingWithstandsTheWorstStall).
-const testTick = 30 * time.Millisecond
+const testTick = 40 * time.Millisecond
 
 // testElectionTicks is the election timeout of every test replica but those of the
-// tests about elections (productionTimeout): 50 ticks, so a follower waits about 1.44 to
-// 2.97 s at the test tick. The rule against slow syncs (Config.ElectionTicks) is met too:
+// tests about elections (productionTimeout): 50 ticks, so a follower waits about 1.92 to
+// 3.96 s at the test tick. The rule against slow syncs (Config.ElectionTicks) is met too:
 // twice the slowest log write and sync seen on the CI runner, 203 ms, is 406 ms. The
-// production timeout's 10 ticks, at this tick, are a wait of about 240 to 570 ms:
-// TestSlowSyncsStartNoElection shows that 50 ticks keep the leadership under 650 ms
+// production timeout's 10 ticks, at this tick, are a wait of about 320 to 760 ms:
+// TestSlowSyncsStartNoElection shows that 50 ticks keep the leadership under 900 ms
 // syncs, and its planted fault short-timeout-slow-syncs that 10 ticks lose it.
 const testElectionTicks = 50
 
 // electionTestTick is the tick of the tests about elections, which keep the production
 // election timeout, DefaultElectionTicks (productionTimeout): at 10 ticks a follower
-// waits at least about 8 ticks, 1.6 s, over twice worstStall. At the tick they had
+// waits at least about 8 ticks, 2 s, over twice worstStall. At the tick they had
 // before, 10 ms, that wait was 80 ms, and a stall of a follower of 260 ms (seen on CI,
 // #42) ended a leadership: TestAStalledFollowerKeepsTheLeader, and its planted fault
 // old-election-timing.
-const electionTestTick = 200 * time.Millisecond
+const electionTestTick = 250 * time.Millisecond
 
 // productionTimeout gives a cluster's replicas the production election timeout,
 // DefaultElectionTicks, for the tests about elections: what they check is when an
@@ -964,7 +964,9 @@ func TestMessagesFollowTheLog(t *testing.T) {
 		c.started = append(c.started, n)
 		net.Join(id, n)
 	}
-	// force makes a follower campaign, and waits for a leader of a later term.
+	// force makes a follower campaign, and waits for a leader of a later term. Its
+	// MsgTimeoutNow, handed to Step as from the leader, counts in the follower's stalls
+	// as a message from the leader.
 	force := func() {
 		lead := c.leader()
 		was, _ := c.nodes[lead].Status()

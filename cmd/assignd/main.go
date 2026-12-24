@@ -314,8 +314,9 @@ func run(ctx context.Context, o options) int {
 	return status
 }
 
-// stallsLine says how long the replica went without a tick, and without a message from
-// each other replica, at the longest (raftnode.Stalls), on one line: the tests report it.
+// stallsLine says how long the replica went without a tick, and without a message of
+// one term from each other replica, at the longest (raftnode.Stalls), on one line: the
+// tests report it.
 func stallsLine(s raftnode.Stalls) string {
 	from := make([]uint64, 0, len(s.From))
 	for id := range s.From {

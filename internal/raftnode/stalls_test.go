@@ -18,7 +18,7 @@ import (
 // and each follower's longest gap between two of its messages are at least about that.
 // (A message is timed as it is handed to the follower, and those sent just before the
 // sync may be handed a little late, hence the 300 ms checked.) At the test clusters'
-// 50 ticks, a follower waits at least 1.44 s, so the leader keeps its leadership; the
+// 50 ticks, a follower waits at least 1.92 s, so the leader keeps its leadership; the
 // update's outcome is not what the test checks.
 func TestStallsAreRecorded(t *testing.T) {
 	const delay, least = 400 * time.Millisecond, 300 * time.Millisecond
@@ -61,7 +61,7 @@ func TestTheClusterReportsItsStalls(t *testing.T) {
 		c.propose(c.leader(), update("first"))
 		c.settle(1)
 	}) // its cleanup, which reports, has run
-	want := regexp.MustCompile(`^report: stalls: the longest gap between two ticks [0-9.]+m?s \(replica [123]\), between two messages [0-9.]+m?s \(from replica [123] to [123]\); the tick is 30ms, ElectionTicks 50$`)
+	want := regexp.MustCompile(`^report: stalls: the longest gap between two ticks [0-9.]+m?s \(replica [123]\), between two messages [0-9.]+m?s \(from replica [123] to [123]\); the tick is 40ms, ElectionTicks 50$`)
 	if len(lines) != 1 || !want.MatchString(lines[0]) {
 		t.Fatalf("the cluster reported %q, want one line like %v", lines, want)
 	}
@@ -71,7 +71,7 @@ func TestTheClusterReportsItsStalls(t *testing.T) {
 // alone no tick gap: a gap needs two of each. The longest gap is kept, not the last; a
 // message gap needs two messages of one term from one of the other peers.
 func TestStallsNeedTwoOfEach(t *testing.T) {
-	n := &Node{cfg: Config{ID: 1, Peers: []uint64{1, 2, 3, 4}}, fromAt: map[uint64]heard{}, longestFrom: map[uint64]time.Duration{}}
+	n := &Node{cfg: Config{ID: 1, Peers: []uint64{1, 2, 3, 4, 5}}, fromAt: map[uint64]heard{}, longestFrom: map[uint64]time.Duration{}}
 	at := time.Unix(100, 0)
 	n.noteTick(at)
 	n.noteMessage(2, 5, at)
@@ -91,11 +91,17 @@ func TestStallsNeedTwoOfEach(t *testing.T) {
 	n.noteMessage(1, 5, at.Add(500*time.Millisecond))
 	n.noteMessage(9, 5, at)
 	n.noteMessage(9, 5, at.Add(500*time.Millisecond))
+	// Replica 5's messages of term 0 (forwarded proposals) neither make a gap nor move
+	// its last message: its gap is the 500ms between its two messages of term 5.
+	n.noteMessage(5, 5, at)
+	n.noteMessage(5, 0, at.Add(10*time.Millisecond))
+	n.noteMessage(5, 0, at.Add(20*time.Millisecond))
+	n.noteMessage(5, 5, at.Add(500*time.Millisecond))
 	s := n.Stalls()
 	if s.Tick != 30*time.Millisecond {
 		t.Errorf("longest tick gap %v, want the 30ms of the first two ticks", s.Tick)
 	}
-	if s.From[2] != 70*time.Millisecond || len(s.From) != 1 {
-		t.Errorf("message gaps %v, want replica 2's 70ms only (replica 3 sent one, replica 4's are of two terms, 1 is this replica, 9 no peer)", s.From)
+	if s.From[2] != 70*time.Millisecond || s.From[5] != 500*time.Millisecond || len(s.From) != 2 {
+		t.Errorf("message gaps %v, want replica 2's 70ms and replica 5's 500ms only (replica 3 sent one, replica 4's are of two terms, 5's of term 0 not counted, 1 is this replica, 9 no peer)", s.From)
 	}
 }
