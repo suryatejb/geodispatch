@@ -45,19 +45,32 @@ were written down before the runs, in
 
 | File | What it is |
 |---|---|
-| `phase1.sh` | Runs every setting, three times each, in rounds (in WSL or Linux), each against a fresh group started by `tools/assigntest.sh`. Resumable like `baseline.sh`; a whole run copies the results into `results/phase1` and writes the summary there |
+| `phase1.sh` | Runs every setting, three times each, in rounds (in WSL or Linux), each against a fresh group started by `tools/assigntest.sh`. Each run is made once per commit and recorded however it ends (`runN.status`), never run again; a whole run copies every result and status into `results/phase1` and writes the summary there |
 | `summarize_phase1.py` | The settings, the checks a run must pass to count, and the summary: medians of three runs per setting, and whether the 500 assigns/s target was met |
 | `test_summarize_phase1.py` | Tests of those checks and the summary on made-up results, run in CI |
 | `test_phase1.sh` | Tests of `phase1.sh` with a fake `tools/assigntest.sh`, run in CI |
+| `../tools/test_assigntest.sh` | Tests of `tools/assigntest.sh`'s checks with a fake `assignd` and `assignload`, run in CI |
 | `plot_phase1.py` | Draws the commit-latency and assigns-per-second charts from `summary.json` |
 
 ```sh
-bash bench/phase1.sh              # about 35 minutes; or give a setting's name prefix
+bash bench/phase1.sh              # about 50 minutes; or give a setting's name prefix
 python bench/summarize_phase1.py
 python bench/plot_phase1.py       # needs matplotlib (requirements.txt)
 ```
 
 The settings run with batching on and off through `assignd -batch`, which the batching
 pull request (#29) adds; until it is on main, `phase1.sh` has nothing to compare and its
-runs fail at the replicas' start. No result is in `results/phase1` yet.
+runs fail at the replicas' start. No result is in `results/phase1` yet. After a whole
+run, commit `results/phase1` as it is, the runs that did not count included.
+
+An AI tool wrote these scripts; I have not reviewed them. Who ran each measurement is
+said in its notes.
+
+### What these numbers don't show
+
+- A network: the three replicas and the generator are processes on one laptop under
+  WSL 2, talking over 127.0.0.1.
+- Separate disks: all three replicas' logs sync to one shared virtual disk.
+- Separate machines' CPUs: the processes share the laptop's CPUs, pinned apart.
+- More than one shard.
 

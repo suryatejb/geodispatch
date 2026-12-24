@@ -70,9 +70,13 @@ def commit_latency(summary, machine):
         ax.set_ylabel("ms")
     axes[0].legend(frameon=False, fontsize=8, loc="upper left")
     fig.suptitle("Phase 1: commit latency on the leader, with and without batching", x=0.01, ha="left", fontsize=12)
-    caption(fig, "Medians of three 60 s runs per point, from the leader's own histogram (bucket estimates): from "
-            "the proposal to its result. Each assign answered OK is followed by its ride's complete, so the "
-            f"group commits about twice the assign rate. {machine}")
+    lower = sorted({f"{name} {k[len('commit_'):-len('_ms')]}" for name, v in summary["settings"].items()
+                    if v.get("reported") for k in v["median"]["lower_bounds"] if k.startswith("commit_")})
+    caption(fig, "Medians of three runs per point, from the leader's own histogram (bucket estimates), from the end "
+            "of the warm-up until after the generator's drain: from the proposal to its result. Each assign "
+            "answered OK is followed by its ride's complete, so the group commits about twice the assign rate. "
+            + (f"Lower bounds only (past the last bucket): {', '.join(lower)}. " if lower else "")
+            + f"{p1.LIMITS} {machine}")
     return fig
 
 
@@ -95,7 +99,10 @@ def assigns_per_second(summary, machine):
     ax.set_ylabel("assigns answered OK per second")
     ax.legend(frameon=False, fontsize=8, loc="upper left")
     fig.suptitle("Phase 1: assignments per second", x=0.01, ha="left", fontsize=12)
-    caption(fig, f"Medians of three 60 s runs per point; the target is 500 per second. {machine}", width=100)
+    caption(fig, "Medians of three 60 s windows per point; a rate is drawn only if every run there counts, and a "
+            "run counts only if nearly all it sent was answered, so the points sit near the dashed line by "
+            "construction: the figure is where the line stops. The target is 500 per second. "
+            f"{p1.LIMITS} {machine}", width=100)
     return fig
 
 

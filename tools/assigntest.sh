@@ -8,16 +8,21 @@
 #   LOADGEN_CPUS  CPUs for assignload (default 6-9)
 #   SERVER_FLAGS  extra assignd flags for every replica, e.g. "-batch=false"
 #   GEODISPATCH_EVIDENCE  output directory (default: the Windows evidence folder, from WSL)
+#   ASSIGNTEST_BIN_DIR    for this script's own tests only: take assignd and assignload
+#                         from there instead of building them (bench/phase1.sh unsets it)
 #
-# The three replicas start together with -new, each with its own data directory (on the
-# Linux file system, not /mnt/c), its own tmpfs marker directory and -metrics, on
+# The three replicas start together with -new, each with its own data directory (under
+# TMPDIR, else /tmp; the script refuses a tmpfs or ramfs there, where a sync costs nothing,
+# and records the file system in the result's note), its own tmpfs marker directory and
+# -metrics, on
 # 127.0.0.1 ports below the ephemeral range. Once one of them serves
 # geodispatch_raft_is_leader 1, assignload runs against that one, and reads its metrics.
-# -duration must be whole seconds; the generator gets the run, its drain and a minute for
-# its files, the replicas 30 s more than that.
+# -duration must be whole seconds; the generator gets two minutes for its vehicles, the
+# run, its drain and a minute for its files, the replicas 45 s more than that.
 #
 # Exit status: the generator's (3 means an invalid run), or 1 if a replica was not running
-# at the end or did not stop cleanly, or no leader was found within 15 s. Each replica's
+# at the end or did not stop cleanly, or no leader was found within 15 s (or every replica
+# had stopped), 2 if the data directories would be on a tmpfs. Each replica's
 # output is saved beside the result, as <result>-replica<N>.log.
 set -euo pipefail
 
@@ -35,7 +40,7 @@ for i in "${!args[@]}"; do
   seconds="${BASH_REMATCH[1]}"
 done
 [ -n "$seconds" ] || { echo "assigntest.sh: give -duration <N>s" >&2; exit 2; }
-loadgen_limit=$((seconds + 1 + 15 + 60))
+loadgen_limit=$((120 + seconds + 1 + 15 + 60))
 replica_limit=$((loadgen_limit + 45))
 
 read -r -a cpus <<< "${REPLICA_CPUS:-0-1 2-3 4-5}"
@@ -50,6 +55,13 @@ export GEODISPATCH_EVIDENCE
 mkdir -p "$GEODISPATCH_EVIDENCE"
 
 work="$(mktemp -d)"
+fs="$(stat -f -c %T "$work")"
+case "$fs" in
+  tmpfs|ramfs)
+    rmdir "$work"
+    echo "assigntest.sh: the data directories would be on a $fs, where a sync costs nothing; set TMPDIR to a directory on a disk" >&2
+    exit 2 ;;
+esac
 shm="$(mktemp -d /dev/shm/geodispatch-assigntest.XXXXXX)"
 pids=()
 cleanup() {
@@ -59,7 +71,11 @@ cleanup() {
   rm -rf "$work" "$shm"
 }
 trap cleanup EXIT
-(cd "$root" && go build -o "$work/assignd" ./cmd/assignd && go build -o "$work/assignload" ./cmd/assignload)
+if [ -n "${ASSIGNTEST_BIN_DIR:-}" ]; then
+  cp "$ASSIGNTEST_BIN_DIR/assignd" "$ASSIGNTEST_BIN_DIR/assignload" "$work/"
+else
+  (cd "$root" && go build -o "$work/assignd" ./cmd/assignd && go build -o "$work/assignload" ./cmd/assignload)
+fi
 
 # Six free ports on 127.0.0.1, below the ephemeral range (32768 and up), so that no
 # outgoing connection takes one between this check and the replicas' start.
@@ -89,9 +105,14 @@ for id in 1 2 3; do
   pids+=($!)
 done
 
-# The leader: the replica whose metrics say it leads.
-target="" metrics=""
-for _ in $(seq 150); do
+# The leader: the replica whose metrics say it leads, within 15 s.
+target="" metrics="" running=3
+SECONDS=0
+while [ "$SECONDS" -lt 15 ] && [ "$running" != 0 ]; do
+  running=0
+  for p in "${pids[@]}"; do
+    if kill -0 "$p" 2>/dev/null; then running=$((running + 1)); fi
+  done
   for id in 1 2 3; do
     line="$(grep -m1 '^assignd: id=' "$work/replica$id.out" || true)"
     m="$(grep -o 'metrics=[0-9.:]*' <<< "$line" | cut -d= -f2 || true)"
@@ -104,13 +125,15 @@ for _ in $(seq 150); do
   sleep 0.1
 done
 if [ -z "$target" ]; then
+  if [ "$running" = 0 ]; then echo "assigntest.sh: every replica had stopped before one led" >&2; fi
   echo "assigntest.sh: no replica led within 15 s" >&2
   for id in 1 2 3; do echo "--- replica $id" >&2; cat "$work/replica$id.out" >&2; done
   exit 1
 fi
 echo "assigntest.sh: replica $leader leads; assignload runs against $target"
 
-note="three assignd replicas on CPUs ${cpus[*]} (replica $leader led), assignload on CPUs $loadgen_cpus (taskset); $(nproc --all) CPUs on the machine; extra assignd flags: '${SERVER_FLAGS:-}'"
+# The machine's part first; summarize_phase1.py keeps what comes before "; leader:".
+note="three assignd replicas on CPUs ${cpus[*]}, assignload on CPUs $loadgen_cpus (taskset); replica data directories on $fs (stat -f); $(nproc --all) CPUs on the machine; leader: replica $leader; extra assignd flags: '${SERVER_FLAGS:-}'"
 status=0
 timeout "$loadgen_limit" taskset -c "$loadgen_cpus" "$work/assignload" -target "$target" -metrics "http://$metrics/metrics" \
   -label "$label" -note "$note" "$@" | tee "$work/assignload.out" || status=${PIPESTATUS[0]}

@@ -1,16 +1,20 @@
 """The Phase 1 measurements: their settings, the checks a run must pass, and the summary.
 
     python3 bench/summarize_phase1.py --settings        # one line per setting: name, then assignd flags | assignload flags
-    python3 bench/summarize_phase1.py --check <result.json> <setting>
+    python3 bench/summarize_phase1.py --placement       # the replicas' CPU lists, then the generator's
+    python3 bench/summarize_phase1.py --check <runN.json> <setting>
     python3 bench/summarize_phase1.py [results dir]     # writes summary.md and summary.json there
 
 The rules were written down before the runs, in
 docs/notes/2026-12-24-phase-1-measurements-decided-before-the-runs.md. A run counts only
 if every check below passes; a setting is reported only if all three of its runs count.
+Beside each runN.json, bench/phase1.sh writes runN.status: how tools/assigntest.sh ended
+("exit 0" if it ended cleanly). A run without "exit 0" there does not count.
 """
 
 import json
 import os
+import re
 import statistics
 import sys
 
@@ -20,10 +24,22 @@ from runcheck import provenance_problem, same  # noqa: E402
 RATES = (250, 500, 1000, 2000)
 RUNS = 3
 DURATION, WARMUP = "70s", "10s"
-COMMON = ["-duration", DURATION, "-warmup", WARMUP, "-vehicles", "2000", "-max-in-flight", "256", "-arrivals", "even"]
+# 8,000 vehicles and 4,096 assigns in flight, so that the generator is not what stops a run
+# at 2,000 assigns/s: by Little's law that many in flight allows about 2 s per assign, and
+# that many vehicles about 4 s per ride (its assign and its complete). See the notes.
+VEHICLES, MAX_IN_FLIGHT = 8000, 4096
+COMMON = ["-duration", DURATION, "-warmup", WARMUP, "-vehicles", str(VEHICLES), "-max-in-flight", str(MAX_IN_FLIGHT),
+          "-arrivals", "even"]
+# Where each replica and the generator run (taskset); each replica has GOMAXPROCS 2.
+REPLICA_CPUS, LOADGEN_CPUS = ("0-1", "2-3", "4-5"), "6-9"
 COMMIT = "geodispatch_commit_duration_seconds"
 SNAPSHOT = "geodispatch_snapshot_duration_seconds"
+LEADER = "geodispatch_raft_is_leader"
 TARGET_RATE, TARGET_SHARE = 500, 0.99
+# Beside every number these scripts write.
+LIMITS = ("One laptop under WSL 2: the three replicas and the generator share its CPUs (pinned apart), all three "
+          "replicas' logs sync to one shared virtual disk, and every message goes over loopback, so there is no "
+          "network delay. Separate machines would give other numbers.")
 
 
 def settings():
@@ -42,19 +58,43 @@ CONFIG_FIELDS = {"-rate": "assign_rate_per_sec", "-duration": "duration", "-warm
                  "-max-in-flight": "max_in_flight", "-arrivals": "arrivals", "-seed": "seed"}
 
 
-def run_problem(d, setting, run):
-    """Why a result can't count as run <run> of <setting>, or None."""
+def status_path(path):
+    return path[:-len(".json")] + ".status"
+
+
+def read_status(path):
+    """How tools/assigntest.sh ended for the run whose result is at <path>, or None if not recorded."""
+    try:
+        with open(status_path(path), encoding="utf-8") as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return None
+
+
+def run_problem(d, setting, run, status):
+    """Why a result can't count as run <run> of <setting>, or None. <status> is its runN.status."""
     server_flags, loadgen_flags = settings()[setting]
     problem = provenance_problem(d)
     if problem:
         return problem
     if d.get("valid") is not True:
         return f"the run is invalid: {d.get('invalid_because')}"
+    if status != "exit 0":
+        return f"tools/assigntest.sh did not end cleanly: {status or 'no exit status recorded'}"
     info = d["server"]["info"]
     want = {**SERVER_DEFAULTS, "server": "assignd", "batch": server_flags[0].split("=")[1]}
     for k, v in want.items():
         if info.get(k) != v:
             return f"the server's {k} is {info.get(k)!r}, not {v!r}"
+    if info.get("cpus") not in REPLICA_CPUS or info.get("gomaxprocs") != "2":
+        return f"the leader ran on CPUs {info.get('cpus')!r} with GOMAXPROCS {info.get('gomaxprocs')!r}, not one of {REPLICA_CPUS} with 2"
+    if d.get("cpu_affinity") != LOADGEN_CPUS:
+        return f"the generator ran on CPUs {d.get('cpu_affinity')!r}, not {LOADGEN_CPUS!r}"
+    fs = re.search(r"replica data directories on (\S+) ", d["config"].get("note", ""))
+    if not fs or fs.group(1) in ("tmpfs", "ramfs"):
+        return f"the replicas' data directories were not on a disk: {fs.group(1) if fs else 'not recorded'}"
+    if d["server"].get("gauges", {}).get(LEADER) != {"start": 1, "end": 1}:
+        return f"the target did not lead through the window: {d['server'].get('gauges', {}).get(LEADER)}"
     flags = loadgen_flags + ["-seed", str(run)]
     for i in range(0, len(flags), 2):
         field = CONFIG_FIELDS[flags[i]]
@@ -62,67 +102,117 @@ def run_problem(d, setting, run):
             return f"{field} is {d['config'].get(field)!r}, not {flags[i + 1]!r}"
     if d["server"].get("histograms", {}).get(COMMIT, {}).get("count", 0) <= 0:
         return "the server reported no commit times"
+    figures(d)  # every field the summary reads is there
     return None
 
 
+def ok_per_sec(d):
+    """Assigns answered OK per second in the measured window (ok_replies_per_second counts from the start)."""
+    warm, length = int(WARMUP[:-1]), int(DURATION[:-1]) - int(WARMUP[:-1])
+    return sum(d["assign"]["ok_replies_per_second"][warm:warm + length]) / length
+
+
 def figures(d):
-    """The numbers one run gives."""
+    """The numbers one run gives. A server-side quantile past the histogram's last bucket has
+    no upper bound: its estimate is only a lower bound, and is listed in "lower_bounds"."""
     a, h = d["assign"], d["server"]["histograms"]
-    warm, length = int(WARMUP[:-1]), int(DURATION[:-1]) - int(WARMUP[:-1])  # the measured window
-    window = a["ok_replies_per_second"][warm:warm + length]
     snap = h.get(SNAPSHOT, {"count": 0})
-    return {
-        "ok_assigns_per_sec": sum(window) / length,
+    out = {
+        "ok_assigns_per_sec": ok_per_sec(d),
         "assign_p50_ms": a["latency_from_scheduled"]["p50_ms"],
         "assign_p99_ms": a["latency_from_scheduled"]["p99_ms"],
         "assign_p99_9_ms": a["latency_from_scheduled"]["p99_9_ms"],
-        "commit_p50_ms": h[COMMIT]["p50"]["estimate_ms"],
-        "commit_p99_ms": h[COMMIT]["p99"]["estimate_ms"],
         "commit_count": h[COMMIT]["count"],
         "snapshots": snap["count"],
-        "snapshot_p50_ms": snap["p50"]["estimate_ms"] if snap["count"] else None,
-        "snapshot_p99_ms": snap["p99"]["estimate_ms"] if snap["count"] else None,
     }
+    lower = []
+    for key, hist, q in (("commit_p50_ms", h[COMMIT], "p50"), ("commit_p99_ms", h[COMMIT], "p99"),
+                         ("snapshot_p50_ms", snap, "p50"), ("snapshot_p99_ms", snap, "p99")):
+        if not hist["count"]:
+            out[key] = None
+            continue
+        out[key] = hist[q]["estimate_ms"]
+        if "high_ms" in hist[q] and hist[q]["high_ms"] is None:
+            lower.append(key)
+    out["lower_bounds"] = lower
+    return out
+
+
+def note_machine(note):
+    """The part of a run's note that describes the machine, without the per-run parts."""
+    return note.split("; leader:")[0]
 
 
 def summarize(results):
-    """The summary of a results folder: results/<setting>/run<N>.json."""
-    out = {"settings": {}, "problems": [], "machine": ""}
-    notes = set()
+    """The summary of a results folder: results/<setting>/runN.json and runN.status."""
+    out = {"settings": {}, "problems": [], "machine": "", "limits": LIMITS}
+    notes, commits = set(), set()
     for setting in settings():
         runs, problems = [], []
         for run in range(1, RUNS + 1):
             path = os.path.join(results, setting, f"run{run}.json")
+            status = read_status(path)
+            d = None
             try:
                 with open(path, encoding="utf-8") as f:
                     d = json.load(f)
-                problem = run_problem(d, setting, run)
+                problem = run_problem(d, setting, run, status)
+                if not problem:
+                    runs.append(figures(d))
             except FileNotFoundError:
-                problem = "no result"
+                problem = "no result" + (f" ({status})" if status else "")
             except (OSError, ValueError, KeyError, TypeError) as e:
                 problem = f"unreadable result: {e!r}"
             if problem:
+                try:  # what it measured, labelled as not counting
+                    problem += f"; {ok_per_sec(d):.1f} assigns/s answered OK in the window, not counted"
+                except (KeyError, TypeError, IndexError, ValueError):
+                    pass
                 problems.append(f"{setting} run {run}: {problem}")
             else:
-                runs.append(figures(d))
-                notes.add(d["config"].get("note", ""))
+                notes.add(note_machine(d["config"].get("note", "")))
+                commits.add(d["git_commit"])
         out["problems"] += problems
         if problems:
             out["settings"][setting] = {"reported": False}
             continue
-        med = {k: statistics.median(r[k] for r in runs) for k in runs[0] if all(r[k] is not None for r in runs)}
+        med = {k: statistics.median(r[k] for r in runs) for k in runs[0]
+               if k != "lower_bounds" and all(r[k] is not None for r in runs)}
+        # A median that may rest on a lower bound is marked as one.
+        med["lower_bounds"] = sorted({k for r in runs for k in r["lower_bounds"]})
         out["settings"][setting] = {"reported": True, "median": med, "runs": runs}
+    if len(commits) > 1:
+        out["problems"].append(f"the runs come from more than one commit: {sorted(commits)}")
+        for v in out["settings"].values():
+            v["reported"] = False
     # Where the runs ran, as each recorded it (the replicas' and the generator's CPUs).
     out["machine"] = "; ".join(sorted(n for n in notes if n))
-    target = out["settings"].get(f"batch-on-{TARGET_RATE}", {})
-    out["target"] = None if not target.get("reported") else all(
+    # The highest rate at which every run counts, at that rate and at every lower one.
+    out["highest_rate"] = {}
+    for mode in ("on", "off"):
+        best = None
+        for rate in RATES:
+            if not out["settings"][f"batch-{mode}-{rate}"]["reported"]:
+                break
+            best = rate
+        out["highest_rate"][mode] = best
+    target = out["settings"][f"batch-on-{TARGET_RATE}"]
+    out["target"] = None if not target["reported"] else all(
         r["ok_assigns_per_sec"] >= TARGET_SHARE * TARGET_RATE for r in target["runs"])
     return out
 
 
+def ms(m, key, digits=2):
+    return ("≥ " if key in m["lower_bounds"] else "") + f"{m[key]:.{digits}f}"
+
+
 def markdown(s):
     lines = ["# Phase 1 measurements: summary", "",
-             "Written by bench/summarize_phase1.py from the result files beside it. Medians of three runs.", "",
+             "Written by bench/summarize_phase1.py from the result files beside it. Medians of three runs. "
+             "Assign latency is the generator's, over the 60 s window; commit and snapshot times are the leader's "
+             "own histograms (bucket estimates; \"≥\" marks a lower bound), from the end of the warm-up until the "
+             "generator's last read, after its drain.", "",
+             f"Limits: {s['limits']}", "",
              f"Where they ran: {s['machine'] or 'not recorded'}", "",
              "| Setting | OK assigns/s | assign p50 / p99 / p99.9 (ms) | commit p50 / p99 (ms) | snapshots, p50 / p99 (ms) |",
              "|---|---|---|---|---|"]
@@ -131,9 +221,13 @@ def markdown(s):
             lines.append(f"| {name} | not reported: a run did not count | | | |")
             continue
         m = v["median"]
-        snap = f"{m['snapshots']:.0f}, {m['snapshot_p50_ms']:.1f} / {m['snapshot_p99_ms']:.1f}" if "snapshot_p50_ms" in m else f"{m['snapshots']:.0f}"
+        snap = f"{m['snapshots']:.0f}, {ms(m, 'snapshot_p50_ms', 1)} / {ms(m, 'snapshot_p99_ms', 1)}" if "snapshot_p50_ms" in m else f"{m['snapshots']:.0f}"
         lines.append(f"| {name} | {m['ok_assigns_per_sec']:.1f} | {m['assign_p50_ms']:.2f} / {m['assign_p99_ms']:.2f} / {m['assign_p99_9_ms']:.2f}"
-                     f" | {m['commit_p50_ms']:.2f} / {m['commit_p99_ms']:.2f} | {snap} |")
+                     f" | {ms(m, 'commit_p50_ms')} / {ms(m, 'commit_p99_ms')} | {snap} |")
+    for mode in ("on", "off"):
+        best = s["highest_rate"][mode]
+        lines += ["", f"Highest rate at which every run counts, batching {mode}: "
+                  + (f"{best:,} assigns/s" if best else "none of the rates")]
     lines += ["", f"Target ({TARGET_RATE} assigns/s, batching on, every run at least {TARGET_SHARE:.0%} of it answered OK): "
               + {True: "met", False: "not met", None: "not reported"}[s["target"]], ""]
     if s["problems"]:
@@ -146,12 +240,16 @@ def main(argv):
         for name, (server, loadgen) in settings().items():
             print(name, " ".join(server), "|", " ".join(loadgen))
         return 0
+    if argv[1:2] == ["--placement"]:
+        print(" ".join(REPLICA_CPUS))
+        print(LOADGEN_CPUS)
+        return 0
     if argv[1:2] == ["--check"]:
         path, setting = argv[2], argv[3]
         run = int(os.path.basename(path).removeprefix("run").removesuffix(".json"))
         try:
             with open(path, encoding="utf-8") as f:
-                problem = run_problem(json.load(f), setting, run)
+                problem = run_problem(json.load(f), setting, run, read_status(path))
         except (OSError, ValueError, KeyError, TypeError) as e:
             problem = f"unreadable result: {e!r}"
         if problem:
@@ -161,7 +259,7 @@ def main(argv):
     results = argv[1] if len(argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "phase1")
     s = summarize(results)
     with open(os.path.join(results, "summary.json"), "w", encoding="utf-8", newline="\n") as f:
-        json.dump(s, f, indent=1)
+        json.dump(s, f, indent=1, ensure_ascii=False)
         f.write("\n")
     with open(os.path.join(results, "summary.md"), "w", encoding="utf-8", newline="\n") as f:
         f.write(markdown(s))

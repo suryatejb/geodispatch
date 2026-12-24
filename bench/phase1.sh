@@ -6,27 +6,38 @@
 #
 # With prefixes, only the settings whose names start with one of them run, and the results
 # stay in the staging folder; a run without prefixes copies them into bench/results/phase1
-# at the end, to be committed, and writes the summary there.
+# at the end, to be committed as they are, and writes the summary there.
 #
-# Resumable: a run whose result is already in the staging folder is skipped if it passes
-# the setting's checks and was built from this commit. A run that left no result, or one
-# that does not pass, is recorded as failed and not retried. The settings are taken in
-# rounds (run 1 of every setting, then run 2, ...), so that a slow drift of the machine
-# spreads over all settings alike. Before each run, the script stops if less than 3 GB of
-# memory is available. Only 127.0.0.1 is used.
+# Every run is made once per commit, never again. Before it starts, the script writes
+# runN.status ("started; did not finish") in the staging folder, and after it, how
+# tools/assigntest.sh ended ("exit 0" if cleanly); the result, if there is one, goes
+# beside it as runN.json, whether it counts or not. A later call skips every run that has
+# a runN.status, and lists again the ones that did not count. So a run that left no
+# result, that was invalid, whose script did not end cleanly, or that was cut off is
+# recorded as it is and stays in the summary as a run that did not count.
+#
+# The settings are taken in rounds (run 1 of every setting, then run 2, ...), so that a
+# slow drift of the machine spreads over all settings alike. Before each run, the script
+# stops if the tree is not clean or HEAD moved, or if less than 3 GB of memory is
+# available; after it, if the result was built from another commit. Only 127.0.0.1 is
+# used.
 set -euo pipefail
 shopt -s nullglob
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
-if [ -n "$(git status --porcelain)" ]; then
+clean() {
   # Go marks a build from a tree with any uncommitted or untracked file; a result must
   # name the clean commit it came from.
+  [ -z "$(git status --porcelain)" ] && [ "$(git rev-parse HEAD)" = "$head" ]
+}
+head="$(git rev-parse HEAD)"
+if ! clean; then
   echo "phase1.sh: the tree is not clean (commit or remove what git status shows)" >&2
   exit 1
 fi
-head="$(git rev-parse HEAD)"
-# PHASE1_EVIDENCE replaces the evidence folder, for the script's own tests.
+# PHASE1_EVIDENCE replaces the evidence folder, and PHASE1_MEMINFO /proc/meminfo, for the
+# script's own tests.
 if [ -n "${PHASE1_EVIDENCE:-}" ]; then
   base="$PHASE1_EVIDENCE"
 else
@@ -34,7 +45,8 @@ else
   [ -n "$windows" ] || { echo "phase1.sh: not in WSL; set PHASE1_EVIDENCE to the evidence folder" >&2; exit 1; }
   base="$(wslpath "$windows")/geodispatch/evidence"
 fi
-evidence="$base/$(date -u +%F)/phase1-$(date -u +%Y%m%dT%H%MZ)"
+meminfo="${PHASE1_MEMINFO:-/proc/meminfo}"
+evidence="$base/$(date -u +%F)/phase1-$(date -u +%Y%m%dT%H%M%SZ)"
 results="$base/phase1-results/${head:0:12}"
 mkdir -p "$results" "$evidence"
 only=("$@")
@@ -46,6 +58,7 @@ wanted() {
 }
 
 mapfile -t lines < <(python3 bench/summarize_phase1.py --settings)
+mapfile -t placement < <(python3 bench/summarize_phase1.py --placement)
 runs="$(python3 -c 'import sys; sys.path.insert(0, "bench"); import summarize_phase1 as s; print(s.RUNS)')"
 failed=()
 for run in $(seq "$runs"); do
@@ -53,34 +66,46 @@ for run in $(seq "$runs"); do
     name="${line%% *}" rest="${line#* }"
     server_flags="${rest%% | *}" loadgen_flags="${rest#* | }"
     wanted "$name" || continue
-    dest="$results/$name/run$run.json"
-    if [ -f "$dest" ] && python3 bench/summarize_phase1.py --check "$dest" "$name" &&
-      [ "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["git_commit"])' "$dest")" = "$head" ]; then
-      echo "phase1.sh: $name run $run: kept from before"
+    dest="$results/$name/run$run.json" status_file="$results/$name/run$run.status"
+    if [ -f "$status_file" ]; then
+      echo "phase1.sh: $name run $run: recorded before ($(cat "$status_file")); not run again"
+      python3 bench/summarize_phase1.py --check "$dest" "$name" || failed+=("$name run $run")
       continue
     fi
-    avail="$(awk '/MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)"
-    if [ "$avail" -lt 3072 ]; then
-      echo "phase1.sh: only $avail MiB of memory available, under 3 GB; stopping" >&2
+    if ! clean; then
+      echo "phase1.sh: the tree changed during the runs (it is not clean, or HEAD is not $head); stopping" >&2
+      exit 1
+    fi
+    avail="$(awk '/MemAvailable/ {print int($2 / 1024)}' "$meminfo")"
+    if [ "${avail:-0}" -lt 3072 ]; then
+      echo "phase1.sh: only ${avail:-no} MiB of memory available, under 3 GB; stopping" >&2
       exit 1
     fi
     echo "phase1.sh: $name run $run ($(date -u +%H:%M:%S)): assignd $server_flags; assignload $loadgen_flags -seed $run"
     log="$evidence/$name-run$run.out"
+    mkdir -p "$results/$name"
+    echo "started; did not finish" > "$status_file"
     status=0
     # shellcheck disable=SC2086 # the flags are lists of words
-    GEODISPATCH_EVIDENCE="$evidence" SERVER_FLAGS="$server_flags" \
+    env -u ASSIGNTEST_BIN_DIR GEODISPATCH_EVIDENCE="$evidence" SERVER_FLAGS="$server_flags" \
+      REPLICA_CPUS="${placement[0]}" LOADGEN_CPUS="${placement[1]}" \
       bash tools/assigntest.sh "phase1-$name-run$run" $loadgen_flags -seed "$run" > "$log" 2>&1 || status=$?
     result="$(sed -n 's/^result: //p' "$log")"
     if [ -z "$result" ]; then
+      echo "exit $status, no result; see $log" > "$status_file"
       echo "phase1.sh: $name run $run left no result (exit status $status); see $log" >&2
       failed+=("$name run $run")
       continue
     fi
-    mkdir -p "$results/$name"
     cp "$result" "$dest"
-    if ! python3 bench/summarize_phase1.py --check "$dest" "$name"; then
-      failed+=("$name run $run")
+    echo "exit $status" > "$status_file"
+    built="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("git_commit"))' "$dest")"
+    if [ "$built" != "$head" ]; then
+      echo "exit $status; built from $built, not $head" > "$status_file"
+      echo "phase1.sh: $name run $run was built from $built, not $head; stopping" >&2
+      exit 1
     fi
+    python3 bench/summarize_phase1.py --check "$dest" "$name" || failed+=("$name run $run")
   done
 done
 

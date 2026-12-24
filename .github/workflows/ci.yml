@@ -313,7 +313,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           shellcheck --version
-          shellcheck bench/baseline.sh bench/test_baseline.sh bench/phase1.sh bench/test_phase1.sh tools/assigntest.sh
+          shellcheck bench/baseline.sh bench/test_baseline.sh bench/phase1.sh bench/test_phase1.sh tools/assigntest.sh tools/test_assigntest.sh
       - name: Tests of the runner (fake load test)
         if: ${{ !cancelled() }}
         run: |
@@ -322,3 +322,6 @@ jobs:
       - name: Tests of the Phase 1 runner (fake run script)
         if: ${{ !cancelled() }}
         run: bash bench/test_phase1.sh
+      - name: Tests of the one-run script (fake assignd and assignload)
+        if: ${{ !cancelled() }}
+        run: bash tools/test_assigntest.sh

@@ -23,16 +23,20 @@ def run(setting="batch-on-500", run_no=1, ok_per_sec=None, commit_p99=4.0):
     rate = float(loadgen[loadgen.index("-rate") + 1])
     ok = rate if ok_per_sec is None else ok_per_sec
     return {
-        "config": {"assign_rate_per_sec": rate, "duration": "1m10s", "warmup": "10s", "vehicles": 2000,
-                   "max_in_flight": 256, "arrivals": "even", "seed": run_no,
-                   "note": "replicas on CPUs 0-1 2-3 4-5"},
+        "config": {"assign_rate_per_sec": rate, "duration": "1m10s", "warmup": "10s", "vehicles": 8000,
+                   "max_in_flight": 4096, "arrivals": "even", "seed": run_no,
+                   "note": f"replicas on CPUs 0-1 2-3 4-5; replica data directories on ext2/ext3 (stat -f); 16 CPUs; "
+                           f"leader: replica {run_no}; extra assignd flags: '{server[0]}'"},
         "valid": True,
         "invalid_because": [],
         "git_commit": COMMIT,
+        "cpu_affinity": "6-9",
         "server": {
             "info": {"server": "assignd", "git_commit": COMMIT, "faults": "none (built without faultinject)",
                      "batch": server[0].split("=")[1], "tick": "100ms", "election_ticks": "10",
-                     "expire_every": "1s", "snapshot_every": "0", "keep_entries": "0"},
+                     "expire_every": "1s", "snapshot_every": "0", "keep_entries": "0",
+                     "cpus": "2-3", "gomaxprocs": "2"},
+            "gauges": {p1.LEADER: {"start": 1, "end": 1}},
             "histograms": {
                 p1.COMMIT: {"count": rate * 60, "p50": {"estimate_ms": commit_p99 / 4}, "p99": {"estimate_ms": commit_p99}},
                 p1.SNAPSHOT: {"count": 2, "p50": {"estimate_ms": 30.0}, "p99": {"estimate_ms": 60.0}},
@@ -47,10 +51,10 @@ def run(setting="batch-on-500", run_no=1, ok_per_sec=None, commit_p99=4.0):
 class RunChecks(unittest.TestCase):
     def test_a_good_run_counts(self):
         for setting in p1.settings():
-            self.assertIsNone(p1.run_problem(run(setting), setting, 1), setting)
+            self.assertIsNone(p1.run_problem(run(setting), setting, 1, "exit 0"), setting)
 
-    def bad(self, d, want, setting="batch-on-500", run_no=1):
-        problem = p1.run_problem(d, setting, run_no)
+    def bad(self, d, want, setting="batch-on-500", run_no=1, status="exit 0"):
+        problem = p1.run_problem(d, setting, run_no, status)
         self.assertIsNotNone(problem, f"a run that should not count did: want {want!r}")
         self.assertIn(want, problem)
 
@@ -94,13 +98,56 @@ class RunChecks(unittest.TestCase):
         del d["server"]["histograms"][p1.COMMIT]
         self.bad(d, "no commit times")
 
+    def test_a_run_whose_script_did_not_end_cleanly_does_not_count(self):
+        self.bad(run(), "did not end cleanly: exit 1", status="exit 1")
+        self.bad(run(), "did not end cleanly: started; did not finish", status="started; did not finish")
+        self.bad(run(), "did not end cleanly: no exit status recorded", status=None)
+
+    def test_another_placement_does_not_count(self):
+        d = run()
+        d["server"]["info"]["cpus"] = "8-9"
+        self.bad(d, "the leader ran on CPUs '8-9'")
+        d = run()
+        d["server"]["info"]["gomaxprocs"] = "16"
+        self.bad(d, "with GOMAXPROCS '16'")
+        d = run()
+        d["cpu_affinity"] = "14-15"
+        self.bad(d, "the generator ran on CPUs '14-15', not '6-9'")
+
+    def test_data_not_on_a_disk_does_not_count(self):
+        d = run()
+        d["config"]["note"] = d["config"]["note"].replace("ext2/ext3", "tmpfs")
+        self.bad(d, "not on a disk: tmpfs")
+        d = run()
+        d["config"]["note"] = "replicas on CPUs 0-1 2-3 4-5"
+        self.bad(d, "not on a disk: not recorded")
+
+    def test_a_target_that_did_not_lead_throughout_does_not_count(self):
+        for gauge in ({"start": 0, "end": 0}, {"start": 1, "end": 0}, None):
+            d = run()
+            if gauge is None:
+                del d["server"]["gauges"]
+            else:
+                d["server"]["gauges"][p1.LEADER] = gauge
+            self.bad(d, "did not lead through the window")
+
+    def test_a_result_missing_a_field_the_summary_reads_does_not_count(self):
+        d = run()
+        del d["assign"]["latency_from_scheduled"]["p99_9_ms"]
+        with self.assertRaises(KeyError):
+            p1.run_problem(d, "batch-on-500", 1, "exit 0")
+
 
 class Summary(unittest.TestCase):
-    def write(self, folder, runs):
+    def write(self, folder, runs, statuses=None):
         for (setting, n), d in runs.items():
             os.makedirs(os.path.join(folder, setting), exist_ok=True)
             with open(os.path.join(folder, setting, f"run{n}.json"), "w", encoding="utf-8") as f:
                 json.dump(d, f)
+            status = (statuses or {}).get((setting, n), "exit 0")
+            if status is not None:
+                with open(os.path.join(folder, setting, f"run{n}.status"), "w", encoding="utf-8") as f:
+                    f.write(status + "\n")
 
     def all_runs(self, **kw):
         return {(s, n): run(s, n, **kw) for s in p1.settings() for n in range(1, p1.RUNS + 1)}
@@ -119,7 +166,46 @@ class Summary(unittest.TestCase):
         self.assertEqual(m["ok_assigns_per_sec"], 500)
         self.assertEqual(m["snapshots"], 2)
         self.assertIs(s["target"], True)
-        self.assertEqual(s["machine"], "replicas on CPUs 0-1 2-3 4-5")
+        # The per-run parts of the notes (the leader, the flags) are left out.
+        self.assertEqual(s["machine"], "replicas on CPUs 0-1 2-3 4-5; replica data directories on ext2/ext3 (stat -f); 16 CPUs")
+        self.assertEqual(s["highest_rate"], {"on": 2000, "off": 2000})
+        self.assertEqual(m["lower_bounds"], [])
+        self.assertIn(p1.LIMITS, p1.markdown(s))
+
+    def test_a_quantile_past_the_last_bucket_is_marked_as_a_lower_bound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            runs[("batch-off-2000", 2)]["server"]["histograms"][p1.COMMIT]["p99"].update(low_ms=4.0, high_ms=None)
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertEqual(s["settings"]["batch-off-2000"]["median"]["lower_bounds"], ["commit_p99_ms"])
+        self.assertIn("| batch-off-2000 | 2000.0 | 2.00 / 6.00 / 9.00 | 1.00 / ≥ 4.00 |", p1.markdown(s))
+
+    def test_runs_from_more_than_one_commit_are_not_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            other = runs[("batch-on-250", 1)]
+            other["git_commit"] = other["server"]["info"]["git_commit"] = "e" * 40
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertTrue(any("more than one commit" in p for p in s["problems"]))
+        self.assertFalse(any(v["reported"] for v in s["settings"].values()))
+        self.assertIsNone(s["target"])
+
+    def test_the_highest_rate_stops_at_the_first_setting_not_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            runs[("batch-off-1000", 2)]["valid"] = False
+            runs[("batch-off-1000", 2)]["invalid_because"] = ["in-flight bound reached"]
+            runs[("batch-off-1000", 2)]["assign"]["ok_replies_per_second"] = [500] * 70
+            self.write(tmp, runs, {("batch-on-250", 1): "exit 1"})
+            s = p1.summarize(tmp)
+        self.assertEqual(s["highest_rate"], {"on": None, "off": 500})
+        # What a run that did not count measured is listed, marked as not counted.
+        self.assertIn("batch-off-1000 run 2: the run is invalid: ['in-flight bound reached']; "
+                      "500.0 assigns/s answered OK in the window, not counted", s["problems"])
+        self.assertIn("batch-on-250 run 1: tools/assigntest.sh did not end cleanly: exit 1; "
+                      "250.0 assigns/s answered OK in the window, not counted", s["problems"])
 
     def test_a_run_short_of_the_target_fails_it(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -136,12 +222,14 @@ class Summary(unittest.TestCase):
             runs[("batch-off-250", 2)] = bad
             del runs[("batch-on-2000", 3)]
             self.write(tmp, runs)
+            with open(os.path.join(tmp, "batch-on-2000", "run3.status"), "w", encoding="utf-8") as f:
+                f.write("exit 1, no result; see the log\n")
             s = p1.summarize(tmp)
         self.assertFalse(s["settings"]["batch-off-250"]["reported"])
         self.assertFalse(s["settings"]["batch-on-2000"]["reported"])
         self.assertTrue(s["settings"]["batch-on-250"]["reported"])
         self.assertEqual(len(s["problems"]), 2)
-        self.assertIn("batch-on-2000 run 3: no result", s["problems"])
+        self.assertIn("batch-on-2000 run 3: no result (exit 1, no result; see the log)", s["problems"])
 
     def test_the_target_is_not_reported_without_its_setting(self):
         with tempfile.TemporaryDirectory() as tmp:

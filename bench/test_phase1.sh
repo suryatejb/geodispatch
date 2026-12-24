@@ -18,30 +18,45 @@ commit() { git -c user.email=test@example.invalid -c user.name=test commit -q "$
 
 cat > tools/assigntest.sh <<'FAKE'
 #!/usr/bin/env bash
-# Fake: records the flags it was given as cmd/assignload and assignd would, at once.
+# Fake: records the flags and placement it was given as cmd/assignload and assignd would,
+# at once. FAKE_* pick, by setting-name prefix, a run that leaves no result, an invalid
+# one, one whose script fails after its result, one built from another commit, and one
+# that leaves a stray file in the tree.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 - "$root" "$GEODISPATCH_EVIDENCE" "${SERVER_FLAGS:-}" "$@" <<'PY'
 import json, os, subprocess, sys
 root, out, sflags, label, flags = sys.argv[1], sys.argv[2], sys.argv[3].split(), sys.argv[4], sys.argv[5:]
+def picked(var):
+    return os.environ.get(var) and label.startswith("phase1-" + os.environ[var] + "-")
 c = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 v = {flags[i]: flags[i + 1] for i in range(0, len(flags), 2)}
 rate = float(v["-rate"])
-if os.environ.get("FAKE_NO_RESULT") and label.startswith("phase1-" + os.environ["FAKE_NO_RESULT"] + "-"):
+if picked("FAKE_NO_RESULT"):
     sys.exit(1)
-valid = not (os.environ.get("FAKE_INVALID") and label.startswith("phase1-" + os.environ["FAKE_INVALID"] + "-"))
+if picked("FAKE_DIRTY"):
+    open(os.path.join(root, "stray"), "w").close()
+if picked("FAKE_OTHER_COMMIT"):
+    c = "f" * 40
+valid = not picked("FAKE_INVALID")
+cpus = os.environ.get("REPLICA_CPUS", "unset").split()
 d = {"valid": valid, "invalid_because": [] if valid else ["planted"], "git_commit": c,
+     "cpu_affinity": os.environ.get("LOADGEN_CPUS", "unset"),
      "config": {"assign_rate_per_sec": rate, "duration": v["-duration"], "warmup": v["-warmup"],
                 "vehicles": int(v["-vehicles"]), "max_in_flight": int(v["-max-in-flight"]),
-                "arrivals": v["-arrivals"], "seed": int(v["-seed"]), "note": "fake"},
+                "arrivals": v["-arrivals"], "seed": int(v["-seed"]),
+                "note": "fake replicas; replica data directories on ext2/ext3 (stat -f); fake; leader: replica 1; extra"},
      "server": {"info": {"server": "assignd", "git_commit": c, "faults": "none (built without faultinject)",
                          "batch": sflags[0].split("=")[1], "tick": "100ms", "election_ticks": "10",
-                         "expire_every": "1s", "snapshot_every": "0", "keep_entries": "0"},
+                         "expire_every": "1s", "snapshot_every": "0", "keep_entries": "0",
+                         "cpus": cpus[0] if cpus else "unset", "gomaxprocs": "2"},
+                "gauges": {"geodispatch_raft_is_leader": {"start": 1, "end": 1}},
                 "histograms": {"geodispatch_commit_duration_seconds": {"count": rate * 60, "p50": {"estimate_ms": 2.0}, "p99": {"estimate_ms": 9.0}}}},
      "assign": {"ok_replies_per_second": [int(rate)] * 70,
                 "latency_from_scheduled": {"p50_ms": 3.0, "p99_ms": 10.0, "p99_9_ms": 12.0}}}
 path = os.path.join(out, "assignload-fake-" + label + ".json")
 json.dump(d, open(path, "w"))
 print("result:", path)
+sys.exit(1 if picked("FAKE_EXIT") else 3 if not valid else 0)
 PY
 FAKE
 commit -am "fake assigntest"
@@ -56,24 +71,27 @@ verdict() {
   if [ "$2" = 0 ]; then echo "ok: $1"; else echo "FAILED: $1"; fails=$((fails + 1)); cat "$work/$3.txt"; fi
 }
 staged() { find "$ev/phase1-results" -name 'run*.json' | wc -l; }
+ran() { grep -c '^phase1.sh: .* run [0-9] (' "$work/$1.txt"; }
 
 ev="$work/ev-prefix"
 # A prefix: only those settings run, and nothing goes into the repo.
 s=$(run prefix batch-on-500)
-[ "$s" = 0 ] && [ "$(staged)" = 3 ] && [ ! -e bench/results/phase1/summary.json ]
-verdict "a prefix runs only its setting, three times, and keeps the results out of the repo" $? prefix
+[ "$s" = 0 ] && [ "$(staged)" = 3 ] && [ ! -e bench/results/phase1/summary.json ] &&
+  [ "$(cat "$ev"/phase1-results/*/batch-on-500/run1.status)" = "exit 0" ]
+verdict "a prefix runs only its setting, three times, records each exit, and keeps the results out of the repo" $? prefix
 
 # Run again: the three are kept, not run again.
 s=$(run again batch-on-500)
-[ "$s" = 0 ] && [ "$(grep -c 'kept from before' "$work/again.txt")" = 3 ]
-verdict "a result that passes, from this commit, is kept" $? again
+[ "$s" = 0 ] && [ "$(grep -c 'recorded before (exit 0); not run again' "$work/again.txt")" = 3 ] && [ "$(ran again)" = 0 ]
+verdict "a run recorded before is kept, not run again" $? again
 
 ev="$work/ev-whole"
 # A whole run: every setting, three times, copied into the repo with its summary.
 s=$(run whole)
 [ "$s" = 0 ] && [ "$(staged)" = 24 ] && [ "$(find bench/results/phase1 -name 'run*.json' | wc -l)" = 24 ] &&
-  python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if not s["problems"] and s["target"] is True else 1)' bench/results/phase1/summary.json
-verdict "a whole run copies every result into the repo, and the summary finds no problem" $? whole
+  [ "$(find bench/results/phase1 -name 'run*.status' | wc -l)" = 24 ] &&
+  python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if not s["problems"] and s["target"] is True and s["highest_rate"] == {"on": 2000, "off": 2000} else 1)' bench/results/phase1/summary.json
+verdict "a whole run copies every result and status into the repo, and the summary finds no problem" $? whole
 git checkout -q -- . && git clean -qfd bench/results
 
 ev="$work/ev-invalid"
@@ -82,16 +100,44 @@ s=$(FAKE_INVALID=batch-off-250 run invalid batch-off-250)
 [ "$s" = 1 ] && grep -q 'the run is invalid' "$work/invalid.txt" && grep -q 'did not count: batch-off-250 run 1' "$work/invalid.txt"
 verdict "an invalid run does not count" $? invalid
 
-# Run again, now valid: the three that did not count are run again, not kept.
+# Run again, now with nothing planted: the three that did not count are not run again,
+# and still do not count.
 s=$(run invalid-again batch-off-250)
-[ "$s" = 0 ] && ! grep -q 'kept from before' "$work/invalid-again.txt"
-verdict "a result that did not count is run again" $? invalid-again
+[ "$s" = 1 ] && [ "$(ran invalid-again)" = 0 ] && [ "$(grep -c 'recorded before (exit 3); not run again' "$work/invalid-again.txt")" = 3 ] &&
+  grep -q 'did not count: batch-off-250 run 3' "$work/invalid-again.txt"
+verdict "a run that did not count is not run again" $? invalid-again
 
 ev="$work/ev-none"
 # A run that leaves no result fails the script, and is not retried.
 s=$(FAKE_NO_RESULT=batch-on-2000 run none batch-on-2000)
 [ "$s" = 1 ] && [ "$(grep -c 'left no result' "$work/none.txt")" = 3 ]
 verdict "a run that leaves no result is recorded as failed" $? none
+s=$(run none-again batch-on-2000)
+[ "$s" = 1 ] && [ "$(ran none-again)" = 0 ] && [ "$(grep -c 'recorded before (exit 1, no result' "$work/none-again.txt")" = 3 ]
+verdict "a run that left no result is not run again" $? none-again
+
+ev="$work/ev-exit"
+# A result from a script that then failed (a replica stopped, or did not stop cleanly)
+# does not count, though the result itself is valid.
+s=$(FAKE_EXIT=batch-on-1000 run exit batch-on-1000)
+[ "$s" = 1 ] && grep -q 'tools/assigntest.sh did not end cleanly: exit 1' "$work/exit.txt" &&
+  grep -q 'did not count: batch-on-1000 run 3' "$work/exit.txt"
+verdict "a valid result from a script that failed does not count" $? exit
+
+ev="$work/ev-cut"
+# A run cut off before its end (runN.status still says it started) is not run again.
+mkdir -p "$ev/phase1-results/$(git rev-parse HEAD | cut -c1-12)/batch-on-250"
+echo "started; did not finish" > "$ev/phase1-results/$(git rev-parse HEAD | cut -c1-12)/batch-on-250/run1.status"
+s=$(run cut batch-on-250)
+[ "$s" = 1 ] && [ "$(ran cut)" = 2 ] && grep -q 'did not count: batch-on-250 run 1' "$work/cut.txt"
+verdict "a run that was cut off is not run again, and does not count" $? cut
+
+ev="$work/ev-memory"
+# Under 3 GB available: stop before the run.
+printf 'MemTotal: 16000000 kB\nMemAvailable: 2000000 kB\n' > "$work/meminfo"
+s=$(PHASE1_MEMINFO="$work/meminfo" run memory batch-on-250)
+[ "$s" = 1 ] && grep -q 'under 3 GB; stopping' "$work/memory.txt" && [ "$(ran memory)" = 0 ]
+verdict "too little memory stops the script before a run" $? memory
 
 ev="$work/ev-dirty"
 # A tree that isn't clean is refused before any run.
@@ -100,6 +146,20 @@ s=$(run dirty batch-on-250)
 [ "$s" = 1 ] && grep -q 'the tree is not clean' "$work/dirty.txt"
 verdict "a tree that isn't clean is refused" $? dirty
 rm -f stray
+
+ev="$work/ev-changed"
+# A tree that changes during the runs stops them before the next one.
+s=$(FAKE_DIRTY=batch-on-250 run changed batch-on-250)
+[ "$s" = 1 ] && grep -q 'the tree changed during the runs' "$work/changed.txt" && [ "$(ran changed)" = 1 ]
+verdict "a tree that changes during the runs stops them" $? changed
+rm -f stray
+
+ev="$work/ev-other"
+# A result built from another commit stops the runs, and does not count.
+s=$(FAKE_OTHER_COMMIT=batch-on-250 run other batch-on-250)
+[ "$s" = 1 ] && grep -q 'was built from f\{40\}, not' "$work/other.txt" &&
+  ! python3 bench/summarize_phase1.py --check "$(find "$ev/phase1-results" -name run1.json)" batch-on-250 2>/dev/null
+verdict "a result built from another commit stops the runs and does not count" $? other
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"

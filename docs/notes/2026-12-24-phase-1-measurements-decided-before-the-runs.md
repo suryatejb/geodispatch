@@ -11,17 +11,27 @@ assignments per second, and snapshot time. The target is 500 assignments per sec
 
 - One three-replica `assignd` group on my laptop, started fresh for each run, each
   replica on two CPUs of its own (0-1, 2-3, 4-5), and `cmd/assignload` on CPUs 6-9
-  (`tools/assigntest.sh`). Each replica's log is on the Linux file system of WSL 2, an
-  ext4 virtual disk on the laptop's NVMe SSD, and it syncs every write. Nothing else
-  heavy runs during the measurements.
+  (`tools/assigntest.sh`, given those CPUs by `bench/phase1.sh`). Each replica's log is
+  on the Linux file system of WSL 2, an ext4 virtual disk on the laptop's NVMe SSD, and it
+  syncs every write. `tools/assigntest.sh` refuses a tmpfs or ramfs for the data
+  directories, where a sync costs nothing, and records the file system in each result's
+  note. Nothing else heavy runs during the measurements.
 - The replicas run at the production settings: a 100 ms tick, an election timeout of 10
   ticks, a snapshot every 10,000 entries and 5,000 entries kept. Only `-batch` changes.
   That switch comes with the batching pull request (#29), not yet on main, so the runs
   wait for it; the scripts and these rules come first, so that they are fixed before
   any number is seen.
 - assignload sends assigns at 250, 500, 1,000 and 2,000 per second, evenly spaced, to
-  the leader, over 2,000 vehicles, with at most 256 in flight. Each assign answered OK
+  the leader, over 8,000 vehicles, with at most 4,096 in flight. Each assign answered OK
   is followed by its ride's complete, so each ride is two commands to the group.
+- Those two limits are set so that the generator is not what stops a run. A trial run on
+  main at 200 assigns per second, without batching, answered in about 0.9 s at the
+  median (`tools/assigntest.sh`'s own test run, not a measurement). By Little's law, at
+  2,000 per second, 4,096 in flight allows about 2 s per assign, and 8,000 vehicles about
+  4 s per ride (its assign, then its complete). The earlier 256 in flight would have
+  capped the rate near 280 per second at that latency, and 2,000 vehicles near 1,100.
+  Registering 8,000 vehicles takes about 25 s before each run, inside assignload's two
+  minutes for it.
 - Each run is 70 s: a 10 s warm-up, then a 60 s window. Each setting (batching on or
   off, at each rate) runs three times, with seeds 1, 2 and 3, in rounds: run 1 of every
   setting, then run 2, then run 3 (`bench/phase1.sh`).
@@ -33,35 +43,59 @@ A run counts only if (`bench/summarize_phase1.py`, tested in
 
 - it is valid by assignload's own rules: the election check ran and found no election,
   and the server reported its Assign times, with the rest of its rules;
-- both programs were built from one clean commit, without fault injection;
+- `tools/assigntest.sh` ended cleanly: every replica was still running at the end and
+  stopped cleanly (`runN.status` says `exit 0`);
+- both programs were built from one clean commit, without fault injection, and it is the
+  commit `bench/phase1.sh` started from; every run of the summary comes from that one
+  commit;
 - the replica's server info gives the setting's batching mode and the production
   settings above, and the result's configuration is the setting's;
+- the target replica ran on one of the three replicas' CPU lists with GOMAXPROCS 2, and
+  the generator on CPUs 6-9;
+- the replicas' data directories were on a disk, not a tmpfs or ramfs;
+- the target led at both ends of the window (its `geodispatch_raft_is_leader` was 1 at
+  the start and at the end), so its histograms are a leader's;
 - the server reported commit times.
 
-A setting is reported only if all three of its runs count. A run that does not count is
-listed in the summary, not run again until it passes.
+A setting is reported only if all three of its runs count. Every run is made once, never
+again at the same commit: `bench/phase1.sh` records how each ended before and after it
+runs, and a later call skips every recorded run. A run that left no result, was invalid,
+did not end cleanly or was cut off stays recorded as it is, and is listed in the summary
+with its reason and, if it has a result, the assigns per second it measured, marked as
+not counted.
 
 ## What is reported
 
 For each setting, the medians of its three runs:
 
-- assignments per second: the assigns answered OK in the window, divided by its 60 s;
+- assignments per second: the assigns answered OK in the window, divided by its 60 s.
+  Since a run counts only if nearly all it sent was answered, this is close to the rate
+  sent whenever it is reported. The throughput figure is therefore the highest rate at
+  which every run counts, at that rate and every lower one, for batching on and off;
+  the rates above it show what their runs measured, marked as not counted;
 - assign latency from its scheduled send time, p50, p99 and p99.9, as the generator saw it;
 - commit latency, p50 and p99, from the leader's own histogram: from the call's proposal
   to its result, so the wait to be taken, the commit by a quorum's log writes and syncs,
   and the apply;
-- snapshots taken by the leader in the window, and their time, p50 and p99, from its
-  histogram.
+- snapshots taken by the leader, and their time, p50 and p99, from its histogram.
+
+The server's histograms cover more than the 60 s window: from the end of the warm-up
+until the generator's last read, after its drain and the rides' completes.
 
 The target is met if, with batching on at 500 assigns per second, every one of the three
 runs has at least 99% of them answered OK in the window (495 a second). Batching off is
 compared at each rate, by the same figures; there is no pass or fail for the comparison.
 
 The histograms' quantiles are bucket estimates: the summary gives the estimate, and the
-result files keep each bucket's bounds.
+result files keep the bounds of the bucket each quantile falls in. A quantile past the
+last bucket has no upper bound; its estimate is only a lower bound, and the summary
+marks it with "≥".
 
 ## Not measured here
 
 One machine, so no network between replicas: each message goes over 127.0.0.1. One
-shard. The laptop's disk and WSL 2's virtual disk set the sync time, which the
-[sync benchmark](2026-12-24-a-log-sync-benchmark.md) measured on the same machine.
+shard. The three replicas and the generator share the laptop's CPUs, pinned apart. All
+three replicas' logs sync to one shared virtual disk, so their syncs compete; the
+laptop's disk and WSL 2's virtual disk set the sync time, which the
+[sync benchmark](2026-12-24-a-log-sync-benchmark.md) measured on the same machine. The
+summary and both charts repeat these limits beside the numbers.
