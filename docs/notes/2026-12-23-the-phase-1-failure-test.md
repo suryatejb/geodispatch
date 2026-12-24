@@ -229,6 +229,15 @@ anything the test measures.
 The election timeout became a setting (`-election-ticks`), and the `cmd/assignd` test
 replicas now run at 50 ticks, not the production 10. This test measures a failover,
 and `TestStepDownIsLogged` a CheckQuorum step-down, both counted in election timeouts,
-so both give their replicas the production 10 (`productionTicks`) and check, from each
-replica's start line, that it runs at it (`requireProductionTicks`). The numbers above
-were taken at 10 ticks, so they stand. The other tests in this file run at 50 ticks.
+so both give their replicas the production 10 (`productionTicks`) and check, from the
+start line of each replica's every start, that it runs at it (`requireProductionTicks`).
+The numbers above were taken at 10 ticks, so they stand. The other tests in
+`cmd/assignd/failure_test.go` run at 50 ticks.
+
+At their 20 ms tick, 10 ticks is a shortest wait of about 160 ms. That meets the
+election timeout's rule against my laptop's slowest sync (90 ms) but not against the
+slowest seen on CI (203 ms needs 406 ms), and two of CI's samples, 167 and 203 ms, came
+from this test's own replicas. So this test, and `TestStepDownIsLogged`, can see an
+unplanned election on CI, which fails the run; the
+[election timeout's notes](2026-12-24-the-election-timeout.md) list them, and issue #42
+tracks it.

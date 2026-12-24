@@ -118,8 +118,8 @@ leader's 807 broken streams to the lagging replica fit the 40 s it was down, wit
 try every 50 ms. The 183 messages dropped from that link's full queue I have not worked
 out; that they too come from those 40 s is a guess. But every replica's loop fell
 behind its 20 ms tick by hundreds of milliseconds again and again, the lagging
-replica's loop stopped for 2.36 s after an install, and the
-leader's inbox held up to 1,475 of its 4,096 places. If an inbox fills, `Step` drops
+replica's loop stopped for 2.36 s after an install, and the leader's inbox held up to
+1,475 of its 4,096 places. If an inbox fills, `Step` drops
 messages, heartbeat answers among them, and with CheckQuorum a leader that hears from
 no majority steps down. Neither run shows that happening, and I have not explained the
 stalls. They are the next thing to look at if the failure test fails on the runner

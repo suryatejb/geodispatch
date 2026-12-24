@@ -115,7 +115,8 @@ func leaderNow(t *testing.T, rs []*replica) (id, term uint64) {
 var productionTicks = []string{"-election-ticks", fmt.Sprint(raftnode.DefaultElectionTicks)}
 
 // requireProductionTicks fails the test unless each replica says, as it starts, that it
-// runs at the production election timeout.
+// runs at the production election timeout. A test calls it after every start: a
+// restarted replica's output is that of its new start.
 func requireProductionTicks(t *testing.T, rs []*replica) {
 	t.Helper()
 	want := fmt.Sprintf(" election-ticks=%d\n", raftnode.DefaultElectionTicks)
@@ -419,6 +420,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	t.Logf("the follower restarts after %d writes were answered, %v after it stopped", answered(rec), time.Since(stoppedAt).Round(time.Millisecond))
 	lagRestarted := time.Now()
 	lag.start(t, flags...)
+	requireProductionTicks(t, []*replica{lag}) // it takes part in the election after the kill
 	installed := func() int { return strings.Count(lag.out.String(), "installed a snapshot at index") }
 	if mode.noSnapshots {
 		time.Sleep(2 * time.Second)
@@ -512,6 +514,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 	}
 	third.wait(t, 5*time.Second)
 	victim.start(t, flags...)
+	requireProductionTicks(t, []*replica{victim})
 
 	// Every acknowledged assignment, sent again with its key, to the lagging replica
 	// only: a replica answers with the result of applying the command on its own state
