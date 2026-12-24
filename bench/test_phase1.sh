@@ -224,5 +224,15 @@ s=$(FAKE_OTHER_COMMIT=batch-on-250 run other batch-on-250)
   ! python3 bench/summarize_phase1.py --check "$(find "$ev/phase1-results" -name run1.json)" batch-on-250 2>/dev/null
 verdict "a result built from another commit stops the runs and does not count" $? other
 
+ev="$work/ev-settings"
+# A change to the settings that the script does not expect (here a fifth rate, so ten
+# settings) is refused before any run.
+sed -i 's/^RATES = (250, 500, 1000, 2000)$/RATES = (250, 500, 1000, 2000, 4000)/' bench/summarize_phase1.py &&
+  commit -qam "ten settings" && git update-ref refs/remotes/origin/main HEAD
+s=$(run settings)
+[ "$s" = 1 ] && grep -q 'expected 8 settings, got 10' "$work/settings.txt" && [ "$(ran settings)" = 0 ]
+verdict "settings other than the eight expected are refused" $? settings
+git reset -q --hard "$fake" && git update-ref refs/remotes/origin/main "$fake" && git clean -qfd bench/results
+
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"
