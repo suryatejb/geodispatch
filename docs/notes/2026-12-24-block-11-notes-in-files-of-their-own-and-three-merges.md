@@ -36,9 +36,13 @@ Each after automated review, without my review.
   attempt and every planted fault was caught (42 of 42 and 34 of 34), but its last
   allowed review found two should-fix items: nothing drove the real path that keeps each
   start's output in the report, and a risk the notes record was missing from its
-  description. Both are answered in 8f6685f. By my rule for that case it gets one extra
-  review, after its planted faults and CI on 8f6685f; the 42-fault run takes about an
-  hour and did not fit before this block's wrap-up.
+  description. Both are answered in 8f6685f, with a new test and a new planted fault
+  (`past-not-kept`). On 8f6685f CI passed at the first attempt and the diagnostics faults
+  were caught, 35 of 35. By my rule for that case it gets one extra review, after the 42
+  failure-test faults are run on 8f6685f; that run takes about an hour and did not fit
+  before this block's wrap-up.
+- **This entry's own pull request (#38)**: a draft; its CI passed, and no planted fault or
+  review has been run on it.
 - **#29**: waits for #21.
 
 ### Results
@@ -69,3 +73,10 @@ Each is in the session log, with what the AI tool did about it.
   given 6 part-way through (its folder has a note).
 - A file in a review folder was written with a shell redirect; it was rewritten with a
   script.
+- A rewrap in #21's notes joined lines into two of over 110 characters; they were
+  wrapped again before the commit was pushed.
+- The first command to create #38 named a description file that did not exist and
+  failed; the second created it. Its CI was watched by a shell job rather than a tracked
+  one.
+- The copy of #21 used to plant `past-not-kept` by hand was left in a scratch folder on
+  my laptop, outside the repo.
