@@ -55,13 +55,15 @@ type Config struct {
 	// how often the leader proposes an Expire command.
 	Tick, ExpireEvery time.Duration
 	// ElectionTicks is the election timeout, in ticks (etcd Raft's ElectionTick): a
-	// follower that hears nothing from a leader for a random number of ticks between
-	// ElectionTicks and twice it starts an election, and a leader that hears from no
-	// majority for ElectionTicks steps down (CheckQuorum). It is needed, and at least
-	// 2; DefaultElectionTicks is the one to use unless there is a reason. A leader sends
-	// nothing while its log syncs, and one whose sync outlasts the timeout loses its
-	// leadership: the timeout's shortest wait, ElectionTicks times Tick, should be at
-	// least twice the slowest log write and sync measured where the replicas run.
+	// follower starts an election once it has heard nothing from a leader for a random
+	// number of ticks from ElectionTicks to twice it less one, the first of them partly
+	// gone, so its shortest wait is ElectionTicks-1 ticks; a leader that hears from no
+	// majority steps down within one to two timeouts (CheckQuorum). It is needed, and at
+	// least 2 (etcd Raft panics on less); DefaultElectionTicks is the one to use unless
+	// there is a reason. A leader sends nothing while its log syncs, and one whose sync
+	// outlasts a follower's wait loses its leadership: the shortest wait,
+	// (ElectionTicks-1) times Tick, should be at least twice the slowest log write and
+	// sync measured where the replicas run.
 	ElectionTicks int
 	Now           func() time.Time // the clock commands are dated with; nil: time.Now
 	// ProposeTimeout bounds a proposal whose context has no deadline; 0: 10 s.
@@ -85,8 +87,9 @@ type Config struct {
 	OnSnapshot func(took time.Duration, bytes int)
 }
 
-// DefaultElectionTicks is the election timeout replicas run with: 10 ticks, so 1 to 2 s
-// at assignd's tick of 100 ms. The notes say what it was chosen from.
+// DefaultElectionTicks is the election timeout replicas run with: 10 ticks, so a
+// follower waits 0.9 to 1.9 s at assignd's tick of 100 ms. The notes say what it is
+// checked against.
 const DefaultElectionTicks = 10
 
 // ErrStopped is returned for a proposal to a replica that has stopped.
@@ -309,7 +312,7 @@ func (cfg Config) check() error {
 	if cfg.Tick <= 0 || cfg.ExpireEvery <= 0 || cfg.Transport == nil || cfg.FS == nil || cfg.ID == 0 {
 		return fmt.Errorf("%w: ID, Tick, ExpireEvery, Transport and FS are needed", ErrBadConfig)
 	}
-	if cfg.ElectionTicks < 2 { // more than the heartbeat's one tick, as etcd Raft needs
+	if cfg.ElectionTicks < 2 { // more than the heartbeat's one tick: etcd Raft panics on less
 		return fmt.Errorf("%w: ElectionTicks is %d; it is needed, and at least 2 (DefaultElectionTicks is %d)",
 			ErrBadConfig, cfg.ElectionTicks, DefaultElectionTicks)
 	}

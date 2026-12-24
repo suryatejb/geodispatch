@@ -44,13 +44,13 @@ func (f transportFunc) Send(m []*pb.Message) { f(m) }
 const testTick = 10 * time.Millisecond
 
 // testElectionTicks is the election timeout of every test replica but those of the
-// tests about elections (productionTimeout): 50 ticks, 500 ms to 1 s at the test tick.
-// The rule (Config.ElectionTicks) is a shortest wait of at least twice the slowest log
-// write and sync measured where the replicas run: 203 ms on the CI runner (the notes
-// give the sources), so at least 406 ms. The production timeout's 10 ticks are 100 ms
-// here, under that sync: a leader slowed by its syncs that long loses its leadership,
-// and a test that is not about elections fails for it (TestSlowSyncsStartNoElection
-// shows both).
+// tests about elections (productionTimeout): 50 ticks, so a follower waits 490 to 990 ms
+// at the test tick. The rule (Config.ElectionTicks) is a shortest wait of at least twice
+// the slowest log write and sync seen where the replicas run: 203 ms on the CI runner
+// (the notes give the sources), so at least 406 ms. The production timeout's 10 ticks
+// are a wait of 90 to 190 ms here, under that sync: a leader slowed by its syncs that
+// long loses its leadership, and a test that is not about elections fails for it
+// (TestSlowSyncsStartNoElection shows both).
 const testElectionTicks = 50
 
 // productionTimeout gives a cluster's replicas the production election timeout,
@@ -794,10 +794,11 @@ func TestFaults(t *testing.T) {
 // follower acknowledges, and the vote it grants. Send runs on the replica's own loop,
 // so reading its storage there does not race.
 type checked struct {
-	t    *testing.T
-	node *atomic.Pointer[Node]
-	next Transport
-	seen *atomic.Int64 // acknowledgements and votes checked
+	t     *testing.T
+	node  *atomic.Pointer[Node]
+	next  Transport
+	seen  *atomic.Int64 // acknowledgements and votes checked
+	votes *atomic.Int64 // votes checked
 }
 
 func (c checked) Send(msgs []*pb.Message) {
@@ -817,6 +818,7 @@ func (c checked) Send(msgs []*pb.Message) {
 				c.t.Errorf("replica %d granted a vote to %d in term %d with %+v on disk", m.GetFrom(), m.GetTo(), m.GetTerm(), hs)
 			}
 			c.seen.Add(1)
+			c.votes.Add(1)
 		}
 	}
 	c.next.Send(msgs)
@@ -827,7 +829,7 @@ func (c checked) Send(msgs []*pb.Message) {
 func TestMessagesFollowTheLog(t *testing.T) {
 	net := NewMemNet()
 	faults := NewFaults(net, 10)
-	var seen atomic.Int64
+	var seen, votes atomic.Int64
 	ids := []uint64{1, 2, 3}
 	ptrs := map[uint64]*atomic.Pointer[Node]{}
 	nodes := map[uint64]*Node{}
@@ -841,7 +843,7 @@ func TestMessagesFollowTheLog(t *testing.T) {
 		ptrs[id] = &atomic.Pointer[Node]{}
 		dir := t.TempDir()
 		n, err := Start(Config{ID: id, Peers: ids, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: checked{t, ptrs[id], faults, &seen}, Tick: testTick,
+			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: checked{t, ptrs[id], faults, &seen, &votes}, Tick: testTick,
 			ElectionTicks: testElectionTicks, ExpireEvery: never})
 		if err != nil {
 			t.Fatal(err)
@@ -859,6 +861,9 @@ func TestMessagesFollowTheLog(t *testing.T) {
 	c.settle(20)
 	if seen.Load() < 20 {
 		t.Fatalf("%d acknowledgements and votes checked; the test needs more", seen.Load())
+	}
+	if votes.Load() == 0 { // the first election's, at least: at 50 ticks there are few others
+		t.Fatal("no vote was checked; the test needs at least one")
 	}
 }
 
@@ -1018,6 +1023,7 @@ func TestProposeTimeoutBoundsAWait(t *testing.T) {
 // finds it applied already (STALE_SEQ) fails the test.
 func TestCutOffLeaderStepsDown(t *testing.T) {
 	c := newCluster(t, 14, assign.DefaultConfig, never, productionTimeout)
+	requireProductionTimeout(t, c)
 	old := c.leader()
 	c.propose(old, update("first"))
 	c.settle(1)
@@ -1062,6 +1068,7 @@ func TestCutOffLeaderStepsDown(t *testing.T) {
 // leaves it.
 func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 	c := newCluster(t, 15, assign.DefaultConfig, never, productionTimeout)
+	requireProductionTimeout(t, c)
 	lead := c.leader()
 	c.propose(lead, update("first"))
 	c.settle(1)

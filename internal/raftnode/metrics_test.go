@@ -16,8 +16,10 @@ import (
 	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
 )
 
-// slowFS is the real file system whose file syncs each take at least delay (only while
-// on is true, if on is set); it counts the syncs it slows.
+// slowFS is the real file system whose file syncs each take at least delay, and counts
+// the syncs it slows. With on set, a sync is slowed only while on is true, and then it
+// sleeps for delay instead of syncing, so that it takes delay whatever the disk does;
+// with on nil, every sync sleeps for delay and then syncs.
 type slowFS struct {
 	wal.OS
 	delay time.Duration
@@ -31,9 +33,14 @@ type slowFile struct {
 }
 
 func (f slowFile) Sync() error {
-	if f.fs.on == nil || f.fs.on.Load() {
+	switch {
+	case f.fs.on == nil:
 		time.Sleep(f.fs.delay)
 		f.fs.syncs.Add(1)
+	case f.fs.on.Load():
+		time.Sleep(f.fs.delay)
+		f.fs.syncs.Add(1)
+		return nil
 	}
 	return f.File.Sync()
 }

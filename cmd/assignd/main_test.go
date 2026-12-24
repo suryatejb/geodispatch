@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -152,12 +153,15 @@ func tmpfsDir(t *testing.T) string {
 }
 
 // start runs the replica, for at most a minute; the test's cleanup kills it if it is
-// still running.
+// still running. Its election timeout is 50 ticks (a follower waits 980 ms to 1.98 s at
+// the 20 ms tick), as the test clusters' in internal/raftnode, so that a leader slowed by
+// its syncs on the CI runner keeps its leadership; a test about elections gives
+// "-election-ticks" again in extra, and the last value wins.
 func (r *replica) start(t *testing.T, extra ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	args := append([]string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
-		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}, extra...)
+		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms", "-election-ticks", "50"}, extra...)
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
 	if r.cwd == "" {
 		r.cwd = t.TempDir() // so that a relative path stays out of the source tree
@@ -516,6 +520,18 @@ func diskTempDir(t *testing.T) string {
 	}
 	t.Fatalf("no temporary directory on a local disk: %s is not one, nor the home directory (%v)", d, err)
 	return ""
+}
+
+// A replica started without -election-ticks runs with the production timeout.
+func TestElectionTicksFlagDefault(t *testing.T) {
+	fs := flag.NewFlagSet("assignd", flag.ContinueOnError)
+	o := defineFlags(fs)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if o.electionTicks != raftnode.DefaultElectionTicks {
+		t.Fatalf("-election-ticks defaults to %d, not raftnode.DefaultElectionTicks (%d)", o.electionTicks, raftnode.DefaultElectionTicks)
+	}
 }
 
 // A bad flag is refused with status 1, not the flag package's 2.
