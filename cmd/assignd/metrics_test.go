@@ -3,18 +3,21 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 
 	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
 	"github.com/suryatejb/geodispatch/internal/loadgen"
+	"github.com/suryatejb/geodispatch/internal/raftnode"
 )
 
 // scrape reads a replica's /metrics.
@@ -354,5 +357,38 @@ func TestMetricsServeTheRaftStateAndHowTheReplicaStarted(t *testing.T) {
 	if _, ok := report.Times["UpdateVehicle"]; report.RaftChecks != "done" || len(report.Problems()) != 0 || report.Info["id"] != "1" || !ok {
 		t.Fatalf("the load generator's watch of replica 1: raft_checks %q, problems %q, info %v, call times %v; want the check done, no problem, replica 1's info and its UpdateVehicle times",
 			report.RaftChecks, report.Problems(), report.Info, report.Times)
+	}
+}
+
+// The Raft gauges give the term and 1 or 0 for leading, from the replica's state at each
+// read, and NaN for both once the replica has stopped.
+func TestRaftGaugesReadTheReplica(t *testing.T) {
+	var st raftnode.Status
+	running := true
+	reg := prometheus.NewRegistry()
+	registerRaftGauges(reg, func() (raftnode.Status, bool) { return st, running })
+	read := func() (term, lead float64) {
+		fams, err := reg.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]float64{}
+		for _, f := range fams {
+			got[f.GetName()] = f.GetMetric()[0].GetGauge().GetValue()
+		}
+		return got["geodispatch_raft_term"], got["geodispatch_raft_is_leader"]
+	}
+	for _, c := range []struct {
+		st         raftnode.Status
+		term, lead float64
+	}{{raftnode.Status{Term: 4, IsLeader: true}, 4, 1}, {raftnode.Status{Term: 5, Lead: 2}, 5, 0}} {
+		st = c.st
+		if term, lead := read(); term != c.term || lead != c.lead {
+			t.Errorf("status %+v: term %v, is_leader %v; want %v and %v", c.st, term, lead, c.term, c.lead)
+		}
+	}
+	running = false
+	if term, lead := read(); !math.IsNaN(term) || !math.IsNaN(lead) {
+		t.Errorf("a stopped replica: term %v, is_leader %v; want NaN for both", term, lead)
 	}
 }
