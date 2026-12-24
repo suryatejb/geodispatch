@@ -73,6 +73,9 @@ The AI tool's reasons for its size:
   500 ms is only chosen to be well under it, so that a normal assign is never mistaken
   for a stalled shard.
 - It is a p99, not a median, so a slow tail fails it as well as a slow middle.
+- A p99 that is only a lower bound, from a run with censored assigns, does not meet it.
+  That is the AI tool's choice, the stricter reading of "stays under": for me to keep or
+  change with the limit.
 
 The AI tool proposed the limit after the two trial runs above had been seen (their
 latency is quoted below). The limit was not fitted to them: at the trials' latency, the
@@ -117,11 +120,16 @@ every run recorded in its folder. A run that left no result, was invalid,
 did not end cleanly or was cut off stays recorded as it is, and is listed in the summary
 with its reason and, if it has a result, the assigns per second and the assign p50 and
 p99 it measured, marked as not counted. A censored assign (sent and never answered, or
-never sent) is recorded with the time it had waited when the run gave up on it, so where
-a run has any, its p50 and p99 are lower bounds and are marked "≥". The counted runs of a
-setting that is not reported are listed with their p50 and p99 too. A setting not
-reported because the runs come from more than one commit or machine set-up says so, in
-its row and where the highest rate stops.
+never sent) is recorded with the time it had waited when the run gave up on it, and a
+value past the generator's histogram at its top, so where a run has either, counted or
+not, its assign p50, p99 and p99.9 are lower bounds and are marked "≥". A counted run can
+have censored assigns: up to 1% of its schedule can be left unsent. Its p99 is then not
+shown to be under the latency limit, even if the lower bound is under it, because the
+true p99 may be over it. The counted runs of a setting that is not reported are listed
+with their p50 and p99 too, unless the runs come from more than one commit or machine
+set-up: their numbers can't be read together, and the summary says why it does not list
+them. A setting not reported because the runs come from more than one commit or machine
+set-up says so, in its row and where the highest rate stops.
 
 ## What is reported
 
@@ -135,7 +143,8 @@ For each setting, the medians of its three runs:
   counts and every run's assign p99 is under the latency limit, at that rate and every
   lower one, for batching on and off. If that is the highest rate tried, the summary
   says "at least". Otherwise it names the next rate up and what stopped it there: a
-  run that did not count, or a p99 not under the limit. A rate above it that counted
+  run that did not count, a p99 not under the limit, or a p99 that is only a lower
+  bound (above). A rate above it that counted
   is in the table, marked as over the limit or not; a run that did not count is listed
   with what it measured, marked as not counted;
 - assign latency from its scheduled send time, p50, p99 and p99.9, as the generator saw

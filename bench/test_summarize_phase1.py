@@ -47,7 +47,8 @@ def run(setting="batch-on-500", run_no=1, ok_per_sec=None, commit_p99=4.0):
         # drain's replies land in the last second, as assignload counts them; neither is used.
         "assign": {"ok_replies_per_second": [int(rate / 2)] * 10 + [int(ok)] * 59 + [int(ok) * 3],
                    "latency_from_scheduled": {"count": int(rate * 60), "p50_ms": 2.0, "p99_ms": 6.0, "p99_9_ms": 9.0},
-                   "errors": {"Unavailable": int((rate - ok) * 60)} if ok < rate else {}, "censored": 0},
+                   "errors": {"Unavailable": int((rate - ok) * 60)} if ok < rate else {}, "censored": 0,
+                   "values_beyond_histogram": 0},
     }
 
 
@@ -184,6 +185,9 @@ class Summary(unittest.TestCase):
         self.assertIn("batching on: at least 2,000 assigns/s (the highest rate tried)", p1.markdown(s))
         self.assertEqual(m["lower_bounds"], [])
         self.assertIn(p1.LIMITS, p1.markdown(s))
+        # A reported setting keeps its counted runs too, in summary.json.
+        self.assertEqual(s["settings"]["batch-on-500"]["counted_runs"],
+                         [{"run": n, "assign_p50_ms": 2.0, "assign_p99_ms": 6.0, "lower_bounds": []} for n in (1, 2, 3)])
 
     def test_a_quantile_past_the_last_bucket_is_marked_as_a_lower_bound(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -204,6 +208,14 @@ class Summary(unittest.TestCase):
         self.assertTrue(any("more than one commit" in p for p in s["problems"]))
         self.assertFalse(any(v["reported"] for v in s["settings"].values()))
         self.assertIsNone(s["target"])
+        # Each row and the stop say why, though every run counted.
+        self.assertEqual(s["stopped_at"]["on"], (250, "the runs come from more than one commit"))
+        md = p1.markdown(s)
+        self.assertIn("| batch-on-250 | not reported: the runs come from more than one commit |", md)
+        # Their counted runs are not listed beside each other, and the summary says why.
+        self.assertIn("Counted runs of settings not reported: not listed, because the runs come from more than one "
+                      "commit or machine set-up", md)
+        self.assertNotIn("counted; the setting is not reported", md)
 
     def test_runs_from_more_than_one_machine_are_not_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -219,7 +231,50 @@ class Summary(unittest.TestCase):
         self.assertEqual(s["highest_rate"], {"on": None, "off": None})
         # Each row and the stop say why, though every run counted.
         self.assertEqual(s["stopped_at"]["on"], (250, "the runs come from more than one machine set-up"))
-        self.assertIn("| batch-on-250 | not reported: the runs come from more than one machine set-up |", p1.markdown(s))
+        md = p1.markdown(s)
+        self.assertIn("| batch-on-250 | not reported: the runs come from more than one machine set-up |", md)
+        self.assertIn("Counted runs of settings not reported: not listed, because the runs come from more than one "
+                      "commit or machine set-up", md)
+        self.assertNotIn("counted; the setting is not reported", md)
+
+    def test_a_counted_run_with_censored_assigns_gives_lower_bounds_not_under_the_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            # Up to 1% of a counted run's schedule can be left unsent: its quantiles are lower bounds.
+            runs[("batch-on-1000", 2)]["assign"]["censored"] = 5
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertEqual(s["problems"], [])
+        v = s["settings"]["batch-on-1000"]
+        self.assertEqual(v["median"]["lower_bounds"], ["assign_p50_ms", "assign_p99_9_ms", "assign_p99_ms"])  # sorted
+        self.assertEqual(v["counted_runs"][1]["lower_bounds"], ["assign_p50_ms", "assign_p99_ms"])
+        md = p1.markdown(s)
+        self.assertIn("| batch-on-1000 | 1000.0 | ≥ 2.00 / ≥ 6.00 / ≥ 9.00 | no |", md)
+        # A p99 that is only a lower bound is not shown to be under the limit, though it is 6 ms.
+        self.assertEqual(s["highest_rate"]["on"], 500)
+        self.assertEqual(s["stopped_at"]["on"], (1000, "a run's assign p99 was only a lower bound (censored assigns, "
+                                                       "or values past the histogram), so not shown to be under 500 ms"))
+        self.assertEqual(s["highest_rate"]["off"], 2000)
+
+    def test_values_past_the_histogram_make_a_counted_run_a_lower_bound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            runs[("batch-on-500", 3)]["assign"]["values_beyond_histogram"] = 2
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertIn("assign_p99_ms", s["settings"]["batch-on-500"]["median"]["lower_bounds"])
+        self.assertIs(s["target"], False)
+
+    def test_a_counted_run_of_a_setting_not_reported_is_marked_as_a_lower_bound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            runs[("batch-off-1000", 2)]["valid"] = False
+            runs[("batch-off-1000", 3)]["assign"]["censored"] = 2
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        md = p1.markdown(s)
+        self.assertIn("- batch-off-1000 run 1: assign p50 / p99 2.00 / 6.00 ms, counted; the setting is not reported", md)
+        self.assertIn("- batch-off-1000 run 3: assign p50 / p99 ≥ 2.00 / ≥ 6.00 ms, counted; the setting is not reported", md)
 
     def test_the_counted_runs_of_a_setting_not_reported_keep_their_latency(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -241,7 +296,7 @@ class Summary(unittest.TestCase):
         self.assertEqual(p1.not_counted_latency(a), "assign p50 / p99 2.00 / 6.00 ms, not counted")
         a["values_beyond_histogram"] = 3
         self.assertEqual(p1.not_counted_latency(a), "assign p50 / p99 ≥ 2.00 / ≥ 6.00 ms, not counted "
-                                                    "(3 past the histogram, so these are lower bounds)")
+                                                    "(3 values past the histogram, so these are lower bounds)")
         a["values_beyond_histogram"], a["errors"] = 0, {"Unavailable": 4}
         self.assertEqual(p1.not_counted_latency(a), "assign p50 / p99 2.00 / 6.00 ms, not counted (4 answered with an error)")
 
