@@ -9,14 +9,16 @@ reviewed them. As I set it (block 13, answer 1): `Config.ElectionTicks` may be a
   twice as many less one ticks since the leader's last message. So the time a failover
   takes grows with the setting: at `assignd`'s 100 ms tick, 100 ticks are a wait of
   about 10 to 20 s before a new leader is even sought, against the outline's target of
-  a shard writable again within 2 s. The production default stays 10 ticks.
+  a shard writable again within 2 s. The limit stops a gross misconfiguration; it does
+  not keep that target, which rests on the default and the tick (the tick has no limit
+  of its own). The production default stays 10 ticks.
 - The refusal: `ErrBadConfig`, with "ElectionTicks is N, over the most allowed, 100: a
-  failover waits for a follower's election timeout, ElectionTicks to twice as many
+  failover waits for a follower's election timeout, about ElectionTicks to twice as many
   ticks, so the time it takes grows with it". `assignd -election-ticks` reaches it (the
   replica's own check), and its help text gives the range, 2 to 100.
 - Tests: `TestStartRefusals` refuses 101 and 1,000 and checks the message;
   `TestStartAcceptsTheMostElectionTicks` starts a group of one at 100 ticks, which
-  leads; `TestMaxElectionTicksIsTheOwnersLimit` pins 100; `cmd/assignd`'s
+  leads (at a 1 ms tick, so that its wait stays far under the test's 10 s); `TestMaxElectionTicksIsTheOwnersLimit` pins 100; `cmd/assignd`'s
   `TestStartRefusesBadArguments` refuses `-election-ticks 101` with the same message.
 - Planted faults, each run three times from a clean clone, are in the pull request's
   description.

@@ -136,11 +136,14 @@ func TestMaxElectionTicksIsTheOwnersLimit(t *testing.T) {
 }
 
 // The longest timeout Config allows, MaxElectionTicks, is accepted: a group of one
-// starts with it and leads (after one timeout, 100 to 199 test ticks).
+// starts with it and leads, after one timeout, about 98 to 199 ticks. Its tick is 1 ms,
+// not the test tick, so that its wait for a leader, about 0.2 s at the most, is far
+// under waitFor's 10 s whatever the test tick is; a group of one has no follower to
+// lose, so a stall can only delay it.
 func TestStartAcceptsTheMostElectionTicks(t *testing.T) {
 	dir := t.TempDir()
 	n, err := Start(Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: MaxElectionTicks, ExpireEvery: never})
+		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: time.Millisecond, ElectionTicks: MaxElectionTicks, ExpireEvery: never})
 	if err != nil {
 		t.Fatalf("ElectionTicks %d, the most allowed, was refused: %v", MaxElectionTicks, err)
 	}

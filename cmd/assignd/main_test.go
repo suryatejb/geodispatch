@@ -339,9 +339,9 @@ func TestLostLogRefusesTheStart(t *testing.T) {
 
 // The process refuses to start with an -id not in -peers, a relative -data, a -data
 // on a memory file system, a relative -tmpfs-dir, a -tmpfs-dir on a disk (the
-// marker's own check), or an -election-ticks under 2 or over 100 (the replica's own check, which
-// names the value it was given, so it shows that the flag reaches the replica); the
-// first four before it touches the directory refused.
+// marker's own check), or an -election-ticks under 2 or over 100 (the replica's own
+// check, which names the value it was given, so it shows that the flag reaches the
+// replica); the first four before it touches the directory refused.
 func TestStartRefusesBadArguments(t *testing.T) {
 	for _, c := range []struct {
 		args []string
