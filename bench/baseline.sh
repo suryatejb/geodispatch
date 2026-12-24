@@ -138,8 +138,10 @@ run_one() { # run_one <label> <run> <server cpus> <indexd flags> <loadgen flags.
     bash tools/loadtest.sh "$label-run$n" "${flags[@]}" > "$evidence/$label/run$n.txt" 2>&1 || status=$?
   json=("$tmp"/loadgen-*.json)
   if [ ${#json[@]} = 0 ]; then
-    # Recorded, with its commit, and counted as an invalid run; runs are not retried.
-    printf '%s\nno result, exit status %s; see %s\n' "$head" "$status" "$evidence/$label/run$n.txt" > "$out.failed"
+    # Recorded, with its commit, and counted as an invalid run; runs are not retried. The
+    # file is copied into the repo, so its log is named relative to the evidence folder,
+    # never by a local path.
+    printf '%s\nno result, exit status %s; see %s in the evidence folder\n' "$head" "$status" "${evidence#"$base"/}/$label/run$n.txt" > "$out.failed"
     echo "baseline.sh: $label run $n left no result (exit $status); recorded as failed" >&2
   elif ! python3 bench/runcheck.py "${json[0]}" "$cpus" "$sflags" "${flags[@]}" > /dev/null; then
     # Built from a changed tree, or run with other settings: keep it as evidence only.

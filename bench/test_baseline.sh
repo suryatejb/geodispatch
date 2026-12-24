@@ -143,7 +143,9 @@ test "$s" = 1 && has wrong-flags "k is 7, not .5." && test ! -e "$res/k5/run1.js
 
 rm -rf "$res/k5"
 s=$(FAKE_NO_RESULT=1 run no-result k5)
-test "$s" = 0 && test -f "$res/k5/run1.json.failed" && has no-result "recorded as failed" && test -f "$res/k5/run2.json"; verdict "a run that left no result: recorded as failed, the others go on (exit $s)" $?
+test "$s" = 0 && test -f "$res/k5/run1.json.failed" && has no-result "recorded as failed" && test -f "$res/k5/run2.json" &&
+  ! grep -qF "$work" "$res/k5/run1.json.failed" && grep -q '^no result, exit status 1; see [0-9-]*/baseline/k5/run1.txt in the evidence folder$' "$res/k5/run1.json.failed"
+verdict "a run that left no result: recorded as failed without a local path, the others go on (exit $s)" $?
 s=$(run no-retry k5)
 test "$s" = 0 && has no-retry "skip k5 run 1 (it failed before"; verdict "a failed run is not retried (exit $s)" $?
 
@@ -166,7 +168,9 @@ test "$s" = 1 && has low-memory "below 3 GB; stopping" && ! has low-memory "run 
 
 mkdir -p "$res/stale-setting" && echo '{}' > "$res/stale-setting/run1.json"
 s=$(FAKE_FAIL_FROM=80000 run full)
-test "$s" = 0 && test -f bench/results/phase0/k5/run1.json.failed && test -f bench/results/phase0/updates-80000/run3.json && test ! -e bench/results/phase0/stale-setting && test ! -e bench/results/phase0/updates-160000; verdict "a full run copies this matrix's results only (exit $s)" $?
+test "$s" = 0 && test -f bench/results/phase0/k5/run1.json.failed && test -f bench/results/phase0/updates-80000/run3.json && test ! -e bench/results/phase0/stale-setting && test ! -e bench/results/phase0/updates-160000 &&
+  ! grep -rqF "$work" bench/results/phase0
+verdict "a full run copies this matrix's results only, with no local path in them (exit $s)" $?
 
 echo "$fails failed"
 [ "$fails" = 0 ]
