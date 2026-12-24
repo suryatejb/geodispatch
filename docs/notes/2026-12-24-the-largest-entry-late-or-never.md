@@ -5,6 +5,8 @@ the approach (my answer 5 of 2026-12-24): first make the test say whether the me
 came late or never; if late, set the bound from the measured times with a margin, and
 write down why; a run where the entry never arrives must still fail.
 
+The open problem is [issue #43](https://github.com/suryatejb/geodispatch/issues/43).
+
 ### Why
 
 `TestGRPCTransportCarriesTheLargestEntry` sends one message with an entry of the log's
@@ -26,9 +28,15 @@ but it keeps waiting up to a minute more, and says which happened:
 A run that passes logs the time the entry took. A failing run that never sees the entry
 now takes 70 s instead of 10.
 
-Two planted faults: `send-limit-default` takes away the sender's raised message limit,
-so gRPC refuses the message at every try (never); `late-delivery` holds each message
-with entries for 11 s before sending it (late).
+Two planted faults: `receive-limit-default` takes away the receiver's raised message
+limit, so the server refuses the message and it is lost with the stream (never);
+`late-delivery` holds each message with entries for 11 s before sending it (late). A
+first fault that took away the sender's raised limit instead was not caught: the test
+passed, because gRPC-go's default send limit is already 2 GiB; only the receiver's
+default, 4 MiB, refuses a large message
+(`evidence/2026-12-24/proofs-transport1-20261224T0610Z`). The sender's option
+(`grpc.MaxCallSendMsgSize` in `grpctransport.go`) is left as it is: it states the limit
+the receiver is given, and changes nothing today.
 
 ### Next
 
