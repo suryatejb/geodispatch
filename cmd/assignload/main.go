@@ -11,12 +11,14 @@
 //
 // A run is valid only if the generator sent at least 99% of what it scheduled in the
 // measured window, every measured assign was answered OK, no assign found every vehicle
-// in a ride, every ride was completed, every vehicle was free at the end, and, with
-// -metrics, the replica's Raft term and leadership did not change during the window. A
-// gauge read at one end only, or as NaN, leaves that check incomplete, which makes the
-// run invalid. A server that serves neither gauge (no assignd does yet) leaves the check
-// undone: the run can still be valid, and "raft_checks" says "not served". The result
-// says so in "valid", and lists what failed in "invalid_because".
+// in a ride, every ride was completed, every vehicle was free at the end, the election
+// check ran and found no election, and the replica reported its own Assign times. The
+// election check reads the replica's Raft term and leadership, from -metrics, at both
+// ends of the measured window: a change in either means an election. So a run without
+// -metrics is invalid, and so is one against a server that serves neither gauge
+// ("raft_checks": "not served") or one gauge only, or either as NaN, at either end
+// ("incomplete"). The result says so in "valid", and lists what failed in
+// "invalid_because".
 package main
 
 import (
@@ -133,7 +135,7 @@ func main() {
 	flag.DurationVar(&warmup, "warmup", 10*time.Second, "start of the run left out of the results")
 	flag.IntVar(&c.MaxInFlight, "max-in-flight", 256, "most assigns in flight")
 	flag.StringVar(&c.Arrivals, "arrivals", "even", "request timing: even (evenly spaced) or poisson (random, from the seed)")
-	flag.StringVar(&metricsURL, "metrics", "", "the target's metrics URL; if set, its own call, commit and snapshot times go into the result")
+	flag.StringVar(&metricsURL, "metrics", "", "the target's metrics URL, needed for a valid run: its own call, commit and snapshot times go into the result, and its Raft term and leadership are checked for an election")
 	flag.StringVar(&c.Label, "label", "run", "name used in the output file names")
 	flag.StringVar(&c.Note, "note", "", "free text stored in the result, e.g. where the replicas and the generator ran")
 	flag.StringVar(&out, "out", "", "output directory (default: $GEODISPATCH_EVIDENCE, else %LOCALAPPDATA%/geodispatch/evidence/<date>)")
@@ -281,12 +283,21 @@ func run(c Config, duration, warmup time.Duration, dir, metricsURL string) ([]st
 	return o.InvalidBecause, path, os.WriteFile(path, append(data, '\n'), 0o600)
 }
 
-// invalidBecause lists every reason the run is invalid: the server's problems (with
-// -metrics), the assigns', completes still running, and the rides'.
+// invalidBecause lists every reason the run is invalid: no server report (no -metrics),
+// the server's problems, an election check not done, no Assign times from the server,
+// the assigns' problems, completes still running, and the rides'.
 func invalidBecause(server *loadgen.ServerReport, assign []string, completesEnded bool, rides loadgen.RideReport) []string {
 	out := []string{}
-	if server != nil {
+	if server == nil {
+		out = append(out, "no -metrics: the election check did not run, and the server's own Assign times were not read")
+	} else {
 		out = append(out, server.Problems()...)
+		if server.RaftChecks == "not served" {
+			out = append(out, "the server serves neither geodispatch_raft_term nor geodispatch_raft_is_leader: the election check did not run")
+		}
+		if t, ok := server.Times["Assign"]; !ok || !(t.Count > 0) {
+			out = append(out, "the server reported no Assign times: none of its Assign calls answered OK was counted in the window")
+		}
 	}
 	out = append(out, assign...)
 	if !completesEnded {

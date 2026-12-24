@@ -224,8 +224,8 @@ type ServerReport struct {
 	// as NaN at either: each says what was read at each end.
 	GaugeGaps []string `json:"gauge_gaps,omitempty"`
 	// RaftChecks says whether the election check (term and leadership the same at both
-	// ends) was done: "done", "not served" (the server serves neither gauge, as an
-	// assignd without them, or indexd) or "incomplete" (see GaugeGaps), a problem.
+	// ends) was done: "done", "not served" (the server serves neither gauge, as indexd;
+	// assignload counts that as invalid) or "incomplete" (see GaugeGaps), a problem.
 	RaftChecks string `json:"raft_checks"`
 	// From and To are when the server was read: the end of the warm-up, and after the
 	// run's drain and its completes, so later than the client's measured window.

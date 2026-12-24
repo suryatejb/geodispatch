@@ -33,21 +33,20 @@ func TestCheckRefusesBadSettings(t *testing.T) {
 	}
 }
 
-// A run is invalid for each reason alone, and valid with none; without -metrics the
-// server is not asked.
+// A run is invalid for each reason alone, and valid with none. A run counts only if the
+// election check ran and found no election, and the server reported its Assign times:
+// without -metrics, against a server without the Raft gauges, or with no Assign answered
+// OK counted by the server in the window, it is invalid.
 func TestInvalidBecause(t *testing.T) {
-	steady := &loadgen.ServerReport{RaftChecks: "done", Gauges: map[string]loadgen.GaugeReading{"geodispatch_raft_term": {Start: 2, End: 2}}}
-	election := &loadgen.ServerReport{RaftChecks: "done", Gauges: map[string]loadgen.GaugeReading{"geodispatch_raft_term": {Start: 2, End: 3}}}
+	times := map[string]loadgen.ServerSide{"Assign": {Count: 40}}
+	steady := &loadgen.ServerReport{RaftChecks: "done", Times: times, Gauges: map[string]loadgen.GaugeReading{"geodispatch_raft_term": {Start: 2, End: 2}}}
+	election := &loadgen.ServerReport{RaftChecks: "done", Times: times, Gauges: map[string]loadgen.GaugeReading{"geodispatch_raft_term": {Start: 2, End: 3}}}
+	notServed := &loadgen.ServerReport{RaftChecks: "not served", Times: times}
+	noTimes := &loadgen.ServerReport{RaftChecks: "done", Times: map[string]loadgen.ServerSide{"UpdateVehicle": {Count: 40}}}
+	noneInWindow := &loadgen.ServerReport{RaftChecks: "done", Times: map[string]loadgen.ServerSide{"Assign": {}}}
 	rides := loadgen.RideReport{Vehicles: 2, FreeAtEnd: 2}
 	if got := invalidBecause(steady, nil, true, rides); got == nil || len(got) != 0 {
 		t.Fatalf("a good run: %q, want an empty list", got)
-	}
-	if got := invalidBecause(nil, nil, true, rides); len(got) != 0 {
-		t.Fatalf("a good run without -metrics: %q", got)
-	}
-	// A server with neither Raft gauge leaves the election check undone, not failed.
-	if got := invalidBecause(&loadgen.ServerReport{RaftChecks: "not served"}, nil, true, rides); len(got) != 0 {
-		t.Fatalf("a good run against a server without the Raft gauges: %q", got)
 	}
 	for _, c := range []struct {
 		name           string
@@ -61,6 +60,10 @@ func TestInvalidBecause(t *testing.T) {
 		{"the assigns'", steady, []string{"Assign: 2 calls failed"}, true, rides, "Assign: 2 calls failed"},
 		{"completes still running", steady, nil, false, rides, "completes still running"},
 		{"a vehicle not back", steady, nil, true, loadgen.RideReport{Vehicles: 2, FreeAtEnd: 1}, "1 of 2 vehicles free at the end"},
+		{"no -metrics", nil, nil, true, rides, "no -metrics: the election check did not run"},
+		{"no Raft gauges", notServed, nil, true, rides, "serves neither geodispatch_raft_term nor geodispatch_raft_is_leader: the election check did not run"},
+		{"no Assign times", noTimes, nil, true, rides, "the server reported no Assign times"},
+		{"no Assign in the window", noneInWindow, nil, true, rides, "the server reported no Assign times"},
 	} {
 		got := invalidBecause(c.server, c.assign, c.completesEnded, c.rides)
 		if len(got) != 1 || !strings.Contains(got[0], c.want) {
