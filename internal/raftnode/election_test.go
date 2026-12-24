@@ -127,6 +127,30 @@ func requireProductionTimeout(t *testing.T, c *cluster) {
 	}
 }
 
+// The most ticks an election timeout may be is the owner's 100 (MaxElectionTicks): the
+// time a failover takes grows with it.
+func TestMaxElectionTicksIsTheOwnersLimit(t *testing.T) {
+	if MaxElectionTicks != 100 {
+		t.Fatalf("MaxElectionTicks is %d; the owner set 100", MaxElectionTicks)
+	}
+}
+
+// The longest timeout Config allows, MaxElectionTicks, is accepted: a group of one
+// starts with it and leads (after one timeout, 100 to 199 test ticks).
+func TestStartAcceptsTheMostElectionTicks(t *testing.T) {
+	dir := t.TempDir()
+	n, err := Start(Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
+		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: MaxElectionTicks, ExpireEvery: never})
+	if err != nil {
+		t.Fatalf("ElectionTicks %d, the most allowed, was refused: %v", MaxElectionTicks, err)
+	}
+	t.Cleanup(func() { _ = n.Stop() }) // if waitFor fails; a second Stop only waits and returns
+	waitFor(t, func() bool { s, _ := n.Status(); return s.IsLeader })
+	if err := n.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The shortest timeout Config allows, 2 ticks (one more than the heartbeat's), is
 // accepted: a group of one starts with it and leads.
 func TestStartAcceptsTwoElectionTicks(t *testing.T) {
