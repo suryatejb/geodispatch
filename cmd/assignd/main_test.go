@@ -182,10 +182,38 @@ func (r *replica) start(t *testing.T, extra ...string) {
 		cancel()
 		close(exited)
 	}()
+	out := r.out
 	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		<-exited
+		// A replica still running is stopped as a signal stops it, so that it prints its
+		// stalls (stallsLine), and killed if it has not exited within 5 s. The stalls of
+		// each run of a replica, this one's, are reported (a report line, which CI's
+		// testgate prints whether the test passes or not); a replica killed before has
+		// none to report.
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-exited
+		}
+		for _, l := range strings.Split(out.String(), "\n") {
+			if rest, ok := strings.CutPrefix(l, "assignd: stalls: "); ok {
+				t.Logf("report: stalls: replica %d: %s; the tick is %s, election ticks %s", r.id, rest, lastFlag(args, "-tick"), lastFlag(args, "-election-ticks"))
+			}
+		}
 	})
+}
+
+// lastFlag returns the value a flag was last given in args (the one the replica runs
+// with), or "" if it was not given.
+func lastFlag(args []string, flag string) string {
+	v := ""
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			v = args[i+1]
+		}
+	}
+	return v
 }
 
 // failedKill fails the test for a kill that failed with err (most likely because the
@@ -325,6 +353,24 @@ func TestThreeReplicas(t *testing.T) {
 		if code := r.wait(t, 15*time.Second); code != 0 {
 			t.Fatalf("replica %d exited with %d after SIGTERM; output:\n%s", r.id, code, r.out)
 		}
+	}
+	// A replica stopped by a signal prints its stalls, which the tests report: the
+	// longest tick gap, and a message gap for at least the leader, which every replica
+	// heard from (a follower hears from the leader alone, mostly).
+	for _, r := range rs {
+		out := r.out.String()
+		if !strings.Contains(out, "assignd: stalls: the longest gap between two ticks ") || !strings.Contains(out, "; between two messages from replica ") {
+			t.Fatalf("replica %d stopped by a signal printed no stalls, or no message gap; output:\n%s", r.id, out)
+		}
+	}
+}
+
+// stallsLine gives the tick gap, then each sender's message gap in the order of their
+// IDs, rounded to the millisecond.
+func TestStallsLine(t *testing.T) {
+	got := stallsLine(raftnode.Stalls{Tick: 25400 * time.Microsecond, From: map[uint64]time.Duration{3: 40 * time.Millisecond, 1: 10 * time.Millisecond}})
+	if want := "the longest gap between two ticks 25ms; between two messages from replica 1 10ms; between two messages from replica 3 40ms"; got != want {
+		t.Fatalf("%q, want %q", got, want)
 	}
 }
 

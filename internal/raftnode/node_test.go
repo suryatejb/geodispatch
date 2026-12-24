@@ -81,6 +81,39 @@ type cluster struct {
 	// 0: the defaults. wrap, if set, wraps each replica's transport.
 	snapshotEvery, keepEntries uint64
 	wrap                       func(Transport) Transport
+
+	started []*Node // every replica the cluster started, restarts too: reportStalls reads them
+}
+
+// reportStalls logs, as a report line (which CI's testgate prints whether the test passes
+// or not), the longest gap between two ticks of any replica the cluster started and the
+// longest between two messages from one replica to another, with the timing they are
+// to be read against. A message gap also counts the time a test stopped a replica or
+// cut its links on purpose.
+func (c *cluster) reportStalls() {
+	var tick, msg time.Duration
+	var tickAt, msgFrom, msgTo uint64
+	for _, n := range c.started {
+		s := n.Stalls()
+		if s.Tick > tick {
+			tick, tickAt = s.Tick, n.cfg.ID
+		}
+		for from, d := range s.From {
+			if d > msg {
+				msg, msgFrom, msgTo = d, from, n.cfg.ID
+			}
+		}
+	}
+	if len(c.started) == 0 {
+		return
+	}
+	m := "no message"
+	if msgTo != 0 {
+		m = fmt.Sprintf("%v (from replica %d to %d)", msg.Round(time.Millisecond), msgFrom, msgTo)
+	}
+	cfg := c.started[0].cfg
+	c.t.Logf("report: stalls: the longest gap between two ticks %v (replica %d), between two messages %s; the tick is %v, ElectionTicks %d",
+		tick.Round(time.Millisecond), tickAt, m, cfg.Tick, cfg.ElectionTicks)
 }
 
 // newCluster starts three new replicas. expire is how often the leader proposes an
@@ -111,6 +144,7 @@ func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Du
 			}
 		}
 		c.faults.Wait()
+		c.reportStalls()
 	})
 	for _, id := range c.ids {
 		if err := c.start(id, true); err != nil {
@@ -137,6 +171,7 @@ func (c *cluster) start(id uint64, isNew bool) error {
 		return err
 	}
 	c.nodes[id] = n
+	c.started = append(c.started, n)
 	c.net.Join(id, n)
 	return nil
 }

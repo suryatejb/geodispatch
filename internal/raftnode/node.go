@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.etcd.io/raft/v3"
@@ -173,6 +174,59 @@ type Node struct {
 	maxEntry int // the largest entry proposed: wal.MaxEntryData, lowered by tests
 
 	lead, term uint64 // as of the last Ready: a change ends the waiting proposals
+
+	// What Stalls reports: the loop's ticks, and the messages Step was handed.
+	tickAt      time.Time    // when the loop last took a tick; the loop's own
+	longestTick atomic.Int64 // nanoseconds
+	fromMu      sync.Mutex
+	fromAt      map[uint64]time.Time     // by sender: when Step was last handed a message from it
+	longestFrom map[uint64]time.Duration // by sender
+}
+
+// Stalls is how long a replica went without a tick, and without a message from each
+// other replica, at the longest, since it started. Raft counts its election timeout and
+// heartbeats in ticks, and a leader that hears from no quorum for an election timeout
+// steps down (CheckQuorum), so these are the gaps that decide whether a stall of the
+// replica, of another one or of the machine ends a leadership. A tick is timed when the
+// loop takes it, so a loop that is busy (a slow sync, say) or starved shows a gap; a
+// message is timed when Step is handed it, before the loop's inbox, so a sender that
+// stopped sending shows one, whatever stopped it (a stall, a stop, a cut link).
+type Stalls struct {
+	Tick time.Duration            // the longest gap between two ticks
+	From map[uint64]time.Duration // by sender: the longest gap between two of its messages
+}
+
+// Stalls reports the replica's stalls so far. It never waits for the loop.
+func (n *Node) Stalls() Stalls {
+	n.fromMu.Lock()
+	defer n.fromMu.Unlock()
+	from := make(map[uint64]time.Duration, len(n.longestFrom))
+	for id, d := range n.longestFrom {
+		from[id] = d
+	}
+	return Stalls{Tick: time.Duration(n.longestTick.Load()), From: from}
+}
+
+// noteMessage records that Step was handed a message from a sender.
+func (n *Node) noteMessage(from uint64, now time.Time) {
+	n.fromMu.Lock()
+	defer n.fromMu.Unlock()
+	if last, ok := n.fromAt[from]; ok {
+		if gap := now.Sub(last); gap > n.longestFrom[from] {
+			n.longestFrom[from] = gap
+		}
+	}
+	n.fromAt[from] = now
+}
+
+// noteTick records that the loop took a tick.
+func (n *Node) noteTick(now time.Time) {
+	if !n.tickAt.IsZero() {
+		if gap := now.Sub(n.tickAt); int64(gap) > n.longestTick.Load() {
+			n.longestTick.Store(int64(gap))
+		}
+	}
+	n.tickAt = now
 }
 
 type proposal struct {
@@ -306,7 +360,8 @@ func Start(cfg Config) (*Node, error) {
 	n := &Node{cfg: cfg, st: st, rn: rn, sm: sm, applied: sm.AppliedIndex(), cs: cs, appliedIdx: md.GetIndex(), snapIdx: md.GetIndex(),
 		nonce: binary.BigEndian.Uint64(nb[:]),
 		propc: make(chan *proposal), recvc: make(chan *pb.Message, 4096), statec: make(chan chan Status),
-		stopc: make(chan struct{}), donec: make(chan struct{}), waiting: map[uint64]*proposal{}, maxEntry: wal.MaxEntryData}
+		stopc: make(chan struct{}), donec: make(chan struct{}), waiting: map[uint64]*proposal{}, maxEntry: wal.MaxEntryData,
+		fromAt: map[uint64]time.Time{}, longestFrom: map[uint64]time.Duration{}}
 	go n.run()
 	return n, nil
 }
@@ -434,6 +489,7 @@ func writeSynced(dir, name string, data []byte) error {
 // lost vote is replaced by a new election; a lost forwarded proposal is not made up
 // for, and its caller's wait ends without a result.
 func (n *Node) Step(m *pb.Message) {
+	n.noteMessage(m.GetFrom(), time.Now())
 	select {
 	case n.recvc <- m:
 	default:
@@ -543,6 +599,7 @@ func (n *Node) run() {
 		case <-n.stopc:
 			return
 		case <-tick.C:
+			n.noteTick(time.Now())
 			n.rn.Tick()
 		case <-expire.C:
 			n.forget()
