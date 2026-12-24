@@ -16,12 +16,16 @@ import (
 	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
 )
 
-// slowFS is the real file system whose file syncs each take at least delay; it counts
-// them.
+// slowFS is the real file system with slowed file syncs, which it counts, in one of two
+// modes. With on nil, every sync sleeps for delay and then syncs. With on set, a sync is
+// slowed only while on is true, and then it sleeps for delay instead of syncing, so that
+// it takes delay whatever the disk does; while on is false, a sync is the real one, and
+// is not counted.
 type slowFS struct {
 	wal.OS
 	delay time.Duration
 	syncs *atomic.Int64
+	on    *atomic.Bool
 }
 
 type slowFile struct {
@@ -30,8 +34,15 @@ type slowFile struct {
 }
 
 func (f slowFile) Sync() error {
-	time.Sleep(f.fs.delay)
-	f.fs.syncs.Add(1)
+	switch {
+	case f.fs.on == nil:
+		time.Sleep(f.fs.delay)
+		f.fs.syncs.Add(1)
+	case f.fs.on.Load():
+		time.Sleep(f.fs.delay)
+		f.fs.syncs.Add(1)
+		return nil
+	}
 	return f.File.Sync()
 }
 
@@ -84,7 +95,8 @@ func startOne(t *testing.T, fs wal.FS, edit func(*Config)) (*Node, *lines) {
 	dir := t.TempDir()
 	l := &lines{t: t}
 	cfg := Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-		FS: fs, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ExpireEvery: never, Logf: l.logf}
+		FS: fs, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: testElectionTicks,
+		ExpireEvery: never, Logf: l.logf}
 	edit(&cfg)
 	n, err := Start(cfg)
 	if err != nil {
