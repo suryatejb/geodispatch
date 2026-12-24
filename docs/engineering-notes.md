@@ -3521,230 +3521,6 @@ in the test, runs the refusal for every one of them, and the acceptance for ext4
 Btrfs and overlay. Nothing checks this table against the code; it was compared by hand
 on 2026-12-23 (19 file systems).
 
-## 2026-12-23: the Phase 1 failure test
-
-An AI tool wrote this, and I have not reviewed it.
-
-The outline's Phase 1 failure test: "kill the leader under load; measure write
-unavailability; check no acknowledged assignment is lost; a lagging replica catches up
-from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
-`cmd/assignd/failure_test.go`, with the checks in `check/history`.
-
-### What one run does
-
-1. Three `assignd` processes on 127.0.0.1, with `-snapshot-every 20 -keep-entries 100`,
-   so the log is compacted often, and a replica that misses a few hundred entries must
-   install a snapshot.
-2. The leader is found from the replicas' own log lines ("replica N is the leader at
-   term T", with the time each was logged; the highest term wins). Replicas also log
-   every term they reach and every time a leader stops leading. One follower is
-   stopped: it will lag behind.
-3. Four clients run assign and complete cycles, each on its own vehicle and with its
-   own rotation over the three replicas, and every call is recorded with its start, end
-   and outcome. A call whose outcome is not known (UNAVAILABLE, DEADLINE_EXCEEDED,
-   CANCELED) is sent again with the same idempotency key, to the client's next replica,
-   until it has a result; each try has 300 ms and is a recorded operation. A call
-   refused with any other error, UNKNOWN included (the replica never sends it), stops
-   its client, and the checks report it.
-4. Once 2,000 writes have been answered under load, the stopped follower restarts. The
-   leader, which keeps 100 entries and snapshots every 20, has compacted its log past
-   anything the follower can still get from the appends queued for it (below), so the
-   follower must install a snapshot; the test waits for its "installed a
-   snapshot" line, with the leader still running, and then for it to answer a write
-   itself, which it does only once it has applied that write and everything before it.
-5. With all three replicas running, the leader is killed with SIGKILL, and the load
-   goes on for 2 s. The kill counts only if no replica had logged a term above the
-   leader's, and the leader had not logged stepping down, before it. The two replicas
-   left are a majority, so the time until writes are answered again is the failover
-   itself.
-6. The load stops. The third replica is killed, and the killed leader comes back from
-   its disk. Every write committed after the kill was on both replicas left, so only
-   the lagging replica holds them all, and it must win the election. The read-back is
-   sent to the lagging replica alone: a replica answers with the result of applying the
-   command on its own state machine, so the answers come from the state it built from
-   its snapshot. Installing a snapshot is not enough: the state it built must be right.
-7. Every acknowledged assign is sent again, exactly as it was. It must come back as a
-   retry of the same assignment, with the same fencing token; the assignment it names
-   must still exist; and where the client's complete was acknowledged, it must be
-   completed. There is no read API yet; the idempotency key is how the test reads an
-   assignment back.
-
-`check/history.Check` then reports a problem for each of these: no replica killed; no
-leader known at the kill; the replica killed was not the leader; the term lines missing;
-an election begun, or the leader stepped down, before the kill; no write in flight at the
-kill and none answered in the 200 ms before it (the kill was not under load); no leader
-logged after the kill at a higher term, other than the killed one and the one before (checked apart
-from which replica the test meant to kill); no replica left behind; the lagging replica
-caught up without a snapshot; the read-back served by a replica other than the lagging
-one; an assign that succeeded with no assignment; an acknowledged assign not read back,
-read back refused or different, or its assignment gone;
-an acknowledged complete lost; a complete refused; any call refused with an error; no
-write answered after the kill; a client with no write answered after the kill; a write
-started after the kill answered before the new leader's line (no write can be committed
-before there is a leader); nothing acknowledged at all (a run that checked nothing).
-
-Write unavailability is the longest, over the clients, of the time from the kill (taken
-just after the signal is sent) to the end of the client's first write started after the
-kill that got a result: every client must resume, so one fast client can't hide the
-others. Each client's time is reported, and so are the time to the new leader's
-"is the leader" line and to the first answered write from any client. The longest gap
-between two answered writes over the whole run is reported beside them.
-
-The replicas' log lines are read by `check/history` (`ParseLog`, then `Run.FromLogs`),
-which unit tests cover on canned lines, one case for each filter (a step-down after the
-kill, at an older term or by another replica does not count; a term reached at the kill
-does not; an install by another replica, or before the lagging replica's restart, does
-not; the first election after the kill is the earliest line). A line in a known shape
-whose time or number does not parse is an error, so that a change in the format can't
-make the checks see nothing.
-
-### Known-bad runs, run for real
-
-The test also runs three real runs that must fail the checks, and passes only if each
-is flagged with exactly its own problems, and no other:
-
-- the kill hits the other follower, so the leader is never killed ("the leader was not
-  killed" and "no new leader after the kill");
-- `-snapshot-every 1000000`, so the lagging replica catches up from the log ("caught up
-  without installing a snapshot");
-- the clients pause, nothing is in flight, and the kill comes 400 ms after the last
-  answered write ("the kill was not under load").
-
-Each run saves, where `GEODISPATCH_FAILURE_OUT` names, a summary (JSON) and every
-operation with its start and end in milliseconds from the kill (CSV): what a failover
-chart is drawn from.
-
-`check/history` has its own unit tests: a good run, and one known-bad run for each
-check.
-
-### For this, the replica gained
-
-- four log lines in `internal/raftnode`: when a replica reaches a new term, becomes the
-  leader, stops being the leader, and installs a snapshot;
-- two `assignd` flags, `-snapshot-every` and `-keep-entries`, passed to the replica's
-  config (0 keeps the defaults).
-
-### What it does not cover
-
-- One kill per run, of one process. No partitions, delays or message loss here: those
-  are in the fault-injecting transport's tests.
-- Unknown outcomes include calls refused because the replica was down, which certainly
-  did nothing. The test does not tell those apart; it only needs every acknowledged
-  assign to survive.
-- The numbers come from a laptop under WSL, with a 20 ms tick: they show the test works,
-  not what the service would do in production.
-- A restarted replica reuses its old 127.0.0.1 ports. If another process takes one in
-  the meantime, the restart fails and so does the test (a false failure, never a false
-  pass). `TestThreeReplicas` has the same exposure.
-- Log times are local wall-clock times, compared with the test's own clock. A clock
-  step during the run (the host waking from sleep, a daylight-saving change) could put
-  a line on the wrong side of the kill: a false failure or, in principle, a wrong
-  leader; it has not happened in the runs so far.
-
-### After the first review
-
-The first review found that the run killed the leader while one of the other two
-replicas was still stopped. That left no majority until the test restarted it, so the
-"unavailability" measured mostly a sleep in the test. The run now lets the lagging
-replica catch up before the kill, and kills the leader with all three running. The
-review also found that "the leader was killed" compared two values the test set itself;
-the leaders are now taken from the replicas' timestamped log lines, and the new-leader
-check stands apart from it. Several checks gained known-bad cases of their own.
-
-### After the second review
-
-The second review found that the read-back went to all three replicas in turn, so some
-of it was answered by the killed leader's own state, rebuilt from its disk, and not by
-the lagging replica's: it now goes to the lagging replica alone. It found that the
-replica taken for the leader could already have stepped down, with an election under
-way and nothing logged; replicas now log every term change and every step-down, and the
-kill is checked against both. So that these checks cannot pass by silence, missing term
-lines are a problem of their own, and `TestStepDownIsLogged` kills both followers of a
-leader and requires its step-down line. Known-bad runs must now be flagged with exactly their own
-problems. A read-back must also answer OK, and an assign that succeeds without an
-assignment is a problem.
-
-### After the third review
-
-The third review found that the term and step-down lines were read right after the
-kill, while a line logged just before it could still be in the pipe from the replica:
-they are now read after the victim has exited and the load has stopped, and the leader
-before the kill is read again then. It found that nothing required the kill to happen
-under load: a write must now be in flight at the kill, or answered in the 200 ms before
-it. And it found that "the lagging replica caught up before the kill" was claimed, not
-checked: the lagging replica must now answer a write itself before the kill.
-
-### After the fourth review
-
-The fourth review found that the outage ended at the first answered write from any
-client, so it passed if one client resumed, and included each client's own waits (a 1 s
-deadline per try, one rotation shared by all). Every client must now resume, each one's
-time is reported with the election's, tries have 300 ms, and each client keeps its own
-rotation. It found that the log-line filters and the under-load rule had no known-bad
-input: the filters moved into `check/history` with unit tests, and the under-load rule
-has its own real known-bad run. And it found that the planted lost completion was caught
-for its own reason in only one run of three: the others failed earlier, waiting for the
-lagging replica's snapshot. The plant now acknowledges a complete without applying it,
-which keeps the state valid, and every planted fault must now fail with its own message
-in each of three separate runs.
-
-### After the first CI run
-
-The first run of this test on GitHub's runners (the night's runs had started no job)
-failed in the race job, and the same way on my laptop under `-race` with the test held
-to 2 CPUs: the lagging replica's write before the kill timed out, try after try, or
-found its first try applied and was refused. Three causes, each fixed:
-
-- A replica that installed a snapshot never answered the writes it was waiting on, as
-  their entries were inside it. That is a bug in `internal/raftnode`, fixed in its own
-  pull request (#28): they now get an unknown outcome at once.
-- With 5 entries kept before each snapshot, the restarted replica under `-race` kept
-  falling behind again while it installed one: 52 snapshots in 15 s in one run. The
-  leader now keeps 100, and the replica still has to install a snapshot (next).
-
-The second CI run failed too, in the run where the leader is never killed: the replica
-did not install a snapshot within 20 s, and it failed the same way on my laptop under
-`-race` on 2 CPUs, in about one run in three, also with a wait for 300 answered writes
-in place of the fixed 1.5 s. Logging each message on both ends of the transport, in a
-throwaway copy, showed why: the restarted replica got only appends and heartbeats, and
-no append was rejected. The leader's transport queues the messages for a peer that is
-down (up to 1,024), and Raft keeps up to 256 appends in flight; after the restart the
-queued appends arrive in order, and when they reach past the start of the leader's
-log, the replica catches up from them, and needs no snapshot. With four clients, each
-with one call open, and the leader's lease expiry, an append holds at most 5 entries,
-so the queued ones reach at most 1,280 entries past the replica's last. The test now
-waits for 2,000 answered writes, each an entry, which puts the start of the leader's log
-(100 kept, a snapshot every 20) well past that. The planted fault that restarts the
-replica at once (`lag-writes-none`) shows the wait is what makes the snapshot needed.
-That queue is safe for Raft (the appends are in order and from the leader's term) and
-is not changed here.
-- The test sent that write again after a try timed out, and refused STALE_SEQ, which the
-  second try gets when the first was applied. Now a try with an unknown outcome is sent
-  again, the same write, and STALE_SEQ counts only after such a try.
-
-### Numbers from one run
-
-From a run of the test at the commit that merged main, with #28, into this branch after
-the first CI run's fixes, on 2026-12-23, saved outside the repository: three replica processes on one laptop (WSL, 16 logical
-CPUs, a 20 ms tick), four clients, not a distribution, and nothing of it on AWS.
-
-| | |
-|---|---|
-| Operations recorded / assignments acknowledged / outcomes unknown / refused | 1,289 / 633 / 25 / 0 |
-| The new leader's line, after the kill | 324 ms |
-| The first write answered, after the kill | 342 ms |
-| Every client answered again (write unavailability) | 347 ms (clients: 342, 345, 343, 347 ms) |
-| Longest gap between two answered writes | 341 ms |
-| Snapshots the lagging replica installed | 1 |
-| Problems | none |
-
-Each of the three known-bad runs in the same test was flagged with exactly its own
-problems. The election takes most of the outage: 18 ms pass between the new leader's
-line and the first answered write. A follower starts an election only after hearing
-nothing from a leader for its randomized election timeout, 10 to 20 ticks (200 to 400 ms
-here), so this number moves with the tick and that timeout more than with anything the
-test measures.
-
 ## 2026-12-23: where Phase 1 stands, night
 
 An AI tool did this night's work while I was away, and I have not reviewed it.
@@ -4215,8 +3991,8 @@ were. The pull request's description gives the same load run on the final commit
   instead of canceled; the hold dropping the heartbeats' answers too, with a wait of 60
   ticks before the check, so the leader steps down; the leader never reporting the try
   as waiting; the first update refused; and the count before the try read before the
-  first update, so the applied count moves while held. Their results are in the pull
-  request's description.
+  first update, so the applied count read while held differs from the one read before.
+  Their results are in the pull request's description.
 - The same retry can make other tests' exact checks wrong. The tests that use
   `proposeRetrying` are `TestReplicasAgreeOverABadNetwork`, `TestMessagesFollowTheLog`,
   `TestCutOffLeaderStepsDown`, `TestAProposalCoveredByASnapshotIsAnswered`,
@@ -4297,7 +4073,12 @@ gives the generator's numbers only.
   the complete with the same key, and the vehicle comes back at the version the replayed
   result gives, so its next assign is accepted. The second test also counts the completes
   only inside the window asked for, at both bounds (`CompletedBetween`), with the time
-  between the two rides taken after the clock has moved past the first complete.
+  between the two rides taken after the clock has moved past the first complete. That
+  wait gives up after about 5 s and fails the test, so a complete time stored more than
+  about 5 s ahead of the clock fails the test instead of hanging it. A time stored less
+  far ahead only delays the wait; the window counts after it still fail the test if
+  every complete is stored more than about 1 s ahead (a planted fault, every complete
+  2 s ahead, is caught by them).
 - `TestWatchServerReadsOtherHistogramsAndGauges`, `TestRaftChecks` and
   `TestWatchServerWithoutOtherMeasures`: only the window counted, with means; gauges at
   both ends; a new term alone and a lost leadership alone, each a problem with its own
@@ -4316,145 +4097,258 @@ gives the generator's numbers only.
   election check). It shows the parts work together, nothing more. The measurements
   themselves are made from committed builds and saved as evidence.
 
-## 2026-12-23: what a replica that loses its leader shows
+## 2026-12-23: the TLA+ model of the assign protocol
 
 An AI tool wrote this, and I have not reviewed it.
 
-On CI, the failure test failed with the lagging replica's write dropped 164 times in
-20 s, "proposal dropped (no leader?)", after it had installed its snapshot. Raft drops
-a proposal on a replica that knows no leader: one that is a candidate, or a
-pre-candidate, or that has not yet heard from a leader in its term. So for 20 s the
-lagging replica did not hear from the leader, and the run printed nothing to say why. I
-decided that this is a liveness problem first, and asked for the runner to show it:
-term and leader changes, elections, dropped proposals with their reasons, and log sync
-times. Before anything else is changed, the test has to show them.
+The outline's specification check (section 7): "TLA+ model of the assign protocol,
+checked with TLC", with "a version of the protocol without the version check" as the
+known-bad input. The model is `spec/Assign.tla`; `tools/tlc.sh` runs TLC on it (it takes
+a configuration's file name, found in `spec/`), and the CI job `spec` runs every
+configuration below, and checks that `tools/tlc.sh` refuses a jar that is not the
+pinned one.
 
-The replica already logs each term, each new leader, and each leader that stops being
-one. It now also logs:
+### What the model says
 
-- a log write and sync (one Ready's) that took longer than a tick;
-- a gap of more than two ticks between two ticks, which means Raft's clock fell behind:
-  the loop was busy, or the machine was, and the election timeout and the heartbeats
-  are counted in ticks;
-- a proposal Raft dropped, with the replica's state, the leader it knows and its term.
+Riders assign a vehicle at the version they last saw, with an idempotency key, and
+complete it with its fencing token. One ride request has one key: the rider may try
+another candidate with it while it waits (its call timed out, or was refused). Each
+assign goes to the vehicle's Raft group, taken to be one linearizable state machine:
+it applies one request at a time. Between riders and groups is a network that loses,
+duplicates, reorders and delays requests and replies with no bound: a request may be
+delivered any number of times, at any later moment, or never. That is what client
+retries and leader failover look like from the protocol's side: a request sent to a
+leader that died may still be committed by the next one, and a retry is the same
+request again.
 
-Each kind is logged at most once a second, and a later line says how many it left out
-and the longest of them, so a replica that is starved does not also flood its output.
-`assignd -raft-log` adds etcd Raft's own log, each line prefixed `raft <id>:`, which
-names every election, vote and pre-vote, and why a proposal was dropped. It is off by
-default. The failure test starts its replicas with it, and when it fails it prints the
-last 400 lines each replica wrote since its last start.
+Each group remembers the result of each key that succeeded in it, and knows nothing of
+another group's keys. That is what `internal/assign` does: its state machine, one per
+shard, keeps a key only when the command succeeded (`Apply` in
+`internal/assign/machine.go`: "Only a success is remembered"). A rider ends a ride request with no vehicle once every try of it
+was refused: with the version check, a refused try can never succeed later, as versions
+only rise. A reply names the version its request expected, so a rider can tell which
+try it answers.
 
-- `TestSlowSyncsAndLateTicksAreLogged`: with every log sync 5 ticks slower for 2.5 s of
-  updates, each replica logs both kinds, at most once a second (the first, then one a
-  second), and some line says how many it left out.
-- `TestADroppedProposalIsLogged`: a leader left alone steps down (CheckQuorum); 20
-  proposals on it are dropped, and give one line (two at most) naming its state,
-  leader 0, and its term.
-- `TestRaftLogIsWrittenOnlyWhenAsked`: the replica started with `-raft-log` writes
-  Raft's own lines and status lines, and the two without it do not. A status line must
-  show the link to the leader up (READY) with messages both ways, and both links if that
-  replica leads. A follower sends nothing to the other follower outside an election, so
-  the first version, which wanted both links used whoever led, failed once in a local
-  run under the race detector. It did not print the line it saw, so the reason is
-  inferred: another replica won the election. The test now prints the last status line
-  when it fails.
-- Planted faults, each run three times from a clean clone, are in the pull request's
-  description.
+A group may forget a key once its rider no longer waits on it and no vehicle of the
+group is assigned under it; forgetting also drops the key's requests to that group
+still in the network. That stands for the real rule, a day's retention, on two
+assumptions: no client retries a key for a day, and no request stays in the network, or
+uncommitted in a Raft log, for a day. TLC showed the second assumption is needed (below).
 
-The next CI failure, on this branch (GitHub Actions run 51401152202, under the race
-detector), printed these lines. What follows is what they show; the cause, found with
-the status lines of the run after it, is in "The cause" below.
+Some riders are confused or slow clients (`StaleClients`): once a ride has ended, the
+rider may send a complete for it again, with its old vehicle and token, under a new key,
+and not wait for the answer. By then the vehicle may be another rider's, and only the
+fencing token keeps that ride.
 
-- On every replica, the late-tick lines gave gaps of 200 to 680 ms between ticks
-  through most of the run, against a 20 ms tick (each line is one gap, with the longest
-  of those it left out, so they show that such gaps kept coming, not every gap), and the leader's syncs took up to 52 ms. Raft counts its election timeout and
-  heartbeats in ticks, so a starved replica's clock slows down with it.
-- The lagging replica restarted, installed a snapshot (its sync took 167 ms, and its
-  loop then had a 2.36 s gap between two ticks), and 13 s later installed a second one:
-  it had fallen behind the leader's compacted log again. In between, its write kept
-  ending with an unknown outcome, 143 times.
-- From 0.36 s after the second install until the test gave up, 7 s later, it was a
-  pre-candidate, asking for pre-votes every 360 ms, and dropped every proposal. Neither
-  other replica logged one of those pre-votes. 17 s earlier, just after its restart,
-  both had logged each pre-vote it sent ("ignored MsgPreVote ... lease is not expired"),
-  so they log one when it arrives. It heard nothing from the leader either. And neither
-  other replica logged anything at all from about a second before the second install
-  on: not even a late tick, though each had logged one about every second until then.
-- So either the links to and from the lagging replica stopped carrying messages, or the
-  other two replicas stopped, or they became idle and their ticks came on time. These
-  lines can't tell which.
-- They also showed a fault in the new lines: the dropped-proposal line printed the term
-  as an address, because the hard state's fields are pointers (proto2). It now prints
-  the term, and the test checks it against the replica's.
+A run ends when every rider has used its keys, is idle, and nothing is in flight or
+remembered (`Done`). TLC's deadlock check stays on, but it guards little: a request in
+flight can always be delivered once more, so a state with one never counts as
+deadlocked, and a refused request stays in flight for good.
 
-To tell those apart, `-raft-log` now also makes each replica log a status line once a
-second: its leader, term, commit and applied index and its proposals waiting, or that
-its loop did not answer within a second; the messages waiting for its loop and those
-dropped for want of room; and, for each peer, the messages received from it, the gRPC
-connection's state, and the messages queued for it, dropped from a full queue and sent,
-with the streams that broke. The failure test reports these lines, and Raft's lines on
-the votes each replica was asked for and how it answered, and now keeps the last 400
-such lines of each replica rather than the first 200, since a failure is at the end.
+Invariants:
 
-- `TestStatusLine`: the line's format, with and without an answer from the loop.
-- `TestGRPCTransportReportsItsLinks` and `TestGRPCTransportSendNeverBlocks`: a link up
-  and carrying what was sent, then broken once the peer is gone; a peer that can't be
-  reached, with what did not fit in the queue counted as lost.
-- `TestAStuckLoopIsReported`: a replica whose loop is held in a 2 s sync does not
-  answer a status read within 200 ms, and of 5,000 messages handed to it, what did not
-  fit counts as dropped.
+- **NoOrphan:** every assigned vehicle belongs to a rider that is waiting on that very
+  key, or holds it, or is completing it. No vehicle is given to a rider who has moved on.
+- **OneHolder:** at most one rider believes it holds a given vehicle.
+- **NoLostAck:** while a rider holds an acknowledged assignment, its group has that
+  vehicle assigned to that rider with that token.
+- **OneVehiclePerKey:** no key has ever assigned twice: a history variable records the
+  key, the vehicle and the new version of every assign that succeeded, and no two
+  records may share a key. So one key assigning two vehicles breaks it, and so does one
+  key assigning the same vehicle twice, at two versions. This is the outline's "never
+  creates a second assignment" over the whole run, not only the current state.
 
+### The settling step
 
-### The cause: the test's own limit killed two replicas
+The two gateway rules TLC found (below) are Phase 2 requirements: I decided on
+2026-12-23 that when a try's outcome is unknown, the gateway settles it in that try's
+group with a definitive step for the same idempotency key, for example a committed
+abort, before it tries another group. The model has that step behind the constant
+`Settle`. A rider waiting on a ride request may send an abort, with the request's key,
+to the group of any try that has no refusal yet. The abort is a request like any other:
+it can be lost, repeated or delayed. A group that has not seen the key succeed records
+the key as aborted and answers "aborted"; from then on every try of that key in the
+group gets "aborted" back, so a late try can never commit there. A group that has seen
+the key succeed answers with that success, and the rider takes the vehicle. A rider that
+hears "aborted" counts every try of the key in that group as refused, so it may try
+another group, or end the request.
 
-The next run with the status lines (GitHub Actions run 51410154257, on a707793) failed
-differently: when the failure test went to kill the third replica, it had already
-exited ("os: process already finished"). Its last status line, 0.9 s before it went
-silent, showed it healthy: following leader 2 at term 2, commit rising, both links
-READY. It went silent 59.9 s after it started. The test helper starts each replica with
-a one-minute timeout (`exec.CommandContext`), which kills the process at the minute,
-and this run took 62 s under the race detector, 40 s of it waiting with the lagging
-replica stopped until 2,004 writes were answered.
+`internal/assign` has no abort yet, and remembers only successes: the step is what
+Phase 2 must build, and the model checks that it is enough. The model also needs the
+abort to be remembered, and the rider to wait for its answer: the planted faults below
+remove each.
 
-The failure before (run 51401152202) fits the same cause. The two replicas that never
-restarted started at the same moment; their last lines came 0.9 s and 0.1 s before the
-minute was up, and nothing after. The lagging replica had restarted later, so it
-outlived them. Everything listed above follows: alone, it was a pre-candidate for good, its pre-votes reached no one, and
-it dropped every proposal. This is inferred from the timing, which matches to the
-second; that run had no status lines.
+The model shows a second requirement. Forgetting a key also drops that key's requests
+still in the network, and the model is safe only because of that: with the requests
+kept, TLC finds a late try that commits after the key was forgotten, even with both
+guards on forgetting in place (`forget-keeps-requests`, below). The real system can't
+drop a request in flight, so it needs a bound instead: a request's lifetime, from the
+gateway's send to the last moment a replica may apply it, must be shorter than the
+time a key is kept. The replica must enforce it, for example with a deadline in the
+command that the state machine checks against the entry's time. The model's dropping of
+the messages stands for that bound. An aborted key is kept like a successful one, so
+the bound covers it too.
 
-So these two failures were not a liveness failure of the replicas. In run 51410154257
-the term stayed 2 and the leader stayed 2 until the kill. Neither run shows a leader
-change caused by slow syncs, so I changed no Raft timeout and added no retry. The AI tool
-read both CI logs and took the timings above from them.
+These, the settling step and the bounded request lifetime, are Phase 2 requirements,
+with a third the settling step brings: a key is not forgotten while its ride request is
+open, since the abort's record is what refuses a later try (the planted faults, below).
+None of them is written into `docs/outline.md` yet.
 
-What stays open: the counts in a status line are totals since the process started. The
-leader's 807 broken streams to the lagging replica fit the 40 s it was down, with a new
-try every 50 ms, and the 183 messages dropped from that link's full queue fit the same
-time. But every replica's loop fell behind its 20 ms tick by hundreds of milliseconds
-again and again, the lagging replica's loop stopped for 2.36 s after an install, and the
-leader's inbox held up to 1,475 of its 4,096 places. If an inbox fills, `Step` drops
-messages, heartbeat answers among them, and with CheckQuorum a leader that hears from
-no majority steps down. Neither run shows that happening, and I have not explained the
-stalls. They are the next thing to look at if the failure test fails on the runner
-again, and the status lines now give each replica's inbox each second to see it.
+### Results
 
-The fix is in the test helper. A replica may now run for 5 minutes, longer than any
-test takes. A replica process killed by that limit fails the test in its cleanup,
-saying so and how long it ran, whatever else failed first and even if the replica was
-started again since; and a kill that finds it already gone says so too. Every kill in
-the replica tests now says how the replica had ended, if it had.
+TLC from the TLA+ tools v1.7.4 jar, SHA-256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, with Java 21,
+`-Xmx2g` and 2 workers, symmetry over riders, 2 riders.
 
-The review of these changes found that the report lost the killed leader's account
-before the kill: each start of a replica began a new output, and the report read only
-the last. It now covers every start, each line labelled with its start. A status read
-of a replica whose loop is stuck gives up while handing the request over; the second
-wait, for the answer, could never time out, since a loop that takes the request answers
-at once, so it is gone.
+| Configuration | What it is | Result |
+|---|---|---|
+| `Assign.cfg` | as built, 1 vehicle, 3 keys per rider (a ride, its complete, a stale complete or a second ride) | no error: 14,400 distinct states, depth 30 |
+| `AssignTwoVehicles.cfg` | as built, 2 vehicles in one group, 2 keys per rider | no error: 8,794 distinct states, depth 23 |
+| `AssignThreeVehicles.cfg` | as built, 3 vehicles in one group, 2 keys per rider | no error: 100,291 distinct states, depth 25 |
+| `AssignTwoGroups.cfg` | as built, 2 vehicles in two groups, 2 keys per rider | no error: 1,731 distinct states, depth 21 |
+| `AssignMixedGroups.cfg` | as built, v1 and v2 in one group, v3 in another, 2 keys per rider | no error: 13,799 distinct states, depth 23 |
+| `AssignTwoGroupsThreeKeys.cfg` | as built, 2 vehicles in two groups, 3 keys per rider, no stale clients | no error: 318,275 distinct states, depth 38 |
+| `AssignTwoGroupsSettle.cfg` | the settling step, 2 vehicles in two groups, 1 key per rider | no error: 13,267 distinct states, depth 27 |
+| `AssignMixedGroupsSettle.cfg` | the settling step, v1 and v2 in one group, v3 in another, 1 key per rider | no error: 502,843 distinct states, depth 30 |
+| `AssignTwoGroupsSettleOneRider.cfg` | the settling step, 2 vehicles in two groups, 1 rider with 4 keys | no error: 2,249,481 distinct states, depth 53 |
+| `AssignNoVersionCheck.cfg` | the planted flaw: no version check | NoOrphan violated |
+| `AssignEagerGiveUp.cfg` | a client that gives up while a try is open | NoOrphan violated |
+| `AssignTwoGroupsNoWait.cfg` | a client that tries another group while a try is open | OneVehiclePerKey violated |
 
-- `TestAReplicaPastItsLimitIsRecorded`: a replica given a 2 s limit is killed within
-  15 s, the kill is recorded as the limit's with how long the process ran, and a failed
-  kill would say so.
-- `TestTheReportCoversEveryStart`: the report has the reported lines of each start, the
-  last 400 of each, in order.
+The distinct counts of a run that finishes are the same in every run; for a run that
+stops on a violation, the count and the trace TLC prints first can differ with 2
+workers. The evidence is the fault run on the PR's final commit, in the latest
+`2026-12-23/proofs-tla*` folder, with every run's output and how long each took.
+
+The settling step with 2 riders and 2 keys each (a ride and its complete) did not
+finish: after 10 minutes TLC had found 10,057,395 distinct states and no violation,
+with 2,009,485 still queued (evidence `2026-12-23/tla-settle-larger`, which holds the
+spec it ran: this pull request's, but for the wording of one comment). So the settling
+step is checked in full with two riders contending for one ride request each, and over
+whole rides with one rider; two riders over whole rides only that far.
+
+The planted flaw: both riders ask for the vehicle at the same version; one gets it, the
+other is refused and gives up. The first completes, and the vehicle is free again. Then
+a duplicate of the refused request, still in the network, arrives; with no version
+check it gives the vehicle to a rider who no longer asks for it. With the check, it
+names a version the vehicle has left behind, and is refused again.
+
+### What TLC found on the way
+
+- **Keys are per group.** The outline sends each assign to the vehicle's Raft group, so
+  a group cannot know that a key already succeeded in another. A rider whose try in one
+  group timed out, and which then tries a candidate in another group with the same key,
+  can get both vehicles assigned to one ride (`AssignTwoGroupsNoWait.cfg`). The model's
+  client therefore tries a candidate in another group only once its tries in other
+  groups were refused (`CrossGroupWait`), and TLC finds no violation with that rule. A
+  try with no answer is then settled by the step above. `AssignMixedGroups.cfg` checks the rule with two
+  vehicles in one group beside a third in another. (A reviewer found this; the first models had one
+  key memory for every vehicle, which hid it.)
+- **Giving up.** A rider that ends a ride request when its current candidate refuses,
+  while an earlier try is still open, is unsafe (`AssignEagerGiveUp.cfg`): the earlier
+  try commits after the rider gave up, and the vehicle is held until its lease runs out.
+  The model's client gives up only when every try was refused.
+- **The retention assumption.** Before forgetting dropped the key's requests still in
+  the network, TLC found a late try of a ride request, arriving after its key was
+  forgotten, assigning a vehicle to a rider who had moved on.
+- **The first OneHolder was wrong.** The AI tool's first OneHolder counted a rider that
+  had sent its complete as still holding; once the complete is applied another rider
+  may get the vehicle before the first hears back. OneHolder counts holding riders only.
+- **State space.** With 4 keys per rider and no symmetry, TLC did not finish, and the
+  AI tool stopped it. Letting a rider try the same vehicle again at a newer version,
+  within one ride request, did not finish either; that retry is not modelled (a rider
+  can make it as a new ride request). Neither run's output was saved.
+
+### Planted faults
+
+Each invariant has a fault that trips it, with that invariant alone in the
+configuration: the group remembering no key (NoOrphan), an assign that skips the status
+check (NoLostAck), a rider that stays holding after its complete (OneHolder), and the
+cross-group rule removed (OneVehiclePerKey). With no key memory and no version check, a
+duplicate of a ride's assign commits again after its complete, the same vehicle under
+the same key at a later version: OneVehiclePerKey catches that only because its records
+hold the version (the same fault, with records of key and vehicle only, ran to TLC's 10-minute
+limit without a violation and without finishing).
+The other faults in the protocol and the client run against the six as-built
+configurations, one after another, until TLC first reports a violation: the token not raised (in both the reply and the vehicle), forgetting
+that keeps the key's requests, both guards on forgetting removed, a fresh key for each
+candidate, giving up with a try open, a success taken as the requested vehicle, and the
+token check removed from complete (caught through the stale clients: a stale complete
+ends another rider's ride). The token check removed also runs against
+`AssignTwoGroupsSettleOneRider.cfg` alone (`no-token-check-settle`), where the one rider's
+stale complete ends its own next ride. Against the three settling configurations: the abort not
+remembered, the abort taken as a refusal without waiting for its answer, an abort that
+overrides an earlier success, and an "aborted" answer that marks every try of the key
+refused, not only those in that group. Two of these also run with OneVehiclePerKey alone in
+`AssignTwoGroupsSettle.cfg`: the abort not remembered, and not awaited. Each then
+leads to the double assignment the settling step exists to prevent: a try in one group
+with no answer, a vehicle taken in the other, and the first try committing late under
+the same key. The two forgetting faults also run against the settling
+configurations, where an aborted key can be forgotten too, and so does the guard that
+keeps a key while its rider waits, removed alone, against `AssignMixedGroupsSettle.cfg`
+with the deadlock check off, as it was found (see below). A deadlock is never counted as a catch.
+
+Expected not caught, and not counted. Each was run against all nine configurations,
+with the deadlock check off, so that no run stops at a deadlock before it reaches a
+violation (evidence `2026-12-23/tla-expected-nodeadlock`, run on 129587b, whose spec
+this pull request's final commit keeps):
+
+- The guard that keeps a key while it is assigned, removed alone: no error in any of
+  the nine. Forgetting also drops the key's requests still in the network, so nothing
+  can come back to use what was forgotten.
+- Forgetting removed altogether: no error in any of the nine. It breaks no safety
+  property, and the deadlock check cannot see it.
+
+The guard that keeps a key while its rider waits, removed alone, was in this list too:
+it was taken to be unneeded for safety, since a rider waiting on a forgotten key still
+gets its reply. It finds no error in the six as-built configurations or in
+`AssignTwoGroupsSettle.cfg`, and `AssignTwoGroupsSettleOneRider.cfg` ran to the
+10-minute limit without finishing. But in `AssignMixedGroupsSettle.cfg` TLC found
+NoOrphan violated: a rider tries a vehicle, sends an abort for that try, and the group
+applies the abort and remembers it; the key is then forgotten while the rider waits,
+which also drops the try's request still in flight. The rider tries a second vehicle in
+the same group. The "aborted" answer then marks both tries refused, and the rider gives
+up; the second try's assign arrives, finds no record of the abort, and commits, with
+nobody waiting for it. So once the gateway settles, a key must not be forgotten while
+its ride request is open: the abort's record is what refuses a later try. That fault is
+now counted (above). The guards stand for the real rule, a day's retention, and are
+kept because the real system cannot drop requests in flight.
+
+### What the model does not cover
+
+- Raft itself: each group is taken to be linearizable. The Porcupine check (#22, on
+  main) tests that claim on real histories.
+- Leases and their expiry, renew, the lease check on complete, offline vehicles, and
+  the `Current` read the failure test uses. The fencing token is exercised only by
+  stale clients. With the token's check removed from complete, TLC finds a lost
+  acknowledgement (NoLostAck) in `Assign.cfg` and in
+  `AssignTwoGroupsSettleOneRider.cfg`; the other seven configurations pass without it.
+  In `AssignTwoGroupsSettleOneRider.cfg` the one rider's stale complete ends that same
+  rider's next ride on the vehicle, so a rider can harm its own later ride, not only
+  another rider's. `StaleClients` adds states there (2,249,481 distinct states, against
+  2,213,281 with it off) and none in the other two settling configurations (13,267 and
+  502,843 either way). The AI tool ran this check on the model (evidence
+  `tla-token-1e4459e`), and the fault `no-token-check-settle` now counts the second
+  catch. Outline invariant 6 is checked for a client that sends a
+  complete after its ride ended, not for a holder whose lease ran out. Modelling expiry
+  is a follow-up; it also changes what OneHolder can promise, since a former holder
+  only learns of the expiry later.
+- Liveness. Only safety is checked. A request can always be delivered once more, so a
+  run with requests in flight never deadlocks, and the deadlock check guards only the
+  states with nothing in flight.
+- A complete without a key: every complete here carries one. Riders abandon a request
+  only when every try was refused. Keys are never reused. A rider does not retry the
+  same vehicle within one ride request. Messages are never lost for good: a lost
+  message is one never delivered, and a refused one stays in flight.
+- The complete of a ride started with a rider's last key: the complete takes a key too,
+  so that ride is never ended. Letting it end made `AssignTwoGroupsThreeKeys.cfg` grow
+  without finishing; that run was not saved.
+- Only 2 riders. Two vehicles in one group with 3 keys per rider did not finish (that
+  run, of an earlier version of the model, had no stale clients): after
+  4 minutes TLC had found 3,368,492 distinct states and no violation, with 641,006
+  states still queued (its configuration and output are in the evidence folder
+  `2026-12-23/tla-larger`, run on 652c657). So a second ride in one group with two
+  vehicles is checked only that far; with two groups it is checked in full, without
+  stale clients, and three vehicles with one ride each. A bug that needs three riders is outside what was checked.
+- The jar's hash was taken from the download itself: GitHub publishes no digest for
+  this release's files. Its size matches the release listing.

@@ -17,20 +17,20 @@ import (
 	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
 )
 
-// lines keeps the lines the replicas log, for a test to read.
-type lines struct {
+// logLines keeps the lines the replicas log, for a test to read.
+type logLines struct {
 	mu  sync.Mutex
 	all []string
 }
 
-func (l *lines) logf(format string, args ...any) {
+func (l *logLines) logf(format string, args ...any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.all = append(l.all, fmt.Sprintf(format, args...))
 }
 
 // matching returns the lines re matches.
-func (l *lines) matching(re *regexp.Regexp) []string {
+func (l *logLines) matching(re *regexp.Regexp) []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out []string
@@ -93,7 +93,7 @@ func perReplica(ls []string, re *regexp.Regexp) map[string]int {
 // line says how many it left out.
 func TestSlowSyncsAndLateTicksAreLogged(t *testing.T) {
 	var slow atomic.Bool
-	got := &lines{}
+	got := &logLines{}
 	c := newClusterOn(t, 25, assign.DefaultConfig, never, func(uint64) wal.FS { return slowSyncFS{wal.OS{}, &slow} },
 		func(c *cluster) { c.logf = got.logf })
 	c.leader()
@@ -134,7 +134,7 @@ func TestSlowSyncsAndLateTicksAreLogged(t *testing.T) {
 // A proposal Raft drops, here on a replica left with no leader, is logged with the
 // replica's state, and twenty dropped at once give one line.
 func TestADroppedProposalIsLogged(t *testing.T) {
-	got := &lines{}
+	got := &logLines{}
 	c := newClusterOn(t, 26, assign.DefaultConfig, never, func(uint64) wal.FS { return wal.OS{} },
 		func(c *cluster) { c.logf = got.logf })
 	lead := c.leader()

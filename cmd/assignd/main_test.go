@@ -576,14 +576,16 @@ func TestBadListenAddressIsRefused(t *testing.T) {
 	}
 }
 
-// Without TLS, the process refuses an address beyond the machine, -listen's or a
-// peer's, before it touches its data directory.
+// Without TLS, the process refuses an address beyond the machine, -listen's, a peer's
+// or -metrics', before it touches its data directory.
 func TestNonLoopbackAddressIsRefused(t *testing.T) {
 	for _, args := range [][]string{
 		{"-listen", net.JoinHostPort(net.IPv6unspecified.String(), "50061")}, // built: see v4
 		{"-listen", net.JoinHostPort(net.IPv4zero.String(), "50061")},
 		{"-peers", "1=127.0.0.1:50071,2=example.test:50072"},
 		{"-peers", "1=" + net.JoinHostPort(net.IPv4zero.String(), "50071")}, // its own Raft address
+		{"-metrics", net.JoinHostPort(net.IPv4zero.String(), "50081")},
+		{"-metrics", "localhost:50081"},
 	} {
 		r := group(t, 1)[0]
 		r.start(t, append([]string{"-new"}, args...)...)

@@ -149,7 +149,9 @@ func (c *cluster) running() []uint64 {
 	return out
 }
 
-// leader waits until one of the given replicas leads and the others follow it.
+// leader waits until one of the given replicas leads and every one of them, the leader
+// too, names it the leader. It reads every status first and compares them after, so a
+// replica read before the leader is held to the same leader as one read after it.
 func (c *cluster) leader(among ...uint64) uint64 {
 	c.t.Helper()
 	if len(among) == 0 {
@@ -158,7 +160,7 @@ func (c *cluster) leader(among ...uint64) uint64 {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		var lead uint64
-		agree := true
+		named := make([]uint64, 0, len(among))
 		for _, id := range among {
 			s, ok := c.nodes[id].Status()
 			if !ok {
@@ -167,11 +169,15 @@ func (c *cluster) leader(among ...uint64) uint64 {
 			if s.IsLeader {
 				lead = id
 			}
-			if s.Lead == 0 || (lead != 0 && s.Lead != lead) {
+			named = append(named, s.Lead)
+		}
+		agree := lead != 0
+		for _, l := range named {
+			if l != lead {
 				agree = false
 			}
 		}
-		if lead != 0 && agree {
+		if agree {
 			return lead
 		}
 		time.Sleep(testTick)
@@ -865,15 +871,16 @@ func TestTooBigIsRefused(t *testing.T) {
 }
 
 // A proposal whose caller stopped waiting is forgotten. The proposals are a follower's,
-// forwarded to the leader over a link that loses them: the leader does not change, so
-// only the expire tick's sweep can forget them.
+// forwarded over links that lose them (to every other replica, so that a leader change
+// cannot carry them): the leader does not change, so only the expire tick's sweep can
+// forget them.
 func TestAbandonedProposalsAreForgotten(t *testing.T) {
 	c := newCluster(t, 12, assign.DefaultConfig, 20*testTick)
 	lead := c.leader()
 	c.propose(lead, update("first"))
 	c.settle(1)
 	f := follower(c, lead)
-	c.faults.Cut(f, lead)
+	c.cutOff(f)
 	for i := range 5 {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*testTick)
 		if _, err := c.nodes[f].Propose(ctx, update(fmt.Sprint("lost", i))); !errors.Is(err, context.DeadlineExceeded) {
@@ -890,6 +897,52 @@ func TestAbandonedProposalsAreForgotten(t *testing.T) {
 	}
 }
 
+// A follower cut off from every other replica loses the proposals it forwards whichever
+// replica leads. Here the leadership moves to the third replica first (as etcd Raft's
+// leadership transfer does it, with MsgTimeoutNow), so the follower forwards to a replica
+// other than the leader it had when it was cut off; its proposals still end at their
+// deadline. (That they are then forgotten is the test above's.)
+func TestForwardsAreLostWhicheverReplicaLeads(t *testing.T) {
+	c := newCluster(t, 14, assign.DefaultConfig, never)
+	lead := c.leader()
+	c.propose(lead, update("first"))
+	c.settle(1) // the same log everywhere, so the third replica can win the election
+	f := follower(c, lead)
+	var other uint64
+	for _, id := range c.ids {
+		if id != lead && id != f {
+			other = id
+		}
+	}
+	c.cutOff(f)
+	s, _ := c.nodes[other].Status()
+	c.nodes[other].Step(&pb.Message{Type: pb.MessageType_MsgTimeoutNow.Enum(), From: proto.Uint64(lead),
+		To: proto.Uint64(other), Term: proto.Uint64(s.Term)})
+	moved := func() bool { s, _ := c.nodes[other].Status(); return s.IsLeader }
+	for deadline := time.Now().Add(10 * time.Second); !moved(); time.Sleep(testTick) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the leadership did not move to replica %d within 10 s", other)
+		}
+	}
+	if got := c.leader(); got != other { // every replica, the cut one too, names the new leader
+		t.Fatalf("replica %d leads after the move, not %d", got, other)
+	}
+	for i := range 5 {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*testTick)
+		_, err := c.nodes[f].Propose(ctx, update(fmt.Sprint("lost", i)))
+		switch {
+		case err == nil:
+			t.Fatal("a proposal forwarded to the new leader over a cut link was committed, want the deadline")
+		case !errors.Is(err, context.DeadlineExceeded):
+			t.Fatalf("a proposal over a cut link ended with %v, want the deadline (a leader change or a drop, not a leak)", err)
+		}
+		cancel()
+	}
+	if s, _ := c.nodes[f].Status(); s.Lead != other {
+		t.Fatalf("the leader changed again (to %d) between or after the proposals", s.Lead)
+	}
+}
+
 // follower returns a running replica other than lead.
 func follower(c *cluster, lead uint64) uint64 {
 	for _, id := range c.running() {
@@ -901,8 +954,20 @@ func follower(c *cluster, lead uint64) uint64 {
 	return 0
 }
 
+// cutOff loses everything f sends to every other replica, whichever of them leads, so
+// that a proposal f forwards is lost even if the leader changes. f still hears the
+// others, so it knows who leads. Cutting only the link to the leader of the moment is not
+// enough: after a leader change, f forwards to the new leader over a link that works.
+func (c *cluster) cutOff(f uint64) {
+	for _, id := range c.ids {
+		if id != f {
+			c.faults.Cut(f, id)
+		}
+	}
+}
+
 // A proposal with no deadline of its own ends after ProposeTimeout: here a follower's,
-// forwarded over a link that loses it.
+// forwarded over links that lose it (cutOff).
 func TestProposeTimeoutBoundsAWait(t *testing.T) {
 	c := newCluster(t, 13, assign.DefaultConfig, never)
 	lead := c.leader()
@@ -913,7 +978,7 @@ func TestProposeTimeoutBoundsAWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.leader()
-	c.faults.Cut(f, lead)
+	c.cutOff(f)
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() {
@@ -1292,7 +1357,7 @@ func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 // as a proposal it waits on (a replica waits on a proposal once Raft took it, which on
 // the leader means into its log; the check that the leader, term and applied count did
 // not change, read once just after the leader waits on the try, confirms it stayed the
-// leader with nothing committed), so no timing decides the outcome. On a slow machine a
+// leader with nothing applied), so no timing decides the outcome. On a slow machine a
 // log sync or the scheduler can hold the commit up past a try's time just the same.
 func TestAnUpdateSentAgainWhileInFlightIsAppliedOnce(t *testing.T) {
 	var holding atomic.Bool // while set, no acknowledgement of an append reaches anyone

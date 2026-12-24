@@ -398,8 +398,10 @@ func TestRidesRetryACompleteWithItsKey(t *testing.T) {
 				first = max(first, d)
 			}
 			r.mu.Unlock()
-			for time.Since(r.epoch) <= first {
-				time.Sleep(time.Millisecond)
+			for deadline := time.Now().Add(5 * time.Second); time.Since(r.epoch) <= first; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("the first complete, recorded %v after setup began, still ahead of the clock after 5 s", first)
+				}
 			}
 			mid = time.Now()
 		}
