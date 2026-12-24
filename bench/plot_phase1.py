@@ -1,0 +1,116 @@
+"""Draw the Phase 1 charts from the saved results.
+
+    python bench/summarize_phase1.py && python bench/plot_phase1.py
+
+Writes bench/charts/phase1-commit-latency.png and phase1-assigns-per-second.png from
+bench/results/phase1/summary.json. Every number comes from that file.
+"""
+
+import json
+import os
+import sys
+import textwrap
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import summarize_phase1 as p1  # noqa: E402
+
+RESULTS = os.path.join(HERE, "results", "phase1")
+CHARTS = os.path.join(HERE, "charts")
+# The first two categorical slots of the validated default palette, light surface.
+BLUE, ORANGE = "#257de0", "#f47230"
+TEXT, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
+MODES = (("on", "batching on", BLUE, "o"), ("off", "batching off", ORANGE, "s"))
+
+plt.rcParams.update({
+    "font.size": 10, "text.color": TEXT, "axes.labelcolor": TEXT, "axes.edgecolor": MUTED,
+    "xtick.color": MUTED, "ytick.color": MUTED, "axes.spines.top": False, "axes.spines.right": False,
+    "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.8, "figure.facecolor": "white",
+    "axes.facecolor": "white", "savefig.facecolor": "white",
+})
+
+
+def caption(fig, text, width=130):
+    fig.text(0.01, 0.01, textwrap.fill(text, width), ha="left", va="bottom", fontsize=8, color=MUTED)
+
+
+def series(summary, mode, key):
+    """(rates, values) of the settings of a mode that were reported."""
+    xs, ys = [], []
+    for rate in p1.RATES:
+        s = summary["settings"].get(f"batch-{mode}-{rate}", {})
+        if s.get("reported") and key in s["median"]:
+            xs.append(rate)
+            ys.append(s["median"][key])
+    return xs, ys
+
+
+def commit_latency(summary, machine):
+    fig, axes = plt.subplots(1, 2, figsize=(9, 4.4), sharex=True)
+    fig.subplots_adjust(left=0.08, right=0.97, top=0.82, bottom=0.27, wspace=0.25)
+    for ax, key, title in ((axes[0], "commit_p50_ms", "p50"), (axes[1], "commit_p99_ms", "p99")):
+        for mode, label, color, marker in MODES:
+            xs, ys = series(summary, mode, key)
+            ax.plot(xs, ys, color=color, linewidth=2, marker=marker, markersize=8,
+                    markeredgecolor="white", markeredgewidth=2, label=label)
+            if xs:
+                ax.annotate(label, (xs[-1], ys[-1]), xytext=(6, 0), textcoords="offset points",
+                            va="center", fontsize=8, color=TEXT)
+        ax.set_xscale("log")
+        ax.set_xticks(p1.RATES, [f"{r:,}" for r in p1.RATES])
+        ax.minorticks_off()
+        ax.set_ylim(bottom=0)
+        ax.set_title(f"commit latency, {title}", fontsize=10, loc="left")
+        ax.set_xlabel("assigns sent per second")
+        ax.set_ylabel("ms")
+    axes[0].legend(frameon=False, fontsize=8, loc="upper left")
+    fig.suptitle("Phase 1: commit latency on the leader, with and without batching", x=0.01, ha="left", fontsize=12)
+    caption(fig, "Medians of three 60 s runs per point, from the leader's own histogram (bucket estimates): from "
+            "the proposal to its result. Each assign answered OK is followed by its ride's complete, so the "
+            f"group commits about twice the assign rate. {machine}")
+    return fig
+
+
+def assigns_per_second(summary, machine):
+    fig, ax = plt.subplots(figsize=(7, 4.4))
+    fig.subplots_adjust(left=0.11, right=0.8, top=0.86, bottom=0.25)
+    ax.plot(p1.RATES, p1.RATES, color=MUTED, linewidth=1, linestyle="--")
+    ax.annotate("all sent answered", (p1.RATES[-1], p1.RATES[-1]), xytext=(6, 0), textcoords="offset points",
+                va="center", fontsize=8, color=MUTED)
+    for mode, label, color, marker in MODES:
+        xs, ys = series(summary, mode, "ok_assigns_per_sec")
+        ax.plot(xs, ys, color=color, linewidth=2, marker=marker, markersize=8, markeredgecolor="white",
+                markeredgewidth=2, label=label)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xticks(p1.RATES, [f"{r:,}" for r in p1.RATES])
+    ax.set_yticks(p1.RATES, [f"{r:,}" for r in p1.RATES])
+    ax.minorticks_off()
+    ax.set_xlabel("assigns sent per second")
+    ax.set_ylabel("assigns answered OK per second")
+    ax.legend(frameon=False, fontsize=8, loc="upper left")
+    fig.suptitle("Phase 1: assignments per second", x=0.01, ha="left", fontsize=12)
+    caption(fig, f"Medians of three 60 s runs per point; the target is 500 per second. {machine}", width=100)
+    return fig
+
+
+def main():
+    with open(os.path.join(RESULTS, "summary.json"), encoding="utf-8") as f:
+        summary = json.load(f)
+    if not any(s["reported"] for s in summary["settings"].values()):
+        raise SystemExit("plot_phase1.py: no setting was reported; nothing honest to draw")
+    machine = summary.get("machine", "")
+    os.makedirs(CHARTS, exist_ok=True)
+    for name, fig in (("phase1-commit-latency.png", commit_latency(summary, machine)),
+                      ("phase1-assigns-per-second.png", assigns_per_second(summary, machine))):
+        fig.savefig(os.path.join(CHARTS, name), dpi=150)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

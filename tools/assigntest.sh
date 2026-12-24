@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# One assignment-load run against a fresh three-replica assignd group on this machine.
+#
+#   bash tools/assigntest.sh <label> -duration <N>s [other assignload flags...]
+#
+# Environment:
+#   REPLICA_CPUS  three CPU lists, one per replica (default "0-1 2-3 4-5")
+#   LOADGEN_CPUS  CPUs for assignload (default 6-9)
+#   SERVER_FLAGS  extra assignd flags for every replica, e.g. "-batch=false"
+#   GEODISPATCH_EVIDENCE  output directory (default: the Windows evidence folder, from WSL)
+#
+# The three replicas start together with -new, each with its own data directory (on the
+# Linux file system, not /mnt/c), its own tmpfs marker directory and -metrics, on
+# 127.0.0.1 ports below the ephemeral range. Once one of them serves
+# geodispatch_raft_is_leader 1, assignload runs against that one, and reads its metrics.
+# -duration must be whole seconds; the generator gets the run, its drain and a minute for
+# its files, the replicas 30 s more than that.
+#
+# Exit status: the generator's (3 means an invalid run), or 1 if a replica was not running
+# at the end or did not stop cleanly, or no leader was found within 15 s. Each replica's
+# output is saved beside the result, as <result>-replica<N>.log.
+set -euo pipefail
+
+label="${1:?usage: assigntest.sh <label> -duration <N>s [assignload flags...]}"
+shift
+seconds=""
+args=("$@")
+for i in "${!args[@]}"; do
+  case "${args[$i]}" in
+    -duration=*|--duration=*) value="${args[$i]#*=}" ;;
+    -duration|--duration) value="${args[$((i + 1))]:-}" ;;
+    *) continue ;;
+  esac
+  [[ "$value" =~ ^([0-9]+)s$ ]] || { echo "assigntest.sh: -duration must be whole seconds, like 60s; got '$value'" >&2; exit 2; }
+  seconds="${BASH_REMATCH[1]}"
+done
+[ -n "$seconds" ] || { echo "assigntest.sh: give -duration <N>s" >&2; exit 2; }
+loadgen_limit=$((seconds + 1 + 15 + 60))
+replica_limit=$((loadgen_limit + 45))
+
+read -r -a cpus <<< "${REPLICA_CPUS:-0-1 2-3 4-5}"
+[ ${#cpus[@]} = 3 ] || { echo "assigntest.sh: REPLICA_CPUS must name three CPU lists" >&2; exit 2; }
+loadgen_cpus="${LOADGEN_CPUS:-6-9}"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -z "${GEODISPATCH_EVIDENCE:-}" ]; then
+  windows="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r')"
+  GEODISPATCH_EVIDENCE="$(wslpath "$windows")/geodispatch/evidence/$(date +%F)"
+fi
+export GEODISPATCH_EVIDENCE
+mkdir -p "$GEODISPATCH_EVIDENCE"
+
+work="$(mktemp -d)"
+shm="$(mktemp -d /dev/shm/geodispatch-assigntest.XXXXXX)"
+pids=()
+cleanup() {
+  local p
+  for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
+  for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
+  rm -rf "$work" "$shm"
+}
+trap cleanup EXIT
+(cd "$root" && go build -o "$work/assignd" ./cmd/assignd && go build -o "$work/assignload" ./cmd/assignload)
+
+# Six free ports on 127.0.0.1, below the ephemeral range (32768 and up), so that no
+# outgoing connection takes one between this check and the replicas' start.
+mapfile -t ports < <(python3 - <<'PY'
+import random, socket
+ports = []
+for p in random.sample(range(20000, 32000), 400):
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", p))
+        except OSError:
+            continue
+    ports.append(p)
+    if len(ports) == 6:
+        break
+print("\n".join(map(str, ports)))
+PY
+)
+[ ${#ports[@]} = 6 ] || { echo "assigntest.sh: found no six free ports" >&2; exit 1; }
+peers="1=127.0.0.1:${ports[0]},2=127.0.0.1:${ports[1]},3=127.0.0.1:${ports[2]}"
+for id in 1 2 3; do
+  mkdir -p "$work/data$id" "$shm/r$id"
+  # shellcheck disable=SC2086 # SERVER_FLAGS is a list of flags
+  timeout "$replica_limit" taskset -c "${cpus[$((id - 1))]}" "$work/assignd" -id "$id" -peers "$peers" \
+    -listen "127.0.0.1:${ports[$((id + 2))]}" -data "$work/data$id" -tmpfs-dir "$shm/r$id" -new \
+    -metrics 127.0.0.1:0 ${SERVER_FLAGS:-} > "$work/replica$id.out" 2>&1 &
+  pids+=($!)
+done
+
+# The leader: the replica whose metrics say it leads.
+target="" metrics=""
+for _ in $(seq 150); do
+  for id in 1 2 3; do
+    line="$(grep -m1 '^assignd: id=' "$work/replica$id.out" || true)"
+    m="$(grep -o 'metrics=[0-9.:]*' <<< "$line" | cut -d= -f2 || true)"
+    [ -n "$m" ] || continue
+    if python3 -c 'import sys, urllib.request; sys.exit(0 if "\ngeodispatch_raft_is_leader 1\n" in urllib.request.urlopen(sys.argv[1], timeout=1).read().decode() else 1)' "http://$m/metrics" 2>/dev/null; then
+      target="$(grep -o 'listen=[0-9.:]*' <<< "$line" | cut -d= -f2)" metrics="$m" leader="$id"
+      break 2
+    fi
+  done
+  sleep 0.1
+done
+if [ -z "$target" ]; then
+  echo "assigntest.sh: no replica led within 15 s" >&2
+  for id in 1 2 3; do echo "--- replica $id" >&2; cat "$work/replica$id.out" >&2; done
+  exit 1
+fi
+echo "assigntest.sh: replica $leader leads; assignload runs against $target"
+
+note="three assignd replicas on CPUs ${cpus[*]} (replica $leader led), assignload on CPUs $loadgen_cpus (taskset); $(nproc --all) CPUs on the machine; extra assignd flags: '${SERVER_FLAGS:-}'"
+status=0
+timeout "$loadgen_limit" taskset -c "$loadgen_cpus" "$work/assignload" -target "$target" -metrics "http://$metrics/metrics" \
+  -label "$label" -note "$note" "$@" | tee "$work/assignload.out" || status=${PIPESTATUS[0]}
+
+replica_status=0
+for id in 1 2 3; do
+  p="${pids[$((id - 1))]}" s=0
+  if ! kill -0 "$p" 2>/dev/null; then
+    wait "$p" || s=$?
+    echo "assigntest.sh: replica $id was not running at the end of the run (exit status $s)" >&2
+    replica_status=1
+  else
+    kill -TERM "$p"
+    wait "$p" || s=$?
+    if [ "$s" != 0 ]; then
+      echo "assigntest.sh: replica $id did not stop cleanly (exit status $s)" >&2
+      replica_status=1
+    fi
+  fi
+done
+pids=()
+result="$(sed -n 's/^result: //p' "$work/assignload.out")"
+if [ -n "$result" ]; then
+  for id in 1 2 3; do cp "$work/replica$id.out" "${result%.json}-replica$id.log"; done
+fi
+if [ "$status" != 0 ]; then
+  exit "$status"
+fi
+[ "$replica_status" = 0 ] || exit 1

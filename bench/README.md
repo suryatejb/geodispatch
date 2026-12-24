@@ -35,3 +35,29 @@ with the rest of the evidence.
 **What these numbers don't show:** one process on one machine, under WSL, with the server
 and the generator on separate CPUs of the same machine and talking over 127.0.0.1. There is
 no network, no replication and no sharding yet.
+
+## Phase 1
+
+The Phase 1 measurements: a three-replica `assignd` group on one machine, driven by the
+open-loop assignment load generator, with batching on and off. The settings and the rules
+were written down before the runs, in
+`docs/notes/2026-12-24-phase-1-measurements-decided-before-the-runs.md`.
+
+| File | What it is |
+|---|---|
+| `phase1.sh` | Runs every setting, three times each, in rounds (in WSL or Linux), each against a fresh group started by `tools/assigntest.sh`. Resumable like `baseline.sh`; a whole run copies the results into `results/phase1` and writes the summary there |
+| `summarize_phase1.py` | The settings, the checks a run must pass to count, and the summary: medians of three runs per setting, and whether the 500 assigns/s target was met |
+| `test_summarize_phase1.py` | Tests of those checks and the summary on made-up results, run in CI |
+| `test_phase1.sh` | Tests of `phase1.sh` with a fake `tools/assigntest.sh`, run in CI |
+| `plot_phase1.py` | Draws the commit-latency and assigns-per-second charts from `summary.json` |
+
+```sh
+bash bench/phase1.sh              # about 35 minutes; or give a setting's name prefix
+python bench/summarize_phase1.py
+python bench/plot_phase1.py       # needs matplotlib (requirements.txt)
+```
+
+The settings run with batching on and off through `assignd -batch`, which the batching
+pull request (#29) adds; until it is on main, `phase1.sh` has nothing to compare and its
+runs fail at the replicas' start. No result is in `results/phase1` yet.
+
