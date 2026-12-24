@@ -65,6 +65,16 @@ type Config struct {
 	SnapshotEvery, KeepEntries uint64
 	Logf                       func(format string, args ...any)
 	RaftLog                    *log.Logger // etcd Raft's own log; nil: discarded
+	// OnCommitted, if set, is told how long each proposal answered with a result took,
+	// from Propose's call to its result: the wait to be taken, Raft's commit (a quorum's
+	// log writes and syncs) and the apply here. A proposal that ends without a result
+	// (an error) is not reported. It runs in Propose's caller.
+	OnCommitted func(time.Duration)
+	// OnSnapshot, if set, is told of each snapshot this replica takes (not one it
+	// installs): how long taking it took (encoding the state machine, saving it in the
+	// log and compacting the log) and the size of its data. It runs in the replica's
+	// loop, so it must not block.
+	OnSnapshot func(took time.Duration, bytes int)
 }
 
 // ErrStopped is returned for a proposal to a replica that has stopped.
@@ -415,8 +425,13 @@ func (n *Node) Step(m *pb.Message) {
 // never: the caller retries with the same idempotency key, and gets the first result
 // if there was one.
 func (n *Node) Propose(ctx context.Context, c assign.Command) (assign.Result, error) {
+	start := time.Now()
 	c.At = n.cfg.Now().UnixNano()
-	return n.send(ctx, &proposal{cmd: c})
+	res, err := n.send(ctx, &proposal{cmd: c})
+	if err == nil && n.cfg.OnCommitted != nil {
+		n.cfg.OnCommitted(time.Since(start))
+	}
+	return res, err
 }
 
 func (n *Node) send(ctx context.Context, p *proposal) (assign.Result, error) {
@@ -617,6 +632,7 @@ func (n *Node) snapshot() error {
 	if n.cs == nil { // not yet known on a restart before the configuration entries apply
 		return nil
 	}
+	start := time.Now()
 	data, err := encodeSnapshot(n.cs, n.sm.Snapshot())
 	if err != nil {
 		return err
@@ -634,6 +650,13 @@ func (n *Node) snapshot() error {
 		return err
 	}
 	n.snapIdx = n.appliedIdx
+	took := time.Since(start)
+	// Reported before it is logged, so that a reader of the log never sees a snapshot
+	// the measures do not yet count.
+	if n.cfg.OnSnapshot != nil {
+		n.cfg.OnSnapshot(took, len(data))
+	}
+	n.cfg.Logf("replica %d took a snapshot at index %d: %d bytes in %v", n.cfg.ID, n.appliedIdx, len(data), took)
 	return nil
 }
 
