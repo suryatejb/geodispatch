@@ -24,9 +24,10 @@
 #             every commit checked was made with the owner's noreply address
 #             (tools/commitemails)
 #   docs      Markdown links, and a lint of this workflow (actionlint)
-#   bench     the tests of the baseline's summary rules and of its runner, shellcheck on
-#             the runner, and a check that the committed summary is what summarize.py makes
-#             from the committed run files
+#   bench     the tests of the baseline's and Phase 1's summary rules and of their runners
+#             (with fake run scripts), shellcheck on the runners, and a check that the
+#             committed baseline summary is what summarize.py makes from the committed
+#             run files
 #
 # Actions are pinned to commit SHAs. Go comes from .github/actions/go, at the version in
 # go.mod, checked against tools/go.sha256. Other tools come from tools/install-tools.sh,
@@ -312,9 +313,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           shellcheck --version
-          shellcheck bench/baseline.sh bench/test_baseline.sh
+          shellcheck bench/baseline.sh bench/test_baseline.sh bench/phase1.sh bench/test_phase1.sh tools/assigntest.sh tools/test_assigntest.sh
       - name: Tests of the runner (fake load test)
         if: ${{ !cancelled() }}
         run: |
           [ -x /usr/bin/time ] || { sudo apt-get update -q && sudo apt-get install -y -q time; }
           bash bench/test_baseline.sh
+      - name: Tests of the Phase 1 runner (fake run script)
+        if: ${{ !cancelled() }}
+        run: bash bench/test_phase1.sh
+      - name: Tests of the one-run script (fake assignd and assignload)
+        if: ${{ !cancelled() }}
+        run: bash tools/test_assigntest.sh
