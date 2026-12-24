@@ -66,7 +66,8 @@ Each after automated checks, without my review.
       beside each other.
 
   Rule 4's extra review applies only when there is no blocker, so none was run. The AI
-  tool answered every finding anyway in f7fd421. A p99 that is only a lower bound is
+  tool answered every finding anyway in f7fd421 (CI green, run 51630073097;
+  98 of 98 planted faults caught on it). A p99 that is only a lower bound is
   now not shown to be under the limit: that is the stricter reading, and its choice, for
   me to keep or change. I decide whether #47 merges on my own review or gets one more
   review.
@@ -121,5 +122,18 @@ Each is in the session log, with what the AI tool did about it.
   its test in every run, but its expected message was out of date after the "≥" lower
   bounds were added; it was run again alone on the same commit with the message
   corrected (1 of 1).
+- The planted-fault runner let Python reuse stale bytecode. On f7fd421, one of #47's
+  faults (kept-unmarked) showed as not caught: its test passed with the fault planted.
+  Planted by hand, it fails that test as expected. The planted line has exactly the
+  length of the line it replaces, the runner plants and restores files within a second,
+  and Python trusts a cached `.pyc` whose source has the same size and modification
+  second, so the test ran the unplanted code. The runner now writes no bytecode, and
+  all 98 faults were run again with it on the same commit. Earlier runs of Python faults
+  used the same runner. There, a stale cache could hide a fault, so that it showed as
+  not caught; in this block, every other fault shown as not caught failed its test, and
+  only its expected message was out of date. It could also count a fault
+  as caught that was not, but only if a stale planted file of another fault failed with
+  this fault's expected message. That was not checked for the earlier runs
+  (anticipated, not yet encountered).
 - A usage limit paused the work some time after 15:59 UTC (the last log line before it)
   until 16:10 UTC; work went on within the same deadline.
