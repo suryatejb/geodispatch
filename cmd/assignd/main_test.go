@@ -153,7 +153,7 @@ func tmpfsDir(t *testing.T) string {
 }
 
 // start runs the replica, for at most a minute; the test's cleanup kills it if it is
-// still running. Its election timeout is 50 ticks (a follower waits 980 ms to 1.98 s at
+// still running. Its election timeout is 50 ticks (a follower waits about 960 ms to 1.98 s at
 // the 20 ms tick), as the test clusters' in internal/raftnode, so that a leader slowed by
 // its syncs on the CI runner keeps its leadership; a test about elections gives
 // "-election-ticks" again in extra, and the last value wins.

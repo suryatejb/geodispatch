@@ -35,12 +35,16 @@ wait, a slow sync or a stalled process; it is not shown to be what fixes that fa
   `DefaultElectionTicks` is 10, the value every replica had before.
 - `assignd -election-ticks`, default `DefaultElectionTicks`.
 - How long a follower waits: etcd Raft draws a number of ticks from `ElectionTicks` to
-  twice it less one, and the first tick after the leader's last message is partly gone,
-  so a follower waits from (`ElectionTicks`-1) to (2 `ElectionTicks`-1) ticks. At 10
-  ticks of assignd's default 100 ms tick, that is 0.9 to 1.9 s. A leader that hears from
+  twice it less one, counted from the leader's last message. The first can come at
+  once: the replica takes ticks and messages in one `select`, so a tick that fell due
+  while it was busy (syncing, say) may be counted just after a message that came in
+  meanwhile. So a follower waits from about (`ElectionTicks`-2) to (2 `ElectionTicks`-1)
+  ticks, longer if its own ticks are late. At 10 ticks of assignd's default 100 ms
+  tick, that is about 0.8 to 1.9 s. (The AI tool's review found the shorter wait by
+  reading the code; no run has shown it.) A leader that hears from
   no majority steps down within one to two timeouts (CheckQuorum).
 - The `internal/raftnode` test clusters use 50 ticks (`testElectionTicks`: a follower
-  waits 490 to 990 ms at the 10 ms test tick). The two tests about elections,
+  waits about 480 to 990 ms at the 10 ms test tick). The two tests about elections,
   `TestCutOffLeaderStepsDown` (a cut-off leader steps down, CheckQuorum) and
   `TestRejoiningReplicaKeepsTheTerm` (a replica cut off for many timeouts does not raise
   the term, PreVote), keep the production 10 ticks (`productionTimeout`), and each checks
@@ -50,7 +54,7 @@ wait, a slow sync or a stalled process; it is not shown to be what fixes that fa
   durable; at 50 ticks it sees mostly the first election's votes, and it now fails if it
   sees none. Whether it should run at the production timeout instead is my call.
 - The `cmd/assignd` tests start their replicas with 50 ticks of their 20 ms tick (a
-  follower waits 980 ms to 1.98 s), as answer 4 asks of every test cluster. A test about
+  follower waits about 960 ms to 1.98 s), as answer 4 asks of every test cluster. A test about
   elections there gives `-election-ticks` again, and the last value wins: #21's failure
   test, which measures failover, is to keep the production 10 when it merges.
 - `TestSlowSyncsStartNoElection`: once a leader is elected, each of its log syncs takes
@@ -60,9 +64,10 @@ wait, a slow sync or a stalled process; it is not shown to be what fixes that fa
   ticks, under which a follower waits at most 190 ms here, and the test fails.
 - `TestProductionTimeoutIsTheProductionDefault` pins `DefaultElectionTicks` to the 10
   these notes check, and `TestElectionTicksFlagDefault` checks assignd's default.
-- `TestSlowSyncsStartNoElection` also fails if the 15 updates took less than 15 slowed
-  syncs, and logs the slowed syncs per update: two (the entry's `Save`, then the hard
-  state's once it commits), each followed by the leader's messages. A failure says
+- `TestSlowSyncsStartNoElection` also fails if the 15 updates had fewer than 15 slowed
+  syncs, or took less than 15 times 220 ms. It logs the slowed syncs per update (with
+  `-v`); two are expected (the entry's `Save`, then the hard state's once it commits),
+  each followed by the leader's messages. A failure says
   whether a replica has a new term, so the planted fault shows an election starting, not
   only a leader lost.
 - The two tests about elections check each replica's own `Config`, and
@@ -78,13 +83,13 @@ wait, a slow sync or a stalled process; it is not shown to be what fixes that fa
   which it does either way; `TestRejoiningReplicaKeepsTheTerm`'s
   100-tick sleep stays at 10 ticks. In `cmd/assignd`, `retry` tries for 2 s at a time
   within 20 s, and each replica process has a one-minute limit; `TestThreeReplicas`
-  holds two elections, each of 0.98 to 1.98 s now, well inside both. #21's failure test,
+  holds two elections, each of about 0.96 to 1.98 s now, well inside both. #21's failure test,
   which already came close to the one-minute limit, would get 50 ticks if it merged
   without `-election-ticks 10`. No wait was changed.
 
 ### The rule
 
-A follower's shortest wait, (`ElectionTicks`-1) times `Tick`, must be at least twice the
+A follower's shortest wait, (`ElectionTicks`-2) times `Tick`, must be at least twice the
 slowest log write and sync seen where the replicas run. The AI tool chose the factor of
 two: one sync longer than the wait starts an election, and the margin is for what the
 measurements and samples below can miss.
@@ -95,7 +100,7 @@ save a replica makes for a Ready of one small entry and of about 1 MiB. The AI t
 them on my laptop on main's commit 23451aa, five runs of each (2,000 and 200 calls),
 first with two CPUs idle and then with four busy loops on the same two CPUs
 (`evidence/2026-12-24/syncbench-23451aa-20261224T0742Z`). The machine: a 13th-generation
-Intel Core i7-13620H laptop, WSL 2 with 16 CPUs and about 6.9 GB of memory, the log on WSL's
+Intel Core i7-13620H laptop, WSL 2 with 16 CPUs and 6,932 MiB of memory, the log on WSL's
 ext4 virtual disk, on the laptop's NVMe SSD; the benchmark pinned to two CPUs, without
 the race detector. Every call synced once.
 
@@ -107,12 +112,13 @@ the race detector. Every call synced once.
 | about 1 MiB | busy | 9.5 to 10.6 ms | 44.87 ms |
 
 The slowest on my laptop is 44.87 ms, so there the shortest wait must be at least
-90 ms. The benchmark leaves out what its notes list: a Ready larger than 1 MiB, a
-snapshot and its compaction, and a disk shared by three replicas.
+90 ms. The benchmark leaves out what its notes list, among them a Ready larger than
+1 MiB, the largest entry, a snapshot and its compaction, a new segment's start, and a
+disk shared by three replicas.
 
 The CI runner is slower, and I have no benchmark run there: CI runs the benchmark only
 as a test, for 20 calls, and does not keep its times. What I have from CI are samples: lines that #21's code (not yet on main) writes for a sync longer than
-the tick, at most once a second, so a slower sync between two lines is not ruled out.
+the tick, at most once a second for each kind of line, so a slower sync between two lines is not ruled out.
 They come from three of #21's CI runs, in the "Tests (race detector)" job, on the
 runner the CI workflow names (`runs-on: ubuntu-24.04`); the runner's size was not
 recorded. A sample is one replica's line at one time; a line printed again in the same
@@ -132,10 +138,10 @@ The slowest seen on CI is 203 ms, so there the shortest wait must be at least 40
 
 | Who | Timeout | Shortest wait | Against 90 ms (laptop) | Against 406 ms (CI) |
 |---|---|---|---|---|
-| assignd, by default | 10 ticks of 100 ms | 900 ms | meets it, at about 20 times the slowest sync | meets it, at about 4.4 times |
-| raftnode tests not about elections | 50 ticks of 10 ms | 490 ms | meets it | meets it, at about 2.4 times |
-| cmd/assignd tests | 50 ticks of 20 ms | 980 ms | meets it | meets it, at about 4.8 times |
-| raftnode tests about elections | 10 ticks of 10 ms | 90 ms | just meets it (89.7 ms needed) | does not: they can still see an unplanned election on a slow runner |
+| assignd, by default | 10 ticks of 100 ms | about 800 ms | meets it, at about 18 times the slowest sync | meets it, at about 3.9 times |
+| raftnode tests not about elections | 50 ticks of 10 ms | about 480 ms | meets it | meets it, at about 2.4 times |
+| cmd/assignd tests | 50 ticks of 20 ms | about 960 ms | meets it | meets it, at about 4.7 times |
+| raftnode tests about elections | 10 ticks of 10 ms | about 80 ms | does not (89.7 ms needed) | does not |
 
 So the production default of 10 ticks stays: at assignd's 100 ms tick it meets the rule
 on my laptop by a wide margin, and against the slowest sync seen on the CI runner with
@@ -145,8 +151,9 @@ same benchmark when the replicas first run there, where the timeout may need to 
 
 ### Not fixed
 
-- The two tests about elections run at a 90 ms shortest wait, under the rule. They can
-  still fail on a runner whose sync, or a stall, takes longer. They are left at the
+- The two tests about elections run at about an 80 ms shortest wait, under the rule
+  against both the laptop's slowest sync and CI's. They can still see an unplanned
+  election on a disk or runner whose sync, or a stall, takes longer than that. They are left at the
   production timeout, as I decided; issue #42 tracks it.
 - `ElectionTicks` has no upper bound: a mistyped large value would make a failover very
   slow. Whether to cap it is my decision to make.

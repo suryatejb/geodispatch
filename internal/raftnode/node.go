@@ -55,15 +55,18 @@ type Config struct {
 	// how often the leader proposes an Expire command.
 	Tick, ExpireEvery time.Duration
 	// ElectionTicks is the election timeout, in ticks (etcd Raft's ElectionTick): a
-	// follower starts an election once it has heard nothing from a leader for a random
-	// number of ticks from ElectionTicks to twice it less one, the first of them partly
-	// gone, so its shortest wait is ElectionTicks-1 ticks; a leader that hears from no
-	// majority steps down within one to two timeouts (CheckQuorum). It is needed, and at
-	// least 2 (etcd Raft panics on less); DefaultElectionTicks is the one to use unless
-	// there is a reason. A leader sends nothing while its log syncs, and one whose sync
-	// outlasts a follower's wait loses its leadership: the shortest wait,
-	// (ElectionTicks-1) times Tick, should be at least twice the slowest log write and
-	// sync measured where the replicas run.
+	// follower starts an election once it has counted, since a leader's last message, a
+	// random number of ticks from ElectionTicks to twice it less one. The first can come
+	// at once: run takes ticks and messages in one select, so a tick that fell due while
+	// the replica was busy may be counted just after a message that came in meanwhile.
+	// So its shortest wait is about ElectionTicks-2 ticks, and its longest 2*ElectionTicks-1
+	// ticks, more if its own ticks are late. A leader that hears from no majority steps
+	// down within one to two timeouts (CheckQuorum). It is needed, and at least 2 (etcd
+	// Raft panics on less); DefaultElectionTicks is the one to use unless there is a
+	// reason. A leader sends nothing while its log syncs, and one whose sync outlasts a
+	// follower's wait loses its leadership: the shortest wait, (ElectionTicks-2) times
+	// Tick, should be at least twice the slowest log write and sync measured where the
+	// replicas run.
 	ElectionTicks int
 	Now           func() time.Time // the clock commands are dated with; nil: time.Now
 	// ProposeTimeout bounds a proposal whose context has no deadline; 0: 10 s.
@@ -88,7 +91,7 @@ type Config struct {
 }
 
 // DefaultElectionTicks is the election timeout replicas run with: 10 ticks, so a
-// follower waits 0.9 to 1.9 s at assignd's tick of 100 ms. The notes say what it is
+// follower waits about 0.8 to 1.9 s at assignd's tick of 100 ms. The notes say what it is
 // checked against.
 const DefaultElectionTicks = 10
 

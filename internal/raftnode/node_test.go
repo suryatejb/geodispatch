@@ -44,11 +44,12 @@ func (f transportFunc) Send(m []*pb.Message) { f(m) }
 const testTick = 10 * time.Millisecond
 
 // testElectionTicks is the election timeout of every test replica but those of the
-// tests about elections (productionTimeout): 50 ticks, so a follower waits 490 to 990 ms
+// tests about elections (productionTimeout): 50 ticks, so a follower waits about 480 to 990 ms
 // at the test tick. The rule (Config.ElectionTicks) is a shortest wait of at least twice
 // the slowest log write and sync seen where the replicas run: 203 ms on the CI runner
-// (the notes give the sources), so at least 406 ms. The production timeout's 10 ticks
-// are a wait of 90 to 190 ms here, under that sync: a leader slowed by its syncs that
+// (a sample logged by a branch's code, not a benchmark, under the race detector, on a
+// runner of unrecorded size; the notes give the sources and the limits), so at least
+// 406 ms. The production timeout's 10 ticks are a wait of about 80 to 190 ms here, under that sync: a leader slowed by its syncs that
 // long loses its leadership, and a test that is not about elections fails for it.
 // TestSlowSyncsStartNoElection shows that 50 ticks keep the leadership under 220 ms
 // syncs; its planted fault short-timeout-slow-syncs shows that 10 ticks lose it, and

@@ -14,8 +14,8 @@ import (
 )
 
 // A leader whose log syncs each take 220 ms keeps its leadership with the test clusters'
-// election timeout, 50 ticks: a follower waits at least 49 ticks (490 ms at the test
-// tick), more than twice the sync. While it syncs, the leader sends nothing. The slowed
+// election timeout, 50 ticks: a follower waits at least about 48 ticks (480 ms at the
+// test tick), more than twice the sync. While it syncs, the leader sends nothing. The slowed
 // syncs sleep instead of syncing (slowFS with on set), so each takes 220 ms whatever the
 // disk does. They are slow only on the leader, and only once it leads, as in a scratch
 // experiment of 2026-12-23 in which the production timeout's 10 ticks lost the
@@ -30,7 +30,7 @@ import (
 // the Save of the hard state once the entry commits (the test logs the count per
 // update, with -v). The leader sends each Ready's messages after
 // its sync, so its silence is one sync; were no message to go out between the two, it
-// would be 440 ms, still under the 490 ms.
+// would be 440 ms, still under the 480 ms.
 func TestSlowSyncsStartNoElection(t *testing.T) {
 	const delay, proposals = 220 * time.Millisecond, 15
 	slow := map[uint64]*atomic.Bool{1: {}, 2: {}, 3: {}}
@@ -136,6 +136,7 @@ func TestStartAcceptsTwoElectionTicks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ElectionTicks 2, the documented minimum, was refused: %v", err)
 	}
+	t.Cleanup(func() { _ = n.Stop() }) // if waitFor fails; a second Stop only waits and returns
 	waitFor(t, func() bool { s, _ := n.Status(); return s.IsLeader })
 	if err := n.Stop(); err != nil {
 		t.Fatal(err)
