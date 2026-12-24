@@ -298,7 +298,7 @@ func TestMetricsServeTheRaftStateAndHowTheReplicaStarted(t *testing.T) {
 			labels[l.GetName()] = l.GetValue()
 		}
 		for k, want := range map[string]string{
-			"server": "assignd", "id": fmt.Sprint(i + 1), "tick": "20ms", "expire_every": "200ms",
+			"server": "assignd", "id": fmt.Sprint(i + 1), "tick": "20ms", "election_ticks": "50", "expire_every": "200ms",
 			"snapshot_every": "50", "keep_entries": "7", "faults": "none (built without faultinject)",
 		} {
 			if labels[k] != want {

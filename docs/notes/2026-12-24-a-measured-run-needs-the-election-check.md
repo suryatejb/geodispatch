@@ -36,7 +36,8 @@ because indexd's load generator uses the same report, and indexd has no Raft.
 ## What assignd serves
 
 - `geodispatch_server_info`, always 1, with labels: `server="assignd"`, the replica's ID,
-  tick, lease-expiry interval, snapshot and kept-entry settings (as given; 0 means the
+  tick, election timeout in ticks (`election_ticks`, a setting since #40), lease-expiry
+  interval, snapshot and kept-entry settings (as given; 0 means the
   default), the build's fault injection, GOMAXPROCS, the CPUs it may run on, the commit and
   the Go version. A result therefore records the replica it ran against, as read from the
   replica itself.

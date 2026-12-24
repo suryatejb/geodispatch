@@ -71,6 +71,7 @@ func serverInfo(o options) prometheus.Gauge {
 			"server":         "assignd",
 			"id":             strconv.FormatUint(o.id, 10),
 			"tick":           o.tick.String(),
+			"election_ticks": strconv.Itoa(o.electionTicks),
 			"expire_every":   o.expireEvery.String(),
 			"snapshot_every": strconv.FormatUint(o.snapshotEvery, 10),
 			"keep_entries":   strconv.FormatUint(o.keepEntries, 10),
