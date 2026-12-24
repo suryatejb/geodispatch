@@ -1,6 +1,8 @@
 package wal
 
 import (
+	"bytes"
+	"crypto/rand"
 	"flag"
 	"fmt"
 	"slices"
@@ -45,24 +47,48 @@ func (f countedFile) Sync() error {
 	return f.File.Sync()
 }
 
+// snapshotEvery is the replica's default snapshot interval (Config.SnapshotEvery in
+// internal/raftnode): the timed loop snapshots and compacts the log as often, between
+// timed calls, so that the log's memory stays as a replica's does.
+const snapshotEvery = 10000
+
 // saveSyncTimes opens a new log in dir on fs and times n calls of SaveAll, each of
-// perCall entries of size bytes of data and the hard state, as a replica saves a Ready:
-// one frame, written and synced, while the entries fit a frame. It returns each call's
-// time, sorted, and the file syncs each call made, in the order of the calls (the log's
-// open is not counted). timer is called with true just before the first call and with
-// false just after the last.
+// perCall entries of size bytes of random data and the hard state, as a replica saves a
+// Ready: one frame, written and synced, while the entries fit a frame. Once
+// snapshotEvery entries have been saved since the last snapshot, it saves a snapshot and
+// compacts the log before the next call, outside the time and the sync counts. It
+// returns each call's time, sorted, and the file syncs each call made, in the order of
+// the calls (the log's open is not counted). timer is called with true just before each
+// stretch of timed calls and with false just after it.
 func saveSyncTimes(fs *syncCounter, dir string, n, perCall, size int, timer func(on bool)) ([]time.Duration, []int64, error) {
 	l, _, err := Open(fs, dir, Options{Create: true})
 	if err != nil {
 		return nil, nil, err
 	}
 	data := make([]byte, size)
+	if _, err := rand.Read(data); err != nil { // not zeros, which a compressing disk would shrink
+		_ = l.Close()
+		return nil, nil, err
+	}
 	ents := make([]Entry, perCall)
 	took := make([]time.Duration, 0, n)
 	syncs := make([]int64, 0, n)
-	var last uint64
+	var last, snapped uint64
 	timer(true)
 	for range n {
+		if last-snapped >= snapshotEvery {
+			timer(false)
+			if err := l.SaveSnapshot(Snap{Index: last, Term: 1}, []byte("state")); err != nil {
+				_ = l.Close()
+				return nil, nil, err
+			}
+			if err := l.Compact(); err != nil {
+				_ = l.Close()
+				return nil, nil, err
+			}
+			snapped = last
+			timer(true)
+		}
 		for j := range ents {
 			last++
 			ents[j] = Entry{Index: last, Term: 1, Data: data}
@@ -117,7 +143,8 @@ var saveSyncUnits = []string{"p50-ms", "p99-ms", "max-ms", "syncs/op"}
 
 // The two sizes measured: a Ready of one small entry, and one of about maxSizePerMsg in
 // internal/raftnode (1 MiB), the most entries a follower gets in one message beyond the
-// first, as 4,096 entries of 256 bytes: one frame either way. A Ready can be larger.
+// first, as 4,096 entries of 256 bytes (slightly more than a message holds, as etcd Raft
+// counts each entry's encoded size): one frame either way. A Ready can be larger.
 const (
 	smallEntry           = 200
 	mibEntries, mibEntry = 4096, 256
@@ -135,7 +162,8 @@ const (
 func BenchmarkSaveSync(b *testing.B) { saveSyncBenchmark(b, 1, smallEntry) }
 
 // BenchmarkSaveSyncMiB is BenchmarkSaveSync for a Ready of about 1 MiB of entries. Each
-// call writes 1 MiB and more, so a run of 200 calls writes about 300 MB:
+// call writes about 1.15 MB (each entry's record has 25 bytes of header), so a run of
+// 200 calls writes about 230 MB:
 //
 //	TMPDIR=<a directory on that disk> go test -run '^$' -bench 'BenchmarkSaveSyncMiB$' \
 //	    -benchtime 200x -count 5 ./internal/raftnode/wal
@@ -143,9 +171,11 @@ func BenchmarkSaveSyncMiB(b *testing.B) { saveSyncBenchmark(b, mibEntries, mibEn
 
 func saveSyncBenchmark(b *testing.B, perCall, size int) {
 	b.SetBytes(int64(perCall * size))
+	b.StopTimer()
+	b.ResetTimer()
 	took, syncs, err := saveSyncTimes(&syncCounter{FS: OS{}}, b.TempDir(), b.N, perCall, size, func(on bool) {
 		if on {
-			b.ResetTimer()
+			b.StartTimer()
 		} else {
 			b.StopTimer()
 		}
@@ -186,10 +216,14 @@ func TestSaveSyncTimesSyncEachSave(t *testing.T) {
 	}
 }
 
-// The 1 MiB benchmark's calls save every entry they are given, in one frame each: the
-// reopened log holds them all, and each call synced once, as a small one does.
+// The 1 MiB benchmark's calls save every entry they are given, with the hard state, in
+// one frame each, and the loop snapshots the log as a replica does: after five calls,
+// the reopened log has a snapshot at the third call's last entry (12,288 entries are past
+// snapshotEvery), the two calls after it, and their commit. The log refuses entries whose
+// indexes do not follow on, so the counts give the indexes. Each entry holds random
+// data, not zeros.
 func TestSaveSyncTimesSaveEveryEntry(t *testing.T) {
-	const n = 3
+	const n = 5
 	dir := t.TempDir()
 	_, syncs, err := saveSyncTimes(&syncCounter{FS: OS{}}, dir, n, mibEntries, mibEntry, func(bool) {})
 	if err != nil {
@@ -207,12 +241,16 @@ func TestSaveSyncTimesSaveEveryEntry(t *testing.T) {
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Entries) != n*mibEntries || st.HardState.Commit != n*mibEntries {
-		t.Fatalf("the log holds %d entries and commit %d, want %d of each", len(st.Entries), st.HardState.Commit, n*mibEntries)
+	if st.Snap.Index != 3*mibEntries || len(st.Entries) != 2*mibEntries || st.HardState.Commit != n*mibEntries {
+		t.Fatalf("the log has a snapshot at %d, %d entries after it and commit %d; want %d, %d and %d",
+			st.Snap.Index, len(st.Entries), st.HardState.Commit, 3*mibEntries, 2*mibEntries, n*mibEntries)
 	}
 	for i, e := range st.Entries {
-		if e.Index != uint64(i+1) || len(e.Data) != mibEntry {
-			t.Fatalf("entry %d of the log has index %d and %d bytes, want index %d and %d bytes", i+1, e.Index, len(e.Data), i+1, mibEntry)
+		if len(e.Data) != mibEntry {
+			t.Fatalf("entry %d of the log has %d bytes, want %d", e.Index, len(e.Data), mibEntry)
+		}
+		if i == 0 && bytes.Count(e.Data, []byte{0}) == len(e.Data) {
+			t.Fatalf("entry %d of the log holds only zeros, not random data", e.Index)
 		}
 	}
 }
