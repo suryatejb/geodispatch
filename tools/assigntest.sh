@@ -12,17 +12,18 @@
 #                         from there instead of building them (bench/phase1.sh unsets it)
 #
 # The three replicas start together with -new, each with its own data directory (under
-# TMPDIR, else /tmp; the script refuses a tmpfs or ramfs there, where a sync costs nothing,
-# and records the file system in the result's note), its own tmpfs marker directory and
-# -metrics, on
-# 127.0.0.1 ports below the ephemeral range. Once one of them serves
-# geodispatch_raft_is_leader 1, assignload runs against that one, and reads its metrics.
-# -duration must be whole seconds; the generator gets two minutes for its vehicles, the
-# run, its drain and a minute for its files, the replicas 45 s more than that.
+# TMPDIR, else /tmp; the script accepts only an ext4 disk there, "ext2/ext3" to stat -f,
+# since a tmpfs or a Windows drive would give other sync costs, and records it in the
+# result's note), its own tmpfs marker directory and -metrics, on 127.0.0.1 ports below
+# the ephemeral range. Once one of them serves geodispatch_raft_is_leader 1, assignload
+# runs against that one, and reads its metrics. The note also records the kernel, the CPU
+# model and the memory. -duration must be whole seconds; the generator gets two minutes
+# for its vehicles, the run, its 15 s wait for the completes, its final read of the
+# metrics, and a minute for its files; the replicas 45 s more than that.
 #
 # Exit status: the generator's (3 means an invalid run), or 1 if a replica was not running
 # at the end or did not stop cleanly, or no leader was found within 15 s (or every replica
-# had stopped), 2 if the data directories would be on a tmpfs. Each replica's
+# had stopped), 2 if a flag is wrong or the data directories would not be on ext4. Each replica's
 # output is saved beside the result, as <result>-replica<N>.log.
 set -euo pipefail
 
@@ -54,23 +55,21 @@ fi
 export GEODISPATCH_EVIDENCE
 mkdir -p "$GEODISPATCH_EVIDENCE"
 
-work="$(mktemp -d)"
-fs="$(stat -f -c %T "$work")"
-case "$fs" in
-  tmpfs|ramfs)
-    rmdir "$work"
-    echo "assigntest.sh: the data directories would be on a $fs, where a sync costs nothing; set TMPDIR to a directory on a disk" >&2
-    exit 2 ;;
-esac
-shm="$(mktemp -d /dev/shm/geodispatch-assigntest.XXXXXX)"
-pids=()
+work="" shm="" pids=()
 cleanup() {
   local p
   for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
   for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
-  rm -rf "$work" "$shm"
+  rm -rf ${work:+"$work"} ${shm:+"$shm"}
 }
 trap cleanup EXIT
+work="$(mktemp -d)"
+fs="$(stat -f -c %T "$work")"
+if [ "$fs" != "ext2/ext3" ]; then
+  echo "assigntest.sh: the data directories would be on $fs, not an ext4 disk (ext2/ext3), so syncs would cost something else; set TMPDIR to a directory on the Linux disk" >&2
+  exit 2
+fi
+shm="$(mktemp -d /dev/shm/geodispatch-assigntest.XXXXXX)"
 if [ -n "${ASSIGNTEST_BIN_DIR:-}" ]; then
   cp "$ASSIGNTEST_BIN_DIR/assignd" "$ASSIGNTEST_BIN_DIR/assignload" "$work/"
 else
@@ -125,15 +124,19 @@ while [ "$SECONDS" -lt 15 ] && [ "$running" != 0 ]; do
   sleep 0.1
 done
 if [ -z "$target" ]; then
-  if [ "$running" = 0 ]; then echo "assigntest.sh: every replica had stopped before one led" >&2; fi
-  echo "assigntest.sh: no replica led within 15 s" >&2
+  if [ "$running" = 0 ]; then
+    echo "assigntest.sh: every replica had stopped before one led" >&2
+  else
+    echo "assigntest.sh: no replica led within 15 s" >&2
+  fi
   for id in 1 2 3; do echo "--- replica $id" >&2; cat "$work/replica$id.out" >&2; done
   exit 1
 fi
 echo "assigntest.sh: replica $leader leads; assignload runs against $target"
 
 # The machine's part first; summarize_phase1.py keeps what comes before "; leader:".
-note="three assignd replicas on CPUs ${cpus[*]}, assignload on CPUs $loadgen_cpus (taskset); replica data directories on $fs (stat -f); $(nproc --all) CPUs on the machine; leader: replica $leader; extra assignd flags: '${SERVER_FLAGS:-}'"
+machine="kernel $(uname -r), $(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1), $(nproc --all) CPUs, $(awk '/MemTotal/ {printf "%.1f GiB", $2 / 1048576}' /proc/meminfo) of memory"
+note="three assignd replicas on CPUs ${cpus[*]}, assignload on CPUs $loadgen_cpus (taskset); replica data directories on $fs (stat -f); $machine; leader: replica $leader; extra assignd flags: '${SERVER_FLAGS:-}'"
 status=0
 timeout "$loadgen_limit" taskset -c "$loadgen_cpus" "$work/assignload" -target "$target" -metrics "http://$metrics/metrics" \
   -label "$label" -note "$note" "$@" | tee "$work/assignload.out" || status=${PIPESTATUS[0]}

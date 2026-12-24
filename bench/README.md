@@ -53,7 +53,7 @@ were written down before the runs, in
 | `plot_phase1.py` | Draws the commit-latency and assigns-per-second charts from `summary.json` |
 
 ```sh
-bash bench/phase1.sh              # about 50 minutes; or give a setting's name prefix
+bash bench/phase1.sh              # about an hour (an estimate); or give a setting's name prefix
 python bench/summarize_phase1.py
 python bench/plot_phase1.py       # needs matplotlib (requirements.txt)
 ```
@@ -61,7 +61,9 @@ python bench/plot_phase1.py       # needs matplotlib (requirements.txt)
 The settings run with batching on and off through `assignd -batch`, which the batching
 pull request (#29) adds; until it is on main, `phase1.sh` has nothing to compare and its
 runs fail at the replicas' start. No result is in `results/phase1` yet. After a whole
-run, commit `results/phase1` as it is, the runs that did not count included.
+run, commit `results/phase1` as it is, the runs that did not count included. A whole run
+at a later commit replaces that folder; git history keeps the earlier set. `phase1.sh`
+runs only from a commit on main, one call at a time.
 
 An AI tool wrote these scripts; I have not reviewed them. Who ran each measurement is
 said in its notes.

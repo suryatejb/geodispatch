@@ -37,9 +37,11 @@ SNAPSHOT = "geodispatch_snapshot_duration_seconds"
 LEADER = "geodispatch_raft_is_leader"
 TARGET_RATE, TARGET_SHARE = 500, 0.99
 # Beside every number these scripts write.
-LIMITS = ("One laptop under WSL 2: the three replicas and the generator share its CPUs (pinned apart), all three "
-          "replicas' logs sync to one shared virtual disk, and every message goes over loopback, so there is no "
-          "network delay. Separate machines would give other numbers.")
+LIMITS = ("One machine (its kernel, CPU and memory are under \"Where they ran\"), one shard: the three replicas and "
+          "the generator share its CPUs (pinned apart), all three replicas' logs sync to one shared disk, and every "
+          "message goes over loopback, so there is no network delay. Separate machines would give other numbers.")
+# The only file system the replicas' data directories may be on: ext4, as stat -f names it.
+DATA_FS = "ext2/ext3"
 
 
 def settings():
@@ -91,8 +93,8 @@ def run_problem(d, setting, run, status):
     if d.get("cpu_affinity") != LOADGEN_CPUS:
         return f"the generator ran on CPUs {d.get('cpu_affinity')!r}, not {LOADGEN_CPUS!r}"
     fs = re.search(r"replica data directories on (\S+) ", d["config"].get("note", ""))
-    if not fs or fs.group(1) in ("tmpfs", "ramfs"):
-        return f"the replicas' data directories were not on a disk: {fs.group(1) if fs else 'not recorded'}"
+    if not fs or fs.group(1) != DATA_FS:
+        return f"the replicas' data directories were not on an ext4 disk ({DATA_FS}): {fs.group(1) if fs else 'not recorded'}"
     if d["server"].get("gauges", {}).get(LEADER) != {"start": 1, "end": 1}:
         return f"the target did not lead through the window: {d['server'].get('gauges', {}).get(LEADER)}"
     flags = loadgen_flags + ["-seed", str(run)]
@@ -107,9 +109,14 @@ def run_problem(d, setting, run, status):
 
 
 def ok_per_sec(d):
-    """Assigns answered OK per second in the measured window (ok_replies_per_second counts from the start)."""
-    warm, length = int(WARMUP[:-1]), int(DURATION[:-1]) - int(WARMUP[:-1])
-    return sum(d["assign"]["ok_replies_per_second"][warm:warm + length]) / length
+    """The assigns scheduled in the measured window and answered OK, per second of the window.
+    latency_from_scheduled counts every measured assign: those answered OK, those answered
+    with an error, and the censored ones (sent and never answered, or never sent). The
+    per-second counts by arrival are not used: the replies of the drain, after the window,
+    all land in its last second."""
+    a = d["assign"]
+    length = int(DURATION[:-1]) - int(WARMUP[:-1])
+    return (a["latency_from_scheduled"]["count"] - sum(a["errors"].values()) - a["censored"]) / length
 
 
 def figures(d):
@@ -162,7 +169,8 @@ def summarize(results):
             except FileNotFoundError:
                 problem = "no result" + (f" ({status})" if status else "")
             except (OSError, ValueError, KeyError, TypeError) as e:
-                problem = f"unreadable result: {e!r}"
+                # The type only: an OSError's text holds the file's absolute path.
+                problem = f"unreadable result: {type(e).__name__}"
             if problem:
                 try:  # what it measured, labelled as not counting
                     problem += f"; {ok_per_sec(d):.1f} assigns/s answered OK in the window, not counted"
@@ -188,7 +196,7 @@ def summarize(results):
     # Where the runs ran, as each recorded it (the replicas' and the generator's CPUs).
     out["machine"] = "; ".join(sorted(n for n in notes if n))
     # The highest rate at which every run counts, at that rate and at every lower one.
-    out["highest_rate"] = {}
+    out["highest_rate"], out["highest_rate_is_the_highest_tried"] = {}, {}
     for mode in ("on", "off"):
         best = None
         for rate in RATES:
@@ -196,6 +204,8 @@ def summarize(results):
                 break
             best = rate
         out["highest_rate"][mode] = best
+        # If every rate counts, the group's throughput is at least the highest rate tried.
+        out["highest_rate_is_the_highest_tried"][mode] = best == RATES[-1]
     target = out["settings"][f"batch-on-{TARGET_RATE}"]
     out["target"] = None if not target["reported"] else all(
         r["ok_assigns_per_sec"] >= TARGET_SHARE * TARGET_RATE for r in target["runs"])
@@ -211,7 +221,8 @@ def markdown(s):
              "Written by bench/summarize_phase1.py from the result files beside it. Medians of three runs. "
              "Assign latency is the generator's, over the 60 s window; commit and snapshot times are the leader's "
              "own histograms (bucket estimates; \"≥\" marks a lower bound), from the end of the warm-up until the "
-             "generator's last read, after its drain.", "",
+             "generator's last read, after its drain. A run takes only a few snapshots, so the snapshot p99 is in "
+             "effect the slowest one's bucket.", "",
              f"Limits: {s['limits']}", "",
              f"Where they ran: {s['machine'] or 'not recorded'}", "",
              "| Setting | OK assigns/s | assign p50 / p99 / p99.9 (ms) | commit p50 / p99 (ms) | snapshots, p50 / p99 (ms) |",
@@ -226,8 +237,13 @@ def markdown(s):
                      f" | {ms(m, 'commit_p50_ms')} / {ms(m, 'commit_p99_ms')} | {snap} |")
     for mode in ("on", "off"):
         best = s["highest_rate"][mode]
-        lines += ["", f"Highest rate at which every run counts, batching {mode}: "
-                  + (f"{best:,} assigns/s" if best else "none of the rates")]
+        if not best:
+            said = "none of the rates"
+        elif s["highest_rate_is_the_highest_tried"][mode]:
+            said = f"at least {best:,} assigns/s (the highest rate tried)"
+        else:
+            said = f"{best:,} assigns/s"
+        lines += ["", f"Highest rate at which every run counts, batching {mode}: {said}"]
     lines += ["", f"Target ({TARGET_RATE} assigns/s, batching on, every run at least {TARGET_SHARE:.0%} of it answered OK): "
               + {True: "met", False: "not met", None: "not reported"}[s["target"]], ""]
     if s["problems"]:
@@ -251,7 +267,7 @@ def main(argv):
             with open(path, encoding="utf-8") as f:
                 problem = run_problem(json.load(f), setting, run, read_status(path))
         except (OSError, ValueError, KeyError, TypeError) as e:
-            problem = f"unreadable result: {e!r}"
+            problem = f"unreadable result: {type(e).__name__}"
         if problem:
             print(f"{path}: {problem}", file=sys.stderr)
             return 1

@@ -13,25 +13,37 @@ assignments per second, and snapshot time. The target is 500 assignments per sec
   replica on two CPUs of its own (0-1, 2-3, 4-5), and `cmd/assignload` on CPUs 6-9
   (`tools/assigntest.sh`, given those CPUs by `bench/phase1.sh`). Each replica's log is
   on the Linux file system of WSL 2, an ext4 virtual disk on the laptop's NVMe SSD, and it
-  syncs every write. `tools/assigntest.sh` refuses a tmpfs or ramfs for the data
-  directories, where a sync costs nothing, and records the file system in each result's
-  note. Nothing else heavy runs during the measurements.
+  syncs every write. `tools/assigntest.sh` accepts only that kind of disk for the data
+  directories (`ext2/ext3`, as `stat -f` names ext4), since a tmpfs or a Windows drive
+  would give other sync costs, and records it in each result's note, with the kernel,
+  the CPU model and the memory. Nothing else heavy should run during the measurements;
+  the script does not check that, but it logs the load average before each run.
 - The replicas run at the production settings: a 100 ms tick, an election timeout of 10
   ticks, a snapshot every 10,000 entries and 5,000 entries kept. Only `-batch` changes.
   That switch comes with the batching pull request (#29), not yet on main, so the runs
   wait for it; the scripts and these rules come first, so that they are fixed before
-  any number is seen.
+  any number is seen. The runs are made only from main: `bench/phase1.sh` refuses a
+  commit that origin/main does not contain, and holds a lock so that no second call runs
+  beside it.
 - assignload sends assigns at 250, 500, 1,000 and 2,000 per second, evenly spaced, to
   the leader, over 8,000 vehicles, with at most 4,096 in flight. Each assign answered OK
   is followed by its ride's complete, so each ride is two commands to the group.
-- Those two limits are set so that the generator is not what stops a run. A trial run on
-  main at 200 assigns per second, without batching, answered in about 0.9 s at the
-  median (`tools/assigntest.sh`'s own test run, not a measurement). By Little's law, at
-  2,000 per second, 4,096 in flight allows about 2 s per assign, and 8,000 vehicles about
-  4 s per ride (its assign, then its complete). The earlier 256 in flight would have
-  capped the rate near 280 per second at that latency, and 2,000 vehicles near 1,100.
-  Registering 8,000 vehicles takes about 25 s before each run, inside assignload's two
-  minutes for it.
+- Those two limits are set so that the generator is not what stops a run. Two trial
+  runs of `tools/assigntest.sh`, built from this pull request's branch (main's `assignd`
+  and `assignload`, without batching), at 200 assigns per second for 20 s, while other
+  tests ran on the same laptop, answered in 0.89 s and 0.83 s at the median (p90 0.97 s
+  and 0.89 s). They are checks of the script, not measurements; their output is in my
+  evidence folder. By Little's law, at 2,000 per second, 4,096 in flight allows about 2 s
+  per assign, and 8,000 vehicles about 4 s per ride (its assign, then its complete). The
+  earlier 256 in flight would have capped the rate near 290 per second at that latency,
+  and 2,000 vehicles near 1,100. Registering 8,000 vehicles should take about 25 s before
+  each run, from about 6 s for 2,000 in the trials (anticipated, not yet encountered),
+  inside assignload's two minutes for it.
+- So there is no latency bound in what counts: a run counts if nearly every assign is
+  sent and answered OK, within assignload's own request timeout. That is a looser rule
+  than 256 in flight gave, chosen by the AI tool so that the server, not the generator,
+  sets the limit; the latencies are reported beside the rate, and I decide whether to
+  keep it.
 - Each run is 70 s: a 10 s warm-up, then a 60 s window. Each setting (batching on or
   off, at each rate) runs three times, with seeds 1, 2 and 3, in rounds: run 1 of every
   setting, then run 2, then run 3 (`bench/phase1.sh`).
@@ -52,7 +64,7 @@ A run counts only if (`bench/summarize_phase1.py`, tested in
   settings above, and the result's configuration is the setting's;
 - the target replica ran on one of the three replicas' CPU lists with GOMAXPROCS 2, and
   the generator on CPUs 6-9;
-- the replicas' data directories were on a disk, not a tmpfs or ramfs;
+- the replicas' data directories were on an ext4 disk;
 - the target led at both ends of the window (its `geodispatch_raft_is_leader` was 1 at
   the start and at the end), so its histograms are a leader's;
 - the server reported commit times.
@@ -68,16 +80,20 @@ not counted.
 
 For each setting, the medians of its three runs:
 
-- assignments per second: the assigns answered OK in the window, divided by its 60 s.
-  Since a run counts only if nearly all it sent was answered, this is close to the rate
-  sent whenever it is reported. The throughput figure is therefore the highest rate at
-  which every run counts, at that rate and every lower one, for batching on and off;
-  the rates above it show what their runs measured, marked as not counted;
+- assignments per second: the assigns scheduled in the window and answered OK, divided
+  by its 60 s. (assignload's per-second counts by arrival are not used: the replies of
+  the drain, after the window, all land in its last second.) Since a run counts only if
+  nearly all it sent was answered, this is close to the rate sent whenever it is
+  reported. The throughput figure is therefore the highest rate at which every run
+  counts, at that rate and every lower one, for batching on and off; if that is the
+  highest rate tried, the summary says "at least". The rates above it show what their
+  runs measured, marked as not counted;
 - assign latency from its scheduled send time, p50, p99 and p99.9, as the generator saw it;
 - commit latency, p50 and p99, from the leader's own histogram: from the call's proposal
   to its result, so the wait to be taken, the commit by a quorum's log writes and syncs,
   and the apply;
-- snapshots taken by the leader, and their time, p50 and p99, from its histogram.
+- snapshots taken by the leader, and their time, p50 and p99, from its histogram. A run
+  takes only a few snapshots, so the p99 is in effect the slowest one's bucket.
 
 The server's histograms cover more than the 60 s window: from the end of the warm-up
 until the generator's last read, after its drain and the rides' completes.

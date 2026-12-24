@@ -42,9 +42,12 @@ def run(setting="batch-on-500", run_no=1, ok_per_sec=None, commit_p99=4.0):
                 p1.SNAPSHOT: {"count": 2, "p50": {"estimate_ms": 30.0}, "p99": {"estimate_ms": 60.0}},
             },
         },
-        # 10 s of warm-up at half the rate (left out), then the 60 s window.
-        "assign": {"ok_replies_per_second": [int(rate / 2)] * 10 + [int(ok)] * 60,
-                   "latency_from_scheduled": {"p50_ms": 2.0, "p99_ms": 6.0, "p99_9_ms": 9.0}},
+        # The 60 s window's assigns, all answered OK unless ok_per_sec says fewer: the rest
+        # answered with an error. By arrival, the warm-up's seconds come first and the
+        # drain's replies land in the last second, as assignload counts them; neither is used.
+        "assign": {"ok_replies_per_second": [int(rate / 2)] * 10 + [int(ok)] * 59 + [int(ok) * 3],
+                   "latency_from_scheduled": {"count": int(rate * 60), "p50_ms": 2.0, "p99_ms": 6.0, "p99_9_ms": 9.0},
+                   "errors": {"Unavailable": int((rate - ok) * 60)} if ok < rate else {}, "censored": 0},
     }
 
 
@@ -114,13 +117,19 @@ class RunChecks(unittest.TestCase):
         d["cpu_affinity"] = "14-15"
         self.bad(d, "the generator ran on CPUs '14-15', not '6-9'")
 
-    def test_data_not_on_a_disk_does_not_count(self):
-        d = run()
-        d["config"]["note"] = d["config"]["note"].replace("ext2/ext3", "tmpfs")
-        self.bad(d, "not on a disk: tmpfs")
+    def test_data_not_on_an_ext4_disk_does_not_count(self):
+        for fs in ("tmpfs", "v9fs", "overlayfs"):
+            d = run()
+            d["config"]["note"] = d["config"]["note"].replace("ext2/ext3", fs)
+            self.bad(d, f"not on an ext4 disk (ext2/ext3): {fs}")
         d = run()
         d["config"]["note"] = "replicas on CPUs 0-1 2-3 4-5"
-        self.bad(d, "not on a disk: not recorded")
+        self.bad(d, "not on an ext4 disk (ext2/ext3): not recorded")
+
+    def test_another_server_does_not_count(self):
+        d = run()
+        d["server"]["info"]["server"] = "indexd"
+        self.bad(d, "the server's server is 'indexd', not 'assignd'")
 
     def test_a_target_that_did_not_lead_throughout_does_not_count(self):
         for gauge in ({"start": 0, "end": 0}, {"start": 1, "end": 0}, None):
@@ -164,13 +173,15 @@ class Summary(unittest.TestCase):
         self.assertEqual(s["problems"], [])
         m = s["settings"]["batch-on-500"]["median"]
         self.assertEqual(m["commit_p99_ms"], 4.0)
-        # The warm-up's seconds, at half the rate, are left out of the window.
+        # The window's assigns answered OK: neither the warm-up's replies nor the drain's.
         self.assertEqual(m["ok_assigns_per_sec"], 500)
         self.assertEqual(m["snapshots"], 2)
         self.assertIs(s["target"], True)
         # The per-run parts of the notes (the leader, the flags) are left out.
         self.assertEqual(s["machine"], "replicas on CPUs 0-1 2-3 4-5; replica data directories on ext2/ext3 (stat -f); 16 CPUs")
         self.assertEqual(s["highest_rate"], {"on": 2000, "off": 2000})
+        # Every rate counted: the throughput is only known to be at least the highest tried.
+        self.assertIn("batching on: at least 2,000 assigns/s (the highest rate tried)", p1.markdown(s))
         self.assertEqual(m["lower_bounds"], [])
         self.assertIn(p1.LIMITS, p1.markdown(s))
 
@@ -199,10 +210,12 @@ class Summary(unittest.TestCase):
             runs = self.all_runs()
             runs[("batch-off-1000", 2)]["valid"] = False
             runs[("batch-off-1000", 2)]["invalid_because"] = ["in-flight bound reached"]
-            runs[("batch-off-1000", 2)]["assign"]["ok_replies_per_second"] = [500] * 70
+            runs[("batch-off-1000", 2)]["assign"]["errors"] = {"DeadlineExceeded": 20000}
+            runs[("batch-off-1000", 2)]["assign"]["censored"] = 10000
             self.write(tmp, runs, {("batch-on-250", 1): "exit 1"})
             s = p1.summarize(tmp)
         self.assertEqual(s["highest_rate"], {"on": None, "off": 500})
+        self.assertIn("batching off: 500 assigns/s", p1.markdown(s))
         # What a run that did not count measured is listed, marked as not counted.
         self.assertIn("batch-off-1000 run 2: the run is invalid: ['in-flight bound reached']; "
                       "500.0 assigns/s answered OK in the window, not counted", s["problems"])
@@ -232,6 +245,18 @@ class Summary(unittest.TestCase):
         self.assertTrue(s["settings"]["batch-on-250"]["reported"])
         self.assertEqual(len(s["problems"]), 2)
         self.assertIn("batch-on-2000 run 3: no result (exit 1, no result; see the log)", s["problems"])
+
+    def test_an_unreadable_result_does_not_put_its_path_in_the_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            self.write(tmp, runs)
+            os.remove(os.path.join(tmp, "batch-on-250", "run1.json"))
+            os.mkdir(os.path.join(tmp, "batch-on-250", "run1.json"))  # a folder: opening it fails with an OSError
+            s = p1.summarize(tmp)
+        bad = [p for p in s["problems"] if p.startswith("batch-on-250 run 1:")]
+        self.assertEqual(len(bad), 1)
+        self.assertIn("unreadable result:", bad[0])
+        self.assertNotIn(os.path.basename(tmp), str(s))  # the folder's random name
 
     def test_the_target_is_not_reported_without_its_setting(self):
         with tempfile.TemporaryDirectory() as tmp:

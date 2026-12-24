@@ -21,7 +21,8 @@ cat > tools/assigntest.sh <<'FAKE'
 # Fake: records the flags and placement it was given as cmd/assignload and assignd would,
 # at once. FAKE_* pick, by setting-name prefix, a run that leaves no result, an invalid
 # one, one whose script fails after its result, one built from another commit, and one
-# that leaves a stray file in the tree; FAKE_KILL_RUNNER kills bench/phase1.sh itself.
+# that leaves a stray file in the tree, and one that commits in it; FAKE_KILL_RUNNER kills
+# bench/phase1.sh itself.
 if [ -n "${FAKE_KILL_RUNNER:-}" ] && [[ "$1" == "phase1-$FAKE_KILL_RUNNER-"* ]]; then
   kill -9 "$PPID"
   exit 1
@@ -39,6 +40,9 @@ if picked("FAKE_NO_RESULT"):
     sys.exit(1)
 if picked("FAKE_DIRTY"):
     open(os.path.join(root, "stray"), "w").close()
+if picked("FAKE_COMMIT_DURING"):
+    subprocess.run(["git", "-C", root, "-c", "user.email=test@example.invalid", "-c", "user.name=test",
+                    "commit", "-q", "--allow-empty", "-m", "during"], check=True)
 if picked("FAKE_OTHER_COMMIT"):
     c = "f" * 40
 valid = not picked("FAKE_INVALID")
@@ -56,7 +60,8 @@ d = {"valid": valid, "invalid_because": [] if valid else ["planted"], "git_commi
                 "gauges": {"geodispatch_raft_is_leader": {"start": 1, "end": 1}},
                 "histograms": {"geodispatch_commit_duration_seconds": {"count": rate * 60, "p50": {"estimate_ms": 2.0}, "p99": {"estimate_ms": 9.0}}}},
      "assign": {"ok_replies_per_second": [int(rate)] * 70,
-                "latency_from_scheduled": {"p50_ms": 3.0, "p99_ms": 10.0, "p99_9_ms": 12.0}}}
+                "latency_from_scheduled": {"count": int(rate * 60), "p50_ms": 3.0, "p99_ms": 10.0, "p99_9_ms": 12.0},
+                "errors": {}, "censored": 0}}
 path = os.path.join(out, "assignload-fake-" + label + ".json")
 json.dump(d, open(path, "w"))
 print("result:", path)
@@ -64,6 +69,9 @@ sys.exit(1 if picked("FAKE_EXIT") else 3 if not valid else 0)
 PY
 FAKE
 commit -am "fake assigntest"
+# The fake commit stands for main: phase1.sh measures only a HEAD that origin/main contains.
+git update-ref refs/remotes/origin/main HEAD
+fake="$(git rev-parse HEAD)"
 
 fails=0
 run() { # run <name> [prefix...]: the script, output in $work/<name>.txt; prints its exit status
@@ -93,7 +101,7 @@ ev="$work/ev-whole"
 # A whole run: every setting, three times, copied into the repo with its summary.
 s=$(run whole)
 [ "$s" = 0 ] && [ "$(staged)" = 24 ] && [ "$(find bench/results/phase1 -name 'run*.json' | wc -l)" = 24 ] &&
-  [ "$(find bench/results/phase1 -name 'run*.status' | wc -l)" = 24 ] &&
+  [ "$(find bench/results/phase1 -name 'run*.status' | wc -l)" = 24 ] && ! grep -rqF "$work" bench/results/phase1 &&
   python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if not s["problems"] and s["target"] is True and s["highest_rate"] == {"on": 2000, "off": 2000} else 1)' bench/results/phase1/summary.json
 verdict "a whole run copies every result and status into the repo, and the summary finds no problem" $? whole
 git checkout -q -- . && git clean -qfd bench/results
@@ -114,8 +122,8 @@ verdict "a run that did not count is not run again" $? invalid-again
 ev="$work/ev-none"
 # A run that leaves no result fails the script, and is not retried.
 s=$(FAKE_NO_RESULT=batch-on-2000 run none batch-on-2000)
-[ "$s" = 1 ] && [ "$(grep -c 'left no result' "$work/none.txt")" = 3 ]
-verdict "a run that leaves no result is recorded as failed" $? none
+[ "$s" = 1 ] && [ "$(grep -c 'left no result' "$work/none.txt")" = 3 ] && ! grep -rqF "$work" "$ev/phase1-results"
+verdict "a run that leaves no result is recorded as failed, without a local path" $? none
 s=$(run none-again batch-on-2000)
 [ "$s" = 1 ] && [ "$(ran none-again)" = 0 ] && [ "$(grep -c 'recorded before (exit 1, no result' "$work/none-again.txt")" = 3 ]
 verdict "a run that left no result is not run again" $? none-again
@@ -161,9 +169,34 @@ rm -f stray
 ev="$work/ev-changed"
 # A tree that changes during the runs stops them before the next one.
 s=$(FAKE_DIRTY=batch-on-250 run changed batch-on-250)
-[ "$s" = 1 ] && grep -q 'the tree changed during the runs' "$work/changed.txt" && [ "$(ran changed)" = 1 ]
+[ "$s" = 1 ] && grep -q 'the tree changed during the runs: it is not clean' "$work/changed.txt" && [ "$(ran changed)" = 1 ]
 verdict "a tree that changes during the runs stops them" $? changed
 rm -f stray
+
+ev="$work/ev-moved"
+# A commit made during the runs stops them before the next one.
+s=$(FAKE_COMMIT_DURING=batch-on-250 run moved batch-on-250)
+[ "$s" = 1 ] && grep -q 'HEAD moved during the runs' "$work/moved.txt" && [ "$(ran moved)" = 1 ]
+verdict "a HEAD that moves during the runs stops them" $? moved
+git reset -q --hard "$fake"
+
+ev="$work/ev-branch"
+# A commit that origin/main does not contain is refused before any run.
+commit --allow-empty -m "not on main"
+s=$(run branch batch-on-250)
+[ "$s" = 1 ] && grep -q 'HEAD is not on origin/main' "$work/branch.txt" && [ "$(ran branch)" = 0 ]
+verdict "a commit that is not on main is refused" $? branch
+git reset -q --hard "$fake"
+
+ev="$work/ev-lock"
+# A second call beside a running one is refused.
+mkdir -p "$ev/phase1-results"
+exec 8> "$ev/phase1-results/${fake:0:12}.lock"
+flock -n 8
+s=$(run lock batch-on-250)
+exec 8>&-
+[ "$s" = 1 ] && grep -q 'another call is running for this commit' "$work/lock.txt" && [ "$(ran lock)" = 0 ]
+verdict "a second call beside a running one is refused" $? lock
 
 ev="$work/ev-other"
 # A result built from another commit stops the runs, and does not count.

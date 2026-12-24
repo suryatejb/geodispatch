@@ -101,7 +101,8 @@ def assigns_per_second(summary, machine):
     fig.suptitle("Phase 1: assignments per second", x=0.01, ha="left", fontsize=12)
     caption(fig, "Medians of three 60 s windows per point; a rate is drawn only if every run there counts, and a "
             "run counts only if nearly all it sent was answered, so the points sit near the dashed line by "
-            "construction: the figure is where the line stops. The target is 500 per second. "
+            "construction: the figure is where the line stops, and a line that reaches the highest rate tried "
+            "shows only that the group kept up that far. The target is 500 per second. "
             f"{p1.LIMITS} Where they ran: {machine}", width=100)
     return fig
 

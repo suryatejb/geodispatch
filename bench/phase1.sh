@@ -17,23 +17,27 @@
 # recorded as it is and stays in the summary as a run that did not count.
 #
 # The settings are taken in rounds (run 1 of every setting, then run 2, ...), so that a
-# slow drift of the machine spreads over all settings alike. Before each run, the script
+# slow drift of the machine spreads over all settings alike. Measurements come only from
+# main: the script refuses a HEAD that origin/main does not contain (fetch first if main
+# moved), and holds a lock so that no second call runs beside it. Before each run, it
 # stops if the tree is not clean or HEAD moved, or if less than 3 GB of memory is
-# available; after it, if the result was built from another commit. Only 127.0.0.1 is
-# used.
+# available, and it logs the load average; after it, it stops if the result was built
+# from another commit. Nothing it writes names a local path. Only 127.0.0.1 is used.
 set -euo pipefail
 shopt -s nullglob
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
-clean() {
-  # Go marks a build from a tree with any uncommitted or untracked file; a result must
-  # name the clean commit it came from.
-  [ -z "$(git status --porcelain)" ] && [ "$(git rev-parse HEAD)" = "$head" ]
-}
+# Go marks a build from a tree with any uncommitted or untracked file; a result must
+# name the clean commit it came from.
+clean() { [ -z "$(git status --porcelain)" ]; }
 head="$(git rev-parse HEAD)"
 if ! clean; then
   echo "phase1.sh: the tree is not clean (commit or remove what git status shows)" >&2
+  exit 1
+fi
+if ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+  echo "phase1.sh: HEAD is not on origin/main; measurements come only from main (fetch first if main moved)" >&2
   exit 1
 fi
 # PHASE1_EVIDENCE replaces the evidence folder, and PHASE1_MEMINFO /proc/meminfo, for the
@@ -49,6 +53,12 @@ meminfo="${PHASE1_MEMINFO:-/proc/meminfo}"
 evidence="$base/$(date -u +%F)/phase1-$(date -u +%Y%m%dT%H%M%SZ)"
 results="$base/phase1-results/${head:0:12}"
 mkdir -p "$results" "$evidence"
+# One call at a time: a second one would share the CPUs and the staging folder.
+exec 9> "$results.lock"
+if ! flock -n 9; then
+  echo "phase1.sh: another call is running for this commit; stopping" >&2
+  exit 1
+fi
 only=("$@")
 wanted() {
   [ ${#only[@]} = 0 ] && return 0
@@ -73,7 +83,11 @@ for run in $(seq "$runs"); do
       continue
     fi
     if ! clean; then
-      echo "phase1.sh: the tree changed during the runs (it is not clean, or HEAD is not $head); stopping" >&2
+      echo "phase1.sh: the tree changed during the runs: it is not clean; stopping" >&2
+      exit 1
+    fi
+    if [ "$(git rev-parse HEAD)" != "$head" ]; then
+      echo "phase1.sh: HEAD moved during the runs: it is not $head; stopping" >&2
       exit 1
     fi
     avail="$(awk '/MemAvailable/ {print int($2 / 1024)}' "$meminfo")"
@@ -81,7 +95,7 @@ for run in $(seq "$runs"); do
       echo "phase1.sh: only ${avail:-no} MiB of memory available, under 3 GB; stopping" >&2
       exit 1
     fi
-    echo "phase1.sh: $name run $run ($(date -u +%H:%M:%S)): assignd $server_flags; assignload $loadgen_flags -seed $run"
+    echo "phase1.sh: $name run $run ($(date -u +%H:%M:%S), load average $(cut -d' ' -f1-3 /proc/loadavg)): assignd $server_flags; assignload $loadgen_flags -seed $run"
     log="$evidence/$name-run$run.out"
     mkdir -p "$results/$name"
     echo "started; did not finish" > "$status_file"
@@ -92,19 +106,21 @@ for run in $(seq "$runs"); do
       bash tools/assigntest.sh "phase1-$name-run$run" $loadgen_flags -seed "$run" > "$log" 2>&1 || status=$?
     result="$(sed -n 's/^result: //p' "$log")"
     if [ -z "$result" ]; then
-      echo "exit $status, no result; see $log" > "$status_file"
+      echo "exit $status, no result; see $name-run$run.out in the evidence folder" > "$status_file"
       echo "phase1.sh: $name run $run left no result (exit status $status); see $log" >&2
       failed+=("$name run $run")
       continue
     fi
     cp "$result" "$dest"
-    echo "exit $status" > "$status_file"
     built="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("git_commit"))' "$dest")"
+    # The status is written once, after the comparison, so that a cut-off script never
+    # leaves "exit 0" beside a result from another commit.
     if [ "$built" != "$head" ]; then
       echo "exit $status; built from $built, not $head" > "$status_file"
       echo "phase1.sh: $name run $run was built from $built, not $head; stopping" >&2
       exit 1
     fi
+    echo "exit $status" > "$status_file"
     python3 bench/summarize_phase1.py --check "$dest" "$name" || failed+=("$name run $run")
   done
 done

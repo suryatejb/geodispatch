@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests of tools/assigntest.sh's own checks, with a fake assignd and a fake assignload
 # (ASSIGNTEST_BIN_DIR): a replica that stops during the run, one that does not stop
-# cleanly, no leader, an invalid run, and data directories on a tmpfs. Each fake replica
+# cleanly, no leader, an invalid run, data directories on a tmpfs, and wrong flags. Each fake replica
 # serves its leadership on 127.0.0.1; nothing else is used.
 #
 #   bash tools/test_assigntest.sh
@@ -59,12 +59,17 @@ FAKE
 chmod +x "$bin/assignd" "$bin/assignload"
 
 fails=0
-run() { # run <name> [VAR=value...]: the script under env, output in $work/<name>.txt; prints its exit status
+run() { # run <name> [VAR=value...] [-- assigntest flags]: the script under env, output in $work/<name>.txt; prints its exit status
   local name=$1; shift
+  local vars=() flags=(-duration 1s)
+  while [ $# -gt 0 ]; do
+    if [ "$1" = -- ]; then shift; flags=("$@"); break; fi
+    vars+=("$1"); shift
+  done
   # assigntest.sh copies the fakes into its own folder under TMPDIR: $work/tmp, unless the
   # case gives another.
-  env TMPDIR="$work/tmp" "$@" ASSIGNTEST_BIN_DIR="$bin" GEODISPATCH_EVIDENCE="$work/ev" REPLICA_CPUS="0 0 0" LOADGEN_CPUS=0 \
-    timeout 120 bash "$repo/tools/assigntest.sh" "$name" -duration 1s > "$work/$name.txt" 2>&1
+  env TMPDIR="$work/tmp" ASSIGNTEST_BIN_DIR="$bin" GEODISPATCH_EVIDENCE="$work/ev" REPLICA_CPUS="0 0 0" LOADGEN_CPUS=0 "${vars[@]}" \
+    timeout 120 bash "$repo/tools/assigntest.sh" "$name" "${flags[@]}" > "$work/$name.txt" 2>&1
   echo $?
 }
 verdict() { # verdict <case> <status of the check> <name>
@@ -79,8 +84,8 @@ verdict() { # verdict <case> <status of the check> <name>
 
 s=$(run good)
 [ "$s" = 0 ] && [ -f "$work/ev/assignload-good-replica3.log" ] &&
-  grep -q 'replica data directories on [^ ]* (stat -f);.*; leader: replica 1;' "$work/ev/assignload-good.json"
-verdict "a good run exits 0, saves every replica's log, and records the data's file system and the leader" $? good
+  grep -q 'replica data directories on [^ ]* (stat -f); kernel [^,]*, .*, [0-9]* CPUs, [0-9.]* GiB of memory; leader: replica 1;' "$work/ev/assignload-good.json"
+verdict "a good run exits 0, saves every replica's log, and records the data's file system, the machine and the leader" $? good
 
 s=$(run invalid FAKE_LOADGEN_EXIT=3)
 [ "$s" = 3 ]
@@ -98,17 +103,32 @@ s=$(run noleader FAKE_NO_LEADER=1)
 [ "$s" = 1 ] && grep -q 'no replica led within 15 s' "$work/noleader.txt" && ! grep -q '^result:' "$work/noleader.txt"
 verdict "no leader within 15 s fails before the generator runs" $? noleader
 
+SECONDS=0
 s=$(run allstopped FAKE_NO_LEADER=1 FAKE_DIE_ID=all)
-[ "$s" = 1 ] && grep -q 'every replica had stopped before one led' "$work/allstopped.txt"
-verdict "replicas that all stop before one leads end the wait" $? allstopped
+took=$SECONDS
+[ "$s" = 1 ] && grep -q 'every replica had stopped before one led' "$work/allstopped.txt" &&
+  ! grep -q 'no replica led within 15 s' "$work/allstopped.txt" && [ "$took" -lt 10 ]
+verdict "replicas that all stop before one leads end the wait early ($took s)" $? allstopped
 
 if [ -d /dev/shm ] && [ "$(stat -f -c %T /dev/shm)" = tmpfs ]; then
   s=$(run ontmpfs TMPDIR=/dev/shm)
-  [ "$s" = 2 ] && grep -q 'would be on a tmpfs' "$work/ontmpfs.txt"
+  [ "$s" = 2 ] && grep -q 'would be on tmpfs, not an ext4 disk' "$work/ontmpfs.txt"
   verdict "data directories on a tmpfs are refused" $? ontmpfs
 else
   echo "FAILED: no tmpfs at /dev/shm to test the refusal with"; fails=$((fails + 1))
 fi
+
+s=$(run fraction -- -duration 1.5s)
+[ "$s" = 2 ] && grep -q 'must be whole seconds' "$work/fraction.txt"
+verdict "a -duration that is not whole seconds is refused" $? fraction
+
+s=$(run noduration -- -rate 10)
+[ "$s" = 2 ] && grep -q 'give -duration' "$work/noduration.txt"
+verdict "a missing -duration is refused" $? noduration
+
+s=$(run twocpus 'REPLICA_CPUS=0 0')
+[ "$s" = 2 ] && grep -q 'REPLICA_CPUS must name three CPU lists' "$work/twocpus.txt"
+verdict "REPLICA_CPUS without three lists is refused" $? twocpus
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"
