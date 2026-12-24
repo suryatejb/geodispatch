@@ -192,7 +192,7 @@ class Summary(unittest.TestCase):
             self.write(tmp, runs)
             s = p1.summarize(tmp)
         self.assertEqual(s["settings"]["batch-off-2000"]["median"]["lower_bounds"], ["commit_p99_ms"])
-        self.assertIn("| batch-off-2000 | 2000.0 | 2.00 / 6.00 / 9.00 | 1.00 / ≥ 4.00 |", p1.markdown(s))
+        self.assertIn("| batch-off-2000 | 2000.0 | 2.00 / 6.00 / 9.00 | yes | 1.00 / ≥ 4.00 |", p1.markdown(s))
 
     def test_runs_from_more_than_one_commit_are_not_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -275,6 +275,51 @@ class Summary(unittest.TestCase):
         self.assertEqual(p1.series(s, "on", "ok_assigns_per_sec"), ([250, 500], [250, 500]))
         self.assertEqual(p1.series(s, "off", "ok_assigns_per_sec")[0], [250, 500, 1000, 2000])
         self.assertEqual(s["highest_rate"]["on"], 500)
+
+    def test_the_highest_rate_stops_where_a_runs_p99_is_not_under_the_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            # At the limit is not under it.
+            runs[("batch-on-1000", 2)]["assign"]["latency_from_scheduled"]["p99_ms"] = float(p1.LATENCY_P99_LIMIT_MS)
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertEqual(s["problems"], [])
+        self.assertEqual(s["highest_rate"], {"on": 500, "off": 2000})
+        self.assertEqual(s["stopped_at"]["on"], (1000, "a run's assign p99 was not under 500 ms"))
+        self.assertIsNone(s["stopped_at"]["off"])
+        md = p1.markdown(s)
+        self.assertIn("p99 under 500 ms, batching on: 500 assigns/s; at 1,000, a run's assign p99 was not under 500 ms", md)
+        # The curve goes on past the limit: the setting still counts, and is shown.
+        self.assertTrue(s["settings"]["batch-on-1000"]["reported"])
+        self.assertIn("| batch-on-1000 | 1000.0 | 2.00 / 6.00 / 9.00 | no |", md)
+        self.assertEqual(p1.series(s, "on", "assign_p99_ms")[0], [250, 500, 1000, 2000])
+
+    def test_a_p99_just_under_the_limit_keeps_the_rate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            for n in range(1, p1.RUNS + 1):
+                runs[("batch-off-2000", n)]["assign"]["latency_from_scheduled"]["p99_ms"] = p1.LATENCY_P99_LIMIT_MS - 0.1
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertEqual(s["highest_rate"], {"on": 2000, "off": 2000})
+
+    def test_a_run_whose_p99_is_not_under_the_limit_fails_the_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            runs[("batch-on-500", 3)]["assign"]["latency_from_scheduled"]["p99_ms"] = 800.0
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertIs(s["target"], False)
+        self.assertIn("and its assign p99 under 500 ms): not met", p1.markdown(s))
+
+    def test_a_run_without_a_p99_is_not_under_the_limit(self):
+        self.assertTrue(p1.over_latency_limit({"assign_p99_ms": None}))
+        self.assertTrue(p1.over_latency_limit({}))
+        self.assertFalse(p1.over_latency_limit({"assign_p99_ms": 6.0}))
+
+    def test_the_latency_limit_is_the_proposed_500_ms(self):
+        # Provisional, proposed in the notes; a change to it is a change to the notes too.
+        self.assertEqual(p1.LATENCY_P99_LIMIT_MS, 500)
 
     def test_the_target_is_not_reported_without_its_setting(self):
         with tempfile.TemporaryDirectory() as tmp:

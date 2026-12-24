@@ -36,6 +36,10 @@ COMMIT = "geodispatch_commit_duration_seconds"
 SNAPSHOT = "geodispatch_snapshot_duration_seconds"
 LEADER = "geodispatch_raft_is_leader"
 TARGET_RATE, TARGET_SHARE = 500, 0.99
+# The bound on assign latency that the throughput figure and the target keep to: in every
+# run, the generator's assign p99 under it. The outline sets none; this one is provisional
+# (the notes give the reason), and the owner decides on it.
+LATENCY_P99_LIMIT_MS = 500
 # Beside every number these scripts write.
 LIMITS = ("One machine (its kernel, CPU and memory are under \"Where they ran\"), one shard: the three replicas and "
           "the generator share its CPUs (pinned apart, but to virtual CPUs, which may share physical cores), all three replicas' logs sync to one shared disk, and every "
@@ -196,21 +200,36 @@ def summarize(results):
     # Where the runs ran, as each recorded it (the replicas' and the generator's CPUs).
     out["machine"] = "; ".join(sorted(n for n in notes if n))
     out["commits"] = sorted(commits)
-    # The highest rate at which every run counts, at that rate and at every lower one.
-    out["highest_rate"], out["highest_rate_is_the_highest_tried"] = {}, {}
+    # The highest rate at which every run counts and has its assign p99 under the latency
+    # limit, at that rate and at every lower one; and what stopped it at the next rate up.
+    out["highest_rate"], out["highest_rate_is_the_highest_tried"], out["stopped_at"] = {}, {}, {}
     for mode in ("on", "off"):
-        best = None
+        best, stopped = None, None
         for rate in RATES:
-            if not out["settings"][f"batch-{mode}-{rate}"]["reported"]:
+            v = out["settings"][f"batch-{mode}-{rate}"]
+            if not v["reported"]:
+                stopped = (rate, "a run did not count")
+                break
+            if any(over_latency_limit(r) for r in v["runs"]):
+                stopped = (rate, f"a run's assign p99 was not under {LATENCY_P99_LIMIT_MS} ms")
                 break
             best = rate
         out["highest_rate"][mode] = best
+        out["stopped_at"][mode] = stopped
         # If every rate counts, the group's throughput is at least the highest rate tried.
         out["highest_rate_is_the_highest_tried"][mode] = best == RATES[-1]
     target = out["settings"][f"batch-on-{TARGET_RATE}"]
     out["target"] = None if not target["reported"] else all(
-        r["ok_assigns_per_sec"] >= TARGET_SHARE * TARGET_RATE for r in target["runs"])
+        r["ok_assigns_per_sec"] >= TARGET_SHARE * TARGET_RATE and not over_latency_limit(r) for r in target["runs"])
+    out["latency_p99_limit_ms"] = LATENCY_P99_LIMIT_MS
     return out
+
+
+def over_latency_limit(r):
+    """Whether a counted run's assign p99 is not under LATENCY_P99_LIMIT_MS (a p99 the
+    generator could not give is not under it)."""
+    p99 = r.get("assign_p99_ms")
+    return p99 is None or p99 >= LATENCY_P99_LIMIT_MS
 
 
 def series(summary, mode, key):
@@ -241,16 +260,20 @@ def markdown(s):
              f"Commit: {', '.join(s['commits']) or 'none counted'}", "",
              f"Limits: {s['limits']}", "",
              f"Where they ran: {s['machine'] or 'not recorded'}", "",
-             "| Setting | OK assigns/s | assign p50 / p99 / p99.9 (ms) | commit p50 / p99 (ms) | snapshots, p50 / p99 (ms) |",
-             "|---|---|---|---|---|"]
+             f"Latency limit (provisional; the outline sets none): in every run, the generator's assign p99 under "
+             f"{s['latency_p99_limit_ms']} ms. The throughput figure and the target keep to it; the table gives every "
+             "setting that counted, under the limit or not, so it is the whole latency-versus-rate curve.", "",
+             f"| Setting | OK assigns/s | assign p50 / p99 / p99.9 (ms) | every run's assign p99 under {s['latency_p99_limit_ms']} ms | commit p50 / p99 (ms) | snapshots, p50 / p99 (ms) |",
+             "|---|---|---|---|---|---|"]
     for name, v in s["settings"].items():
         if not v["reported"]:
-            lines.append(f"| {name} | not reported: a run did not count | | | |")
+            lines.append(f"| {name} | not reported: a run did not count | | | | |")
             continue
         m = v["median"]
         snap = f"{m['snapshots']:.0f}, {ms(m, 'snapshot_p50_ms', 1)} / {ms(m, 'snapshot_p99_ms', 1)}" if "snapshot_p50_ms" in m else f"{m['snapshots']:.0f}"
+        under = "no" if any(over_latency_limit(r) for r in v["runs"]) else "yes"
         lines.append(f"| {name} | {m['ok_assigns_per_sec']:.1f} | {m['assign_p50_ms']:.2f} / {m['assign_p99_ms']:.2f} / {m['assign_p99_9_ms']:.2f}"
-                     f" | {ms(m, 'commit_p50_ms')} / {ms(m, 'commit_p99_ms')} | {snap} |")
+                     f" | {under} | {ms(m, 'commit_p50_ms')} / {ms(m, 'commit_p99_ms')} | {snap} |")
     for mode in ("on", "off"):
         best = s["highest_rate"][mode]
         if not best:
@@ -259,8 +282,12 @@ def markdown(s):
             said = f"at least {best:,} assigns/s (the highest rate tried)"
         else:
             said = f"{best:,} assigns/s"
-        lines += ["", f"Highest rate at which every run counts, batching {mode}: {said}"]
-    lines += ["", f"Target ({TARGET_RATE} assigns/s, batching on, every run at least {TARGET_SHARE:.0%} of it answered OK): "
+        if s["stopped_at"][mode]:
+            rate, why = s["stopped_at"][mode]
+            said += f"; at {rate:,}, {why}"
+        lines += ["", f"Highest rate at which every run counts and has its assign p99 under {s['latency_p99_limit_ms']} ms, batching {mode}: {said}"]
+    lines += ["", f"Target ({TARGET_RATE} assigns/s, batching on, every run at least {TARGET_SHARE:.0%} of it answered OK "
+              f"and its assign p99 under {s['latency_p99_limit_ms']} ms): "
               + {True: "met", False: "not met", None: "not reported"}[s["target"]], ""]
     if s["problems"]:
         lines += ["Runs that did not count:", ""] + [f"- {p}" for p in s["problems"]] + [""]

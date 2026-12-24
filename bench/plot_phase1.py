@@ -2,8 +2,9 @@
 
     python bench/summarize_phase1.py && python bench/plot_phase1.py
 
-Writes bench/charts/phase1-commit-latency.png and phase1-assigns-per-second.png from
-bench/results/phase1/summary.json. Every number comes from that file.
+Writes bench/charts/phase1-commit-latency.png, phase1-assigns-per-second.png and
+phase1-assign-latency.png from bench/results/phase1/summary.json. Every number comes
+from that file.
 """
 
 import json
@@ -12,6 +13,7 @@ import sys
 import textwrap
 
 import matplotlib
+import matplotlib.ticker
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
@@ -98,6 +100,40 @@ def assigns_per_second(summary, machine):
     return fig
 
 
+def assign_latency(summary, machine):
+    limit = summary["latency_p99_limit_ms"]
+    fig, axes = plt.subplots(1, 2, figsize=(9, 4.6), sharex=True)
+    fig.subplots_adjust(left=0.08, right=0.9, top=0.82, bottom=0.35, wspace=0.3)
+    for ax, key, title in ((axes[0], "assign_p50_ms", "p50"), (axes[1], "assign_p99_ms", "p99")):
+        for mode, label, color, marker in MODES:
+            xs, ys = p1.series(summary, mode, key)
+            ax.plot(xs, ys, color=color, linewidth=2, marker=marker, markersize=8,
+                    markeredgecolor="white", markeredgewidth=2, label=label)
+            if xs:
+                ax.annotate(label, (xs[-1], ys[-1]), xytext=(6, 0), textcoords="offset points",
+                            va="center", fontsize=8, color=TEXT)
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xticks(p1.RATES, [f"{r:,}" for r in p1.RATES])
+        ax.minorticks_off()
+        ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
+        ax.set_title(f"assign latency, {title}", fontsize=10, loc="left")
+        ax.set_xlabel("assigns sent per second")
+        ax.set_ylabel("ms")
+    axes[1].axhline(limit, color=MUTED, linewidth=1, linestyle="--")
+    axes[1].annotate(f"limit, {limit:g} ms (provisional)", (p1.RATES[0], limit), xytext=(0, 4),
+                     textcoords="offset points", fontsize=8, color=MUTED)
+    axes[0].legend(frameon=False, fontsize=8, loc="upper left")
+    fig.suptitle("Phase 1: assign latency against the rate sent, with and without batching", x=0.01, ha="left", fontsize=12)
+    caption(fig, f"Medians of {p1.RUNS} runs per point, from the generator, from each assign's scheduled send "
+            "time to its answer, so a backlog counts (open loop). Every setting whose runs all counted is drawn, "
+            "under the limit or not: this is the whole curve. The throughput figure is the highest rate at which "
+            f"every run counts and every run's p99 is under the limit (dashed), {limit:g} ms: a provisional "
+            "limit the AI tool proposed, as the outline sets no latency bound for assignments. "
+            f"{p1.LIMITS} Where they ran: {machine}. Commit: {', '.join(summary['commits'])}.")
+    return fig
+
+
 def main():
     with open(os.path.join(RESULTS, "summary.json"), encoding="utf-8") as f:
         summary = json.load(f)
@@ -106,7 +142,8 @@ def main():
     machine = summary.get("machine", "")
     os.makedirs(CHARTS, exist_ok=True)
     for name, fig in (("phase1-commit-latency.png", commit_latency(summary, machine)),
-                      ("phase1-assigns-per-second.png", assigns_per_second(summary, machine))):
+                      ("phase1-assigns-per-second.png", assigns_per_second(summary, machine)),
+                      ("phase1-assign-latency.png", assign_latency(summary, machine))):
         fig.savefig(os.path.join(CHARTS, name), dpi=150)
     return 0
 

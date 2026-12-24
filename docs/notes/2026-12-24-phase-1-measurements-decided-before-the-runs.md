@@ -42,14 +42,37 @@ assignments per second, and snapshot time. The target is 500 assignments per sec
   and 2,000 vehicles near 1,100. Registering 8,000 vehicles should take about 25 s before
   each run, from about 6 s for 2,000 in the trials (anticipated, not yet encountered),
   inside assignload's two minutes for it.
-- So there is no latency bound in what counts: a run counts if nearly every assign is
-  sent and answered OK, within assignload's own request timeout. That is a looser rule
-  than 256 in flight gave, chosen by the AI tool so that the server, not the generator,
-  sets the limit; the latencies are reported beside the rate, and I decide whether to
-  keep it.
+- A run counts if nearly every assign is sent and answered OK, within assignload's own
+  request timeout. That is a looser rule than 256 in flight gave, chosen by the AI tool
+  so that the server, not the generator, sets the limit.
+- I kept 4,096 in flight and 8,000 vehicles, and added a latency limit: the throughput
+  figure is the highest rate at which every run counts and every run's assign p99 stays
+  under a bound.
 - Each run is 70 s: a 10 s warm-up, then a 60 s window. Each setting (batching on or
   off, at each rate) runs three times, with seeds 1, 2 and 3, in rounds: run 1 of every
   setting, then run 2, then run 3 (`bench/phase1.sh`).
+
+## The latency limit (provisional)
+
+The outline sets no latency bound for assignments, so the AI tool proposed one, and it
+is provisional until I decide on it: **in every run, the generator's assign p99 under
+500 ms** (`LATENCY_P99_LIMIT_MS` in `bench/summarize_phase1.py`).
+
+Why 500 ms:
+- An assign sits on a rider's request path: the rider waits for its answer.
+- The outline's one time bound on that path is the leader failover's: a shard writable
+  again within 2 s.
+- A quarter of that leaves room for a failover, or a client's retry, inside the same
+  2 s, while a normal assign is still answered well inside it.
+- It is a p99, not a median, so a slow tail fails it as well as a slow middle.
+
+The latency is assignload's: from each assign's scheduled send time to its answer, so a
+backlog in the generator or the server counts (open loop).
+
+What I expect, anticipated, not yet encountered: without batching, the limit may stop
+the rate low or at the lowest rate tried. The two trial runs above (not measurements,
+and with other tests running) answered in 0.83 to 0.89 s at the median at 200 assigns
+per second.
 
 ## What counts
 
@@ -88,10 +111,15 @@ For each setting, the medians of its three runs:
   the drain, after the window, all land in its last second.) Since a run counts only if
   nearly all it sent was answered, this is close to the rate sent whenever it is
   reported. The throughput figure is therefore the highest rate at which every run
-  counts, at that rate and every lower one, for batching on and off; if that is the
-  highest rate tried, the summary says "at least". The rates above it show what their
-  runs measured, marked as not counted;
-- assign latency from its scheduled send time, p50, p99 and p99.9, as the generator saw it;
+  counts and every run's assign p99 is under the latency limit, at that rate and every
+  lower one, for batching on and off. If that is the highest rate tried, the summary
+  says "at least". Otherwise it names the next rate up and what stopped it there: a
+  run that did not count, or a p99 not under the limit. The rates above it show what
+  their runs measured, marked as not counted;
+- assign latency from its scheduled send time, p50, p99 and p99.9, as the generator saw
+  it, and whether every run's p99 was under the limit. Every setting whose runs all
+  counted is in the table and on the assign-latency chart, under the limit or not, so
+  together they are the whole latency-versus-rate curve;
 - commit latency, p50 and p99, from the leader's own histogram: from the call's proposal
   to its result, so the wait to be taken, the commit by a quorum's log writes and syncs,
   and the apply;
@@ -103,7 +131,9 @@ The server's histograms cover more than the 60 s window: from the end of the war
 until the generator's last read, after its drain and the rides' completes.
 
 The target is met if, with batching on at 500 assigns per second, every one of the three
-runs has at least 99% of them answered OK in the window (495 a second). Batching off is
+runs has at least 99% of them answered OK in the window (495 a second), and its assign
+p99 under the latency limit. The AI tool added the latency limit to the target too, so
+that the target and the throughput figure keep to the same bound. Batching off is
 compared at each rate, by the same figures; there is no pass or fail for the comparison.
 The target and the highest rate are separate rules: the target can be met while a lower
 rate did not count (the highest rate is then "none of the rates" or lower), and the
@@ -121,4 +151,5 @@ shard. The three replicas and the generator share the laptop's CPUs, pinned apar
 three replicas' logs sync to one shared virtual disk, so their syncs compete; the
 laptop's disk and WSL 2's virtual disk set the sync time, which the
 [sync benchmark](2026-12-24-a-log-sync-benchmark.md) measured on the same machine. The
-summary and both charts repeat these limits beside the numbers.
+summary and the three charts (commit latency, assignments per second, assign latency)
+repeat these limits beside the numbers.
