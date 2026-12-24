@@ -144,16 +144,41 @@ func TestGRPCTransportSendNeverBlocks(t *testing.T) {
 	}
 }
 
-// A message carrying an entry of the log's largest size gets through: gRPC's default
-// limit of 4 MiB would refuse it at every try.
+// largestBound is how long the largest entry may take to arrive.
+const largestBound = 10 * time.Second
+
+// A message carrying an entry of the log's largest size gets through, once, within
+// largestBound: gRPC's default limit of 4 MiB would refuse it at every try. So that a
+// failure says whether the message came late or not at all, the test keeps waiting up
+// to a minute after the bound, and fails either way, saying which, with the time it
+// arrived; a run that passes logs it (seen with -v). The time runs from just before
+// Send, so the copy Send makes counts against the bound. The test then waits as long
+// again, and a second more: a second copy arriving by then fails it too.
 func TestGRPCTransportCarriesTheLargestEntry(t *testing.T) {
 	r2 := listen(t, 2, "")
 	tr := NewGRPCTransport(map[uint64]string{2: r2.addr})
 	defer tr.Close()
 	app := &pb.Message{Type: pb.MessageType_MsgApp.Enum(), From: proto.Uint64(1), To: proto.Uint64(2), Term: proto.Uint64(1),
 		Entries: []*pb.Entry{{Index: proto.Uint64(1), Term: proto.Uint64(1), Type: pb.EntryType_EntryNormal.Enum(), Data: make([]byte, wal.MaxEntryData)}}}
+	start := time.Now()
 	tr.Send([]*pb.Message{app})
-	waitFor(t, func() bool { return r2.count() == 1 })
+	var took time.Duration
+	for giveUp := start.Add(largestBound + time.Minute); took == 0; time.Sleep(testTick) {
+		switch {
+		case r2.count() >= 1:
+			took = time.Since(start)
+		case time.Now().After(giveUp):
+			t.Fatalf("the largest entry never arrived: not within %v, %v past the %v bound", time.Since(start).Round(time.Millisecond), time.Minute, largestBound)
+		}
+	}
+	if took > largestBound {
+		t.Fatalf("the largest entry arrived late: after %v, over the %v bound", took.Round(time.Millisecond), largestBound)
+	}
+	t.Logf("the largest entry (%d bytes of data) arrived after %v", wal.MaxEntryData, took.Round(time.Millisecond))
+	time.Sleep(took + time.Second)
+	if n := r2.count(); n != 1 {
+		t.Fatalf("the largest entry arrived %d times, want once", n)
+	}
 	r2.mu.Lock()
 	defer r2.mu.Unlock()
 	if got := len(r2.got[0].GetEntries()[0].GetData()); got != wal.MaxEntryData {
