@@ -8,6 +8,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"sync/atomic"
 
 	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
@@ -63,4 +64,13 @@ func (f failingFile) Sync() error {
 		return errInjected
 	}
 	return f.File.Sync()
+}
+
+// faults describes the fault injection of this build and run, for geodispatch_server_info.
+func faults() string {
+	fail := "off"
+	if *failSyncAfter >= 0 {
+		fail = fmt.Sprintf("after %d syncs", *failSyncAfter)
+	}
+	return fmt.Sprintf("faultinject build; failing syncs %s", fail)
 }
