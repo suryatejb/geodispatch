@@ -10,8 +10,8 @@ import (
 )
 
 // syncCounter counts the file syncs of the files it opens (not SyncDir, nor a
-// truncation's sync), and makes each take at least
-// delay longer (none in the benchmark; a test sets it, to see the sync in the time).
+// truncation's sync), and makes each take at least delay longer (none in the
+// benchmark; a test sets it, to see the sync in the time).
 type syncCounter struct {
 	FS
 	delay time.Duration
@@ -45,24 +45,31 @@ func (f countedFile) Sync() error {
 	return f.File.Sync()
 }
 
-// saveSyncTimes opens a new log in dir on fs and times n calls of SaveAll, each of one
-// 200-byte entry and the hard state, as a replica saves a Ready with one small entry:
-// one frame, written and synced. It returns each call's time, sorted, and the file
-// syncs each call made, in the order of the calls (the log's open is not counted). timer is
-// called with true just before the first call and with false just after the last.
-func saveSyncTimes(fs *syncCounter, dir string, n int, timer func(on bool)) ([]time.Duration, []int64, error) {
+// saveSyncTimes opens a new log in dir on fs and times n calls of SaveAll, each of
+// perCall entries of size bytes of data and the hard state, as a replica saves a Ready:
+// one frame, written and synced, while the entries fit a frame. It returns each call's
+// time, sorted, and the file syncs each call made, in the order of the calls (the log's
+// open is not counted). timer is called with true just before the first call and with
+// false just after the last.
+func saveSyncTimes(fs *syncCounter, dir string, n, perCall, size int, timer func(on bool)) ([]time.Duration, []int64, error) {
 	l, _, err := Open(fs, dir, Options{Create: true})
 	if err != nil {
 		return nil, nil, err
 	}
-	data := make([]byte, 200)
+	data := make([]byte, size)
+	ents := make([]Entry, perCall)
 	took := make([]time.Duration, 0, n)
 	syncs := make([]int64, 0, n)
+	var last uint64
 	timer(true)
-	for i := range uint64(n) {
+	for range n {
+		for j := range ents {
+			last++
+			ents[j] = Entry{Index: last, Term: 1, Data: data}
+		}
 		before := fs.syncs.Load()
 		start := time.Now()
-		if err := l.SaveAll(HardState{Term: 1, Vote: 1, Commit: i + 1}, []Entry{{Index: i + 1, Term: 1, Data: data}}); err != nil {
+		if err := l.SaveAll(HardState{Term: 1, Vote: 1, Commit: last}, ents); err != nil {
 			_ = l.Close()
 			return nil, nil, err
 		}
@@ -75,14 +82,16 @@ func saveSyncTimes(fs *syncCounter, dir string, n int, timer func(on bool)) ([]t
 }
 
 // quantile is the value at rank q of the sorted times: the element at index q*len,
-// rounded down, so that the 0.99 quantile of 100 times is the slowest.
+// rounded down, or the last element if that is past the end (q 1), so that the 0.99
+// quantile of 100 times is the slowest.
 func quantile(sorted []time.Duration, q float64) time.Duration {
 	return sorted[min(int(q*float64(len(sorted))), len(sorted)-1)]
 }
 
 // saveSyncMetrics gives what the benchmark reports from the sorted times and the syncs
 // of each call: the median, the 99th percentile and the slowest, in milliseconds, and
-// the syncs per call. It fails if there are no times, or if any call did not sync.
+// the syncs per call. It fails if there are no times, if the counts do not match the
+// times, or if any call did not sync.
 func saveSyncMetrics(took []time.Duration, syncs []int64) (map[string]float64, error) {
 	if len(took) == 0 || len(took) != len(syncs) {
 		return nil, fmt.Errorf("%d times and %d sync counts: want one of each per call, at least one", len(took), len(syncs))
@@ -106,17 +115,35 @@ func saveSyncMetrics(took []time.Duration, syncs []int64) (map[string]float64, e
 // The metrics the benchmark reports, in this order.
 var saveSyncUnits = []string{"p50-ms", "p99-ms", "max-ms", "syncs/op"}
 
-// BenchmarkSaveSync measures what a replica's log sync costs. Beside the mean (ns/op),
-// it reports the median, the 99th percentile and the slowest call, in milliseconds, and
-// the syncs per call: the election timeout's rule (Config.ElectionTicks in
-// internal/raftnode, once it is a setting) needs the slowest. The log is in the
-// benchmark's temporary directory, so TMPDIR must be on the disk being measured (not a
-// tmpfs). For example:
+// The two sizes measured: a Ready of one small entry, and one of about maxSizePerMsg in
+// internal/raftnode (1 MiB), the most entries a follower gets in one message beyond the
+// first, as 4,096 entries of 256 bytes: one frame either way.
+const (
+	smallEntry           = 200
+	mibEntries, mibEntry = 4096, 256
+)
+
+// BenchmarkSaveSync measures what a replica's log sync costs for a Ready of one small
+// entry. Beside Go's mean (ns/op) and bytes per second, it reports the median, the 99th
+// percentile and the slowest call, in milliseconds, and the file syncs per call: the
+// election timeout's rule (Config.ElectionTicks in internal/raftnode, once it is a
+// setting) needs the slowest. The log is in the benchmark's temporary directory, so
+// TMPDIR must be on the disk being measured (not a tmpfs). For example:
 //
-//	TMPDIR=<a directory on that disk> go test -run '^$' -bench BenchmarkSaveSync \
+//	TMPDIR=<a directory on that disk> go test -run '^$' -bench 'BenchmarkSaveSync$' \
 //	    -benchtime 2000x -count 5 ./internal/raftnode/wal
-func BenchmarkSaveSync(b *testing.B) {
-	took, syncs, err := saveSyncTimes(&syncCounter{FS: OS{}}, b.TempDir(), b.N, func(on bool) {
+func BenchmarkSaveSync(b *testing.B) { saveSyncBenchmark(b, 1, smallEntry) }
+
+// BenchmarkSaveSyncMiB is BenchmarkSaveSync for a Ready of about 1 MiB of entries. Each
+// call writes 1 MiB and more, so a run of 200 calls writes about 300 MB:
+//
+//	TMPDIR=<a directory on that disk> go test -run '^$' -bench 'BenchmarkSaveSyncMiB$' \
+//	    -benchtime 200x -count 5 ./internal/raftnode/wal
+func BenchmarkSaveSyncMiB(b *testing.B) { saveSyncBenchmark(b, mibEntries, mibEntry) }
+
+func saveSyncBenchmark(b *testing.B, perCall, size int) {
+	b.SetBytes(int64(perCall * size))
+	took, syncs, err := saveSyncTimes(&syncCounter{FS: OS{}}, b.TempDir(), b.N, perCall, size, func(on bool) {
 		if on {
 			b.ResetTimer()
 		} else {
@@ -139,7 +166,7 @@ func BenchmarkSaveSync(b *testing.B) {
 // sync's added delay (so the sync is inside the time), and the syncs of each call.
 func TestSaveSyncTimesSyncEachSave(t *testing.T) {
 	const n, delay = 20, 2 * time.Millisecond
-	took, syncs, err := saveSyncTimes(&syncCounter{FS: OS{}, delay: delay}, t.TempDir(), n, func(bool) {})
+	took, syncs, err := saveSyncTimes(&syncCounter{FS: OS{}, delay: delay}, t.TempDir(), n, 1, smallEntry, func(bool) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,8 +186,39 @@ func TestSaveSyncTimesSyncEachSave(t *testing.T) {
 	}
 }
 
+// The 1 MiB benchmark's calls save every entry they are given, in one frame each: the
+// reopened log holds them all, and each call synced once, as a small one does.
+func TestSaveSyncTimesSaveEveryEntry(t *testing.T) {
+	const n = 3
+	dir := t.TempDir()
+	_, syncs, err := saveSyncTimes(&syncCounter{FS: OS{}}, dir, n, mibEntries, mibEntry, func(bool) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range syncs {
+		if s != 1 {
+			t.Errorf("call %d of %d made %d syncs, want 1: a Ready of 1 MiB is one frame", i+1, n, s)
+		}
+	}
+	l, st, err := Open(OS{}, dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Entries) != n*mibEntries || st.HardState.Commit != n*mibEntries {
+		t.Fatalf("the log holds %d entries and commit %d, want %d of each", len(st.Entries), st.HardState.Commit, n*mibEntries)
+	}
+	for i, e := range st.Entries {
+		if e.Index != uint64(i+1) || len(e.Data) != mibEntry {
+			t.Fatalf("entry %d of the log has index %d and %d bytes, want index %d and %d bytes", i+1, e.Index, len(e.Data), i+1, mibEntry)
+		}
+	}
+}
+
 // The metrics come from the right elements, in milliseconds, and a call that did not
-// sync, or no calls, is an error.
+// sync, no calls, or counts that do not match the times, are an error.
 func TestSaveSyncMetrics(t *testing.T) {
 	took := make([]time.Duration, 200)
 	syncs := make([]int64, 200)
@@ -192,10 +250,11 @@ func TestSaveSyncMetrics(t *testing.T) {
 	}
 }
 
-// The benchmark itself runs, on every test run, for 20 calls (so that it adds little
-// load to the other tests), and reports each metric: at least one sync per call and a
-// slowest time above zero. A benchmark that fails shows here only as one that did not
-// run: testing.Benchmark drops its output.
+// Both benchmarks run, on every test run, for 20 calls each (so that they add little
+// load to the other tests), and report each metric: the bytes of entry data per call
+// of their size, at least one sync per call, and a slowest time above zero. A benchmark
+// that fails shows here only as one that did not run: testing.Benchmark drops its
+// output.
 func TestBenchmarkSaveSyncRuns(t *testing.T) {
 	f := flag.Lookup("test.benchtime")
 	old := f.Value.String()
@@ -203,17 +262,29 @@ func TestBenchmarkSaveSyncRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.Value.Set(old) })
-	r := testing.Benchmark(BenchmarkSaveSync)
-	if r.N != 20 {
-		t.Fatalf("the benchmark ran %d calls, want 20 (0: it failed): %+v", r.N, r)
-	}
-	for _, unit := range saveSyncUnits {
-		if _, ok := r.Extra[unit]; !ok {
-			t.Errorf("the benchmark did not report %s: %v", unit, r.Extra)
+	for _, c := range []struct {
+		name  string
+		bench func(*testing.B)
+		bytes int64
+	}{{"BenchmarkSaveSync", BenchmarkSaveSync, smallEntry}, {"BenchmarkSaveSyncMiB", BenchmarkSaveSyncMiB, 1 << 20}} {
+		r := testing.Benchmark(c.bench)
+		if r.N != 20 {
+			t.Fatalf("%s ran %d calls, want 20 (0: it failed): %+v", c.name, r.N, r)
 		}
-	}
-	if r.Extra["syncs/op"] < 1 || !(r.Extra["max-ms"] > 0) {
-		t.Errorf("the benchmark reported %v syncs per call and a slowest call of %v ms over %d calls", r.Extra["syncs/op"], r.Extra["max-ms"], r.N)
+		if r.Bytes != c.bytes {
+			t.Errorf("%s saved %d bytes of entry data per call, want %d", c.name, r.Bytes, c.bytes)
+		}
+		for _, unit := range saveSyncUnits {
+			if _, ok := r.Extra[unit]; !ok {
+				t.Errorf("%s did not report %s: %v", c.name, unit, r.Extra)
+			}
+		}
+		if r.Extra["syncs/op"] < 1 {
+			t.Errorf("%s reported %v syncs per call over %d calls", c.name, r.Extra["syncs/op"], r.N)
+		}
+		if !(r.Extra["max-ms"] > 0) {
+			t.Errorf("%s reported a slowest call of %v ms over %d calls", c.name, r.Extra["max-ms"], r.N)
+		}
 	}
 }
 

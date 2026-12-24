@@ -9,43 +9,53 @@ main, so the benchmark comes first, on its own.
 ## What it measures
 
 `BenchmarkSaveSync` (internal/raftnode/wal) opens a new log and times n calls of
-`SaveAll`, each of one 200-byte entry and the hard state. That is the call a replica makes
-for each Ready (internal/raftnode's storage), and for one small entry it writes one frame
-and syncs it once. The benchmark reports the median, the 99th percentile and the
-slowest call in milliseconds, and the file syncs per call (Go's ns/op, the mean, comes
-with them, and is not checked). A wrapper around the real file system counts each call's file syncs, and
+`SaveAll`, each of one 200-byte entry and the hard state. That is the call a replica
+makes for each Ready (internal/raftnode's storage), and for one small entry it writes
+one frame and syncs it once. `BenchmarkSaveSyncMiB` does the same for a Ready of 1 MiB
+of entries (4,096 of 256 bytes), the most a follower gets in one message beyond its
+first entry (`maxSizePerMsg` in internal/raftnode); it is still one frame. Each reports
+the median, the 99th percentile and the slowest call in milliseconds, and the file
+syncs per call (Go's ns/op, the mean, and the bytes per second come with them, and are
+not checked). A wrapper around the real file system counts each call's file syncs, and
 the benchmark fails if any call did not sync.
 
 What it leaves out:
 
-- A Ready with several entries writes a larger frame, and one with more than a frame holds
-  is saved in several frames, each synced: both take longer. 200 bytes is a small
-  assignment command, not the largest. For a Ready of k frames, the rule should count k
-  of the slowest calls in a row.
+- A Ready larger than a frame holds is saved in several frames, each synced, and costs
+  more than one call here. A replica's Readys stay near or under 1 MiB unless one entry
+  is larger, and the largest entry the log takes (64 MiB) is not measured.
 - A new segment, started once the current one reaches 64 MiB, costs a file creation and
-  more syncs. 2,000 calls of about 250 bytes write well under 1 MiB, so no run here starts
-  one: the slowest call measured is not a segment's start.
+  more syncs. 2,000 calls of about 250 bytes write well under 1 MiB, so no run of the
+  small benchmark starts one; 200 calls of 1 MiB start about three, so its slowest call
+  may be a segment's start.
+- Each run is one log on a disk nothing else is writing to. Three replicas on one disk,
+  or a disk shared with other work, sync more slowly, and that is not measured here.
 
 The log goes in the benchmark's temporary directory, so `TMPDIR` must be on the disk
 being measured, not a tmpfs:
 
-    TMPDIR=<a directory on that disk> go test -run '^$' -bench BenchmarkSaveSync \
+    TMPDIR=<a directory on that disk> go test -run '^$' -bench 'BenchmarkSaveSync$' \
         -benchtime 2000x -count 5 ./internal/raftnode/wal
+    TMPDIR=<a directory on that disk> go test -run '^$' -bench 'BenchmarkSaveSyncMiB$' \
+        -benchtime 200x -count 5 ./internal/raftnode/wal
 
-The quantiles are the element at index q times n, rounded down, of the sorted times: the
-99th percentile of 100 calls is the slowest of them.
+The quantiles are the element at index q times n, rounded down, of the sorted times, or
+the last element if that index is past the end: the 99th percentile of 100 calls is the
+slowest of them.
 
 ## How it is checked
 
 - `TestSaveSyncTimesSyncEachSave` runs the timed loop with each sync made 2 ms slower: one
   sorted time per call, each at least 2 ms (so the sync is inside the time), and at least
   one sync per call.
+- `TestSaveSyncTimesSaveEveryEntry` runs the 1 MiB loop for three calls and reopens the
+  log: it holds every entry, with its index and size, and each call synced once.
 - `TestSaveSyncMetrics` checks the metrics on known times (1 to 200 ms): the median, the
   99th percentile and the slowest, in milliseconds, the syncs per call, and an error for
   a call without a sync, for no calls, or for counts that do not match the times.
-- `TestBenchmarkSaveSyncRuns` runs the benchmark itself in every test run, CI's included,
-  for 20 calls, and checks that it reports every metric.
-- `TestQuantile` checks the quantile's index.
+- `TestBenchmarkSaveSyncRuns` runs both benchmarks in every test run, CI's included, for
+  20 calls each, and checks that each reports every metric and its bytes per call.
+- `TestQuantile` checks the quantile's index, and that it stops at the last element.
 
 The AI tool planted a fault for each check and ran them; the pull request names the run.
 Those runs check the tests; they are not measurements, and I quote no number from them.
