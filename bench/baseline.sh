@@ -194,6 +194,15 @@ if [ ${#only[@]} -gt 0 ]; then
   echo "baseline.sh: done with the settings asked for; results stay in $results"
   exit 0
 fi
+# Nothing that goes into the repo may name the local evidence folder. A failed-run file
+# written before they named their log relative to it would, so it is refused here, before
+# the repo's copy is touched.
+for label in "${labels[@]}"; do
+  if grep -rqF -- "$base" "$results/$label"; then
+    echo "baseline.sh: a file of $label in the staging folder names the local evidence folder; nothing copied into the repo (fix that file first)" >&2
+    exit 1
+  fi
+done
 # Only this matrix's settings: a folder left in the staging area by an older matrix stays out.
 rm -rf "$root/bench/results/phase0"
 mkdir -p "$root/bench/results/phase0"
