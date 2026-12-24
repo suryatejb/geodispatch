@@ -138,8 +138,10 @@ run_one() { # run_one <label> <run> <server cpus> <indexd flags> <loadgen flags.
     bash tools/loadtest.sh "$label-run$n" "${flags[@]}" > "$evidence/$label/run$n.txt" 2>&1 || status=$?
   json=("$tmp"/loadgen-*.json)
   if [ ${#json[@]} = 0 ]; then
-    # Recorded, with its commit, and counted as an invalid run; runs are not retried.
-    printf '%s\nno result, exit status %s; see %s\n' "$head" "$status" "$evidence/$label/run$n.txt" > "$out.failed"
+    # Recorded, with its commit, and counted as an invalid run; runs are not retried. The
+    # file is copied into the repo, so its log is named relative to the evidence folder,
+    # never by a local path.
+    printf '%s\nno result, exit status %s; see %s in the evidence folder\n' "$head" "$status" "${evidence#"$base"/}/$label/run$n.txt" > "$out.failed"
     echo "baseline.sh: $label run $n left no result (exit $status); recorded as failed" >&2
   elif ! python3 bench/runcheck.py "${json[0]}" "$cpus" "$sflags" "${flags[@]}" > /dev/null; then
     # Built from a changed tree, or run with other settings: keep it as evidence only.
@@ -192,6 +194,15 @@ if [ ${#only[@]} -gt 0 ]; then
   echo "baseline.sh: done with the settings asked for; results stay in $results"
   exit 0
 fi
+# Nothing that goes into the repo may name the local evidence folder. A failed-run file in
+# the older format, which named its log by its absolute path, would; so it is refused
+# here, before the repo's copy is touched.
+for label in "${labels[@]}"; do
+  if grep -rqF -- "$base" "$results/$label"; then
+    echo "baseline.sh: a file of $label in the staging folder names the local evidence folder; nothing copied into the repo (rewrite its second line to name the log as <date>/baseline/<setting>/runN.txt in the evidence folder; do not delete it, or the run would be made again)" >&2
+    exit 1
+  fi
+done
 # Only this matrix's settings: a folder left in the staging area by an older matrix stays out.
 rm -rf "$root/bench/results/phase0"
 mkdir -p "$root/bench/results/phase0"
