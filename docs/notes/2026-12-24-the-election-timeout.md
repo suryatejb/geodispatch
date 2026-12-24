@@ -14,7 +14,7 @@ leader change, or a term change, in tests that change neither. The runs are list
 
 A scratch experiment the AI tool ran on my laptop, never committed, delayed one leader's file syncs in
 a 3-replica test cluster at the production timeout of 10 ticks of the 10 ms test tick
-(`evidence/2026-12-23/slowsync-experiment-c185dd1-20261223T2249Z`: WSL 2, 4 CPUs
+(`evidence/2026-12-23/slowsync-experiment-c185dd1-20261223T2249Z`: WSL 2, 4 of its 16 CPUs
 (`taskset -c 6-9`), the race detector, 5 runs per delay). The term changed in 0 of 5
 runs at 0, 20 and 50 ms, in 3 of 5 at 100 ms, and in 5 of 5 at 150 and 250 ms. A leader
 sends nothing while it syncs its log (each message waits for the sync of the Ready that
@@ -46,6 +46,9 @@ wait, a slow sync or a stalled process; it is not shown to be what fixes that fa
   the term, PreVote), keep the production 10 ticks (`productionTimeout`), and each checks
   that it does: what they check is when an election timeout fires. Every other test uses
   50, those that need a leader change too: they wait for one, and it takes longer now.
+  `TestMessagesFollowTheLog` checks that a replica grants votes only once they are
+  durable; at 50 ticks it sees mostly the first election's votes, and it now fails if it
+  sees none. Whether it should run at the production timeout instead is my call.
 - The `cmd/assignd` tests start their replicas with 50 ticks of their 20 ms tick (a
   follower waits 980 ms to 1.98 s), as answer 4 asks of every test cluster. A test about
   elections there gives `-election-ticks` again, and the last value wins: #21's failure
@@ -84,15 +87,37 @@ wait, a slow sync or a stalled process; it is not shown to be what fixes that fa
 A follower's shortest wait, (`ElectionTicks`-1) times `Tick`, must be at least twice the
 slowest log write and sync seen where the replicas run. The AI tool chose the factor of
 two: one sync longer than the wait starts an election, and the margin is for what the
-samples below can miss.
+measurements and samples below can miss.
 
-The samples are not a measurement from main. They are lines that #21's code (not yet on
-main) writes for a sync longer than the tick, at most once a second, so a slower sync
-between two lines is not ruled out. They come from three of #21's CI runs, in the
-"Tests (race detector)" job, on the runner the CI workflow names (`runs-on:
-ubuntu-24.04`); the runner's size was not recorded. A sample is one replica's line at one
-time; a line printed again in the same log (the same replica, time and value) is counted
-once. A script the AI tool ran extracted them from the saved CI logs; every line is in
+The measurement, from main: `BenchmarkSaveSync` and `BenchmarkSaveSyncMiB`
+([a log sync benchmark](2026-12-24-a-log-sync-benchmark.md), #45), which time the log
+save a replica makes for a Ready of one small entry and of about 1 MiB. The AI tool ran
+them on my laptop on main's commit 23451aa, five runs of each (2,000 and 200 calls),
+first with two CPUs idle and then with four busy loops on the same two CPUs
+(`evidence/2026-12-24/syncbench-23451aa-20261224T0742Z`). The machine: a 13th-generation
+Intel Core i7-13620H laptop, WSL 2 with 16 CPUs and about 6.9 GB of memory, the log on WSL's
+ext4 virtual disk, on the laptop's NVMe SSD; the benchmark pinned to two CPUs, without
+the race detector. Every call synced once.
+
+| Ready | CPUs | Median, per run | Slowest, of all five runs |
+|---|---|---|---|
+| one 200-byte entry | idle | 0.64 to 0.72 ms | 12.10 ms |
+| about 1 MiB | idle | 3.53 to 3.93 ms | 14.26 ms |
+| one 200-byte entry | busy | 0.58 to 0.65 ms | 25.88 ms |
+| about 1 MiB | busy | 9.5 to 10.6 ms | 44.87 ms |
+
+The slowest on my laptop is 44.87 ms, so there the shortest wait must be at least
+90 ms. The benchmark leaves out what its notes list: a Ready larger than 1 MiB, a
+snapshot and its compaction, and a disk shared by three replicas.
+
+The CI runner is slower, and I have no benchmark run there: CI runs the benchmark only
+as a test, for 20 calls, and does not keep its times. What I have from CI are samples: lines that #21's code (not yet on main) writes for a sync longer than
+the tick, at most once a second, so a slower sync between two lines is not ruled out.
+They come from three of #21's CI runs, in the "Tests (race detector)" job, on the
+runner the CI workflow names (`runs-on: ubuntu-24.04`); the runner's size was not
+recorded. A sample is one replica's line at one time; a line printed again in the same
+log (the same replica, time and value) is counted once. A script the AI tool ran
+extracted them from the saved CI logs; every line is in
 `evidence/2026-12-24/ci-sync-samples-20261224T0618Z`. The extract records each line's
 tick, not its test: a 20 ms tick is a `cmd/assignd` replica process, which every
 `cmd/assignd` test starts, and a 10 ms tick is a raftnode test.
@@ -103,27 +128,20 @@ tick, not its test: a 20 ms tick is a `cmd/assignd` replica process, which every
 | 51410154257 | 20 ms (cmd/assignd replicas) | 5 | 22 to 49 ms | 49 ms, replica 1 |
 | 51418447226 (f864da3) | 10 ms (raftnode tests, 3 lines) and 20 ms (cmd/assignd replicas, 94 lines) | 97 | 20 to 203 ms | 203 ms, replica 3, at the 20 ms tick |
 
-The slowest is 203 ms, so the shortest wait must be at least 406 ms:
+The slowest seen on CI is 203 ms, so there the shortest wait must be at least 406 ms:
 
-| Who | Timeout | Shortest wait | Against 406 ms |
-|---|---|---|---|
-| assignd, by default | 10 ticks of 100 ms | 900 ms | meets it, at about 4.4 times the slowest sync |
-| raftnode tests not about elections | 50 ticks of 10 ms | 490 ms | meets it, at about 2.4 times |
-| cmd/assignd tests | 50 ticks of 20 ms | 980 ms | meets it, at about 4.8 times |
-| raftnode tests about elections | 10 ticks of 10 ms | 90 ms | does not: they can still see an unplanned election on a slow runner |
+| Who | Timeout | Shortest wait | Against 90 ms (laptop) | Against 406 ms (CI) |
+|---|---|---|---|---|
+| assignd, by default | 10 ticks of 100 ms | 900 ms | meets it, at about 20 times the slowest sync | meets it, at about 4.4 times |
+| raftnode tests not about elections | 50 ticks of 10 ms | 490 ms | meets it | meets it, at about 2.4 times |
+| cmd/assignd tests | 50 ticks of 20 ms | 980 ms | meets it | meets it, at about 4.8 times |
+| raftnode tests about elections | 10 ticks of 10 ms | 90 ms | just meets it (89.7 ms needed) | does not: they can still see an unplanned election on a slow runner |
 
 So the production default of 10 ticks stays: at assignd's 100 ms tick it meets the rule
-against the slowest sync seen, on the CI runner with the race detector, a slow case.
-
-This justification is provisional: the samples are not a measurement from main. The
-benchmark that measures the sync, `BenchmarkSaveSync`, is in its own pull request (#45),
-so that it is run from main. It was to merge first, but its CI run failed with an
-unplanned election in an `internal/raftnode` test (`TestReplicasAgree`, run 51529684148;
-the problem of issue #42, which this change addresses), so this change merges first.
-Once #45 is on main, the AI tool runs it on my laptop and adds the numbers here, with the
-machine and the disk. If they break the rule, the default is changed in its own pull
-request. The AWS disks are measured when the replicas first run on AWS, where the
-timeout may need to change (anticipated, not yet encountered).
+on my laptop by a wide margin, and against the slowest sync seen on the CI runner with
+the race detector, a slow case. The disks the replicas get on AWS are measured with the
+same benchmark when the replicas first run there, where the timeout may need to change
+(anticipated, not yet encountered).
 
 ### Not fixed
 

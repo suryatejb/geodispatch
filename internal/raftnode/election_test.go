@@ -3,6 +3,7 @@ package raftnode
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,15 +19,16 @@ import (
 // syncs sleep instead of syncing (slowFS with on set), so each takes 220 ms whatever the
 // disk does. They are slow only on the leader, and only once it leads, as in a scratch
 // experiment of 2026-12-23 in which the production timeout's 10 ticks lost the
-// leadership at syncs of 100 ms in 3 of 5 runs and at 150 ms in 5 of 5. With that
+// leadership at syncs of 100 ms in 3 of 5 runs and at 150 ms in 5 of 5 (WSL 2, 4 of 16 CPUs,
+// the race detector; the notes give the evidence). With that
 // timeout a follower waits at most 19 ticks, under 190 ms here, less than one slowed
 // sync, so this test fails (the planted fault short-timeout-slow-syncs). The term and
 // the leader of every replica are checked after each update, so a follower that left
 // the leader, even only for a pre-vote it lost, is seen if it has not yet come back; a
 // failure says whether a replica has a new term (an election started) or not. Each
 // update makes two slowed syncs on the leader, in two Readys: the entry's Save, then
-// the Save of the hard state once the entry commits (the log gives the count per
-// update; a run of 2026-12-24 gave 2.00). The leader sends each Ready's messages after
+// the Save of the hard state once the entry commits (the test logs the count per
+// update, with -v). The leader sends each Ready's messages after
 // its sync, so its silence is one sync; were no message to go out between the two, it
 // would be 440 ms, still under the 490 ms.
 func TestSlowSyncsStartNoElection(t *testing.T) {
@@ -47,7 +49,10 @@ func TestSlowSyncsStartNoElection(t *testing.T) {
 	// or its term, or has a new term.
 	read := func() (all []string, changed, newTerm bool) {
 		for _, id := range c.ids {
-			s, _ := c.nodes[id].Status()
+			s, ok := c.nodes[id].Status()
+			if !ok {
+				t.Fatalf("replica %d stopped: %v", id, c.nodes[id].Err())
+			}
 			all = append(all, fmt.Sprintf("replica %d: term %d, leader %d", id, s.Term, s.Lead))
 			changed = changed || s.Term != before.Term || s.Lead != lead
 			newTerm = newTerm || s.Term > before.Term
@@ -119,5 +124,20 @@ func requireProductionTimeout(t *testing.T, c *cluster) {
 		if got := c.nodes[id].cfg.ElectionTicks; got != DefaultElectionTicks {
 			t.Fatalf("a test about elections runs replica %d at ElectionTicks %d, not the production %d (productionTimeout)", id, got, DefaultElectionTicks)
 		}
+	}
+}
+
+// The shortest timeout Config allows, 2 ticks (one more than the heartbeat's), is
+// accepted: a group of one starts with it and leads.
+func TestStartAcceptsTwoElectionTicks(t *testing.T) {
+	dir := t.TempDir()
+	n, err := Start(Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
+		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: 2, ExpireEvery: never})
+	if err != nil {
+		t.Fatalf("ElectionTicks 2, the documented minimum, was refused: %v", err)
+	}
+	waitFor(t, func() bool { s, _ := n.Status(); return s.IsLeader })
+	if err := n.Stop(); err != nil {
+		t.Fatal(err)
 	}
 }
