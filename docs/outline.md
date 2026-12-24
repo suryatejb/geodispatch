@@ -338,7 +338,7 @@ saved.
 |---|---|
 | `README.md` | For a reader who glances: one-line pitch, tech stack, CI badge, 4–5 highlights with where each ran, one image, architecture, a results table, limitations, links |
 | `docs/results.md` | One section per phase: what was built, how it was measured, the numbers, images with captions, and a "results at a glance" table at the top |
-| `docs/engineering-notes.md` | The dated working notebook: measurements, experiments, dead ends and how each number was produced |
+| `docs/notes/` | The dated working notebook, one file per entry, named by date: measurements, experiments, dead ends and how each number was produced. `docs/engineering-notes.md` points to it |
 | `docs/lessons-learned.md` | Each problem or decision in a fixed format (below), with a contents list grouped by phase and a "what I'd do next" list |
 | `docs/decisions.md` | Every decision in section 6, with what was measured afterwards and whether it held |
 | `docs/fault-report.md` | The Jepsen-style report: faults injected, histories checked, bugs found (each with its seed), and what it does not prove |
