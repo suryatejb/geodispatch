@@ -186,6 +186,7 @@ func TestSaveSyncMetrics(t *testing.T) {
 	if _, err := saveSyncMetrics(nil, nil); err == nil {
 		t.Error("no calls were accepted")
 	}
+	syncs[41] = 1 // so that only the lengths differ below
 	if _, err := saveSyncMetrics(took, syncs[1:]); err == nil {
 		t.Error("200 times with 199 sync counts were accepted")
 	}
