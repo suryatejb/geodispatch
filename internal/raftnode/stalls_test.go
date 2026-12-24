@@ -2,6 +2,8 @@ package raftnode
 
 import (
 	"context"
+	"fmt"
+	"regexp"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +18,7 @@ import (
 // and each follower's longest gap between two of its messages are at least about that.
 // (A message is timed as it is handed to the follower, and those sent just before the
 // sync may be handed a little late, hence the 300 ms checked.) At the test clusters'
-// 50 ticks, a follower waits at least 480 ms, so the leader keeps its leadership; the
+// 50 ticks, a follower waits at least 1.44 s, so the leader keeps its leadership; the
 // update's outcome is not what the test checks.
 func TestStallsAreRecorded(t *testing.T) {
 	const delay, least = 400 * time.Millisecond, 300 * time.Millisecond
@@ -46,6 +48,22 @@ func TestStallsAreRecorded(t *testing.T) {
 		if got := c.nodes[id].Stalls().From[lead]; got < least {
 			t.Errorf("replica %d's longest gap between two messages from the leader %d is %v, under %v, with the leader silent for a %v sync", id, lead, got, least, delay)
 		}
+	}
+}
+
+// A test cluster reports its stalls as it ends, as a report line with its timing.
+func TestTheClusterReportsItsStalls(t *testing.T) {
+	var lines []string
+	t.Run("cluster", func(t *testing.T) {
+		c := newCluster(t, 21, assign.DefaultConfig, never, func(c *cluster) {
+			c.logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+		})
+		c.propose(c.leader(), update("first"))
+		c.settle(1)
+	}) // its cleanup, which reports, has run
+	want := regexp.MustCompile(`^report: stalls: the longest gap between two ticks [0-9.]+m?s \(replica [123]\), between two messages [0-9.]+m?s \(from replica [123] to [123]\); the tick is 30ms, ElectionTicks 50$`)
+	if len(lines) != 1 || !want.MatchString(lines[0]) {
+		t.Fatalf("the cluster reported %q, want one line like %v", lines, want)
 	}
 }
 

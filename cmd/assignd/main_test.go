@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,6 +61,9 @@ type replica struct {
 	out                *syncBuffer
 	exited             chan struct{}
 	exitErr            error
+	// report, if set, takes the replica's stalls line (start's cleanup) in place of the
+	// test's log (for the test of the report itself).
+	report func(format string, args ...any)
 }
 
 type syncBuffer struct {
@@ -152,16 +156,18 @@ func tmpfsDir(t *testing.T) string {
 	return d
 }
 
-// start runs the replica, for at most a minute; the test's cleanup kills it if it is
-// still running. Its election timeout is 50 ticks (a follower waits about 960 ms to 1.98 s at
-// the 20 ms tick), as the test clusters' in internal/raftnode, so that a leader slowed by
-// its syncs on the CI runner keeps its leadership; a test about elections gives
-// "-election-ticks" again in extra, and the last value wins.
+// start runs the replica, for at most a minute; the test's cleanup stops it if it is
+// still running. Its election timeout is 50 ticks of a 30 ms tick (a follower waits about
+// 1.44 to 2.97 s), as the test clusters' in internal/raftnode, so that neither a leader
+// slowed by its syncs on the CI runner nor the worst stall seen there (680 ms, #42)
+// ends a leadership: the rule is a shortest wait of at least twice each
+// (internal/raftnode's worstStall). A test about elections gives "-election-ticks" and
+// "-tick" again in extra, and the last value wins.
 func (r *replica) start(t *testing.T, extra ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	args := append([]string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
-		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms", "-election-ticks", "50"}, extra...)
+		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", testReplicaTick.String(), "-expire-every", "200ms", "-election-ticks", fmt.Sprint(testReplicaElectionTicks)}, extra...)
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
 	if r.cwd == "" {
 		r.cwd = t.TempDir() // so that a relative path stays out of the source tree
@@ -196,9 +202,13 @@ func (r *replica) start(t *testing.T, extra ...string) {
 			_ = cmd.Process.Kill()
 			<-exited
 		}
+		report := t.Logf
+		if r.report != nil {
+			report = r.report
+		}
 		for _, l := range strings.Split(out.String(), "\n") {
 			if rest, ok := strings.CutPrefix(l, "assignd: stalls: "); ok {
-				t.Logf("report: stalls: replica %d: %s; the tick is %s, election ticks %s", r.id, rest, lastFlag(args, "-tick"), lastFlag(args, "-election-ticks"))
+				report("report: stalls: replica %d: %s; the tick is %s, election ticks %s", r.id, rest, lastFlag(args, "-tick"), lastFlag(args, "-election-ticks"))
 			}
 		}
 	})
@@ -362,6 +372,27 @@ func TestThreeReplicas(t *testing.T) {
 		if !strings.Contains(out, "assignd: stalls: the longest gap between two ticks ") || !strings.Contains(out, "; between two messages from replica ") {
 			t.Fatalf("replica %d stopped by a signal printed no stalls, or no message gap; output:\n%s", r.id, out)
 		}
+	}
+}
+
+// A test replica still running as its test ends is stopped by a signal, and its stalls
+// are reported, with its timing.
+func TestATestReplicaReportsItsStalls(t *testing.T) {
+	var lines []string
+	t.Run("replica", func(t *testing.T) {
+		r := group(t, 1)[0]
+		r.report = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+		r.start(t, "-new")
+		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(r.out.String(), "assignd: id="); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the replica did not start within 10 s; output:\n%s", r.out)
+			}
+		}
+		time.Sleep(3 * testReplicaTick) // a few ticks, so that there is a gap between two
+	}) // its cleanup, which stops it and reports, has run
+	want := regexp.MustCompile(`^report: stalls: replica 1: the longest gap between two ticks [0-9.]+m?s; the tick is 30ms, election ticks 50$`)
+	if len(lines) != 1 || !want.MatchString(lines[0]) {
+		t.Fatalf("the replica reported %q, want one line like %v", lines, want)
 	}
 }
 
@@ -729,9 +760,21 @@ func TestReplicaPortsAreTakenBackWhenTheTestEnds(t *testing.T) {
 	}
 }
 
-// The test replicas run at 50 ticks (replica.start), not the production 10, as the
-// tests that are not about elections must: a replica says its timeout as it starts.
+// The test replicas' timing (replica.start). worstStall is internal/raftnode's: the
+// worst stall seen on the CI runner (#42), which the timing must withstand twice over.
+const (
+	testReplicaTick          = 30 * time.Millisecond
+	testReplicaElectionTicks = 50
+	worstStall               = 680 * time.Millisecond
+)
+
+// The test replicas run at 50 ticks of 30 ms (replica.start), not the production 10, as
+// the tests that are not about elections must: a replica says its timing as it starts.
+// A follower's shortest wait, about ElectionTicks-2 ticks, is at least twice worstStall.
 func TestTestReplicasRunAtFiftyTicks(t *testing.T) {
+	if wait := (testReplicaElectionTicks - 2) * testReplicaTick; wait < 2*worstStall {
+		t.Fatalf("the test replicas' shortest wait, %v, is under twice the worst stall seen on CI (%v)", wait, worstStall)
+	}
 	r := group(t, 1)[0]
 	r.start(t, "-new")
 	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(r.out.String(), "assignd: id="); time.Sleep(20 * time.Millisecond) {
@@ -739,7 +782,7 @@ func TestTestReplicasRunAtFiftyTicks(t *testing.T) {
 			t.Fatalf("the replica did not start within 10 s; output:\n%s", r.out)
 		}
 	}
-	if !strings.Contains(r.out.String(), " tick=20ms election-ticks=50\n") {
+	if !strings.Contains(r.out.String(), " tick=30ms election-ticks=50\n") {
 		t.Fatalf("a test replica does not run at the test tick and 50 ticks; output:\n%s", r.out)
 	}
 }
