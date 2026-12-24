@@ -51,11 +51,19 @@ type Config struct {
 	FS               wal.FS // the log's file system: wal.OS{}
 	Rules            assign.Config
 	Transport        Transport
-	// Tick is Raft's clock tick: a follower starts an election after 10 to 20 ticks
-	// without hearing from a leader, and the leader sends a heartbeat each tick.
-	// ExpireEvery is how often the leader proposes an Expire command.
+	// Tick is Raft's clock tick: the leader sends a heartbeat each tick. ExpireEvery is
+	// how often the leader proposes an Expire command.
 	Tick, ExpireEvery time.Duration
-	Now               func() time.Time // the clock commands are dated with; nil: time.Now
+	// ElectionTicks is the election timeout, in ticks (etcd Raft's ElectionTick): a
+	// follower that hears nothing from a leader for a random number of ticks between
+	// ElectionTicks and twice it starts an election, and a leader that hears from no
+	// majority for ElectionTicks steps down (CheckQuorum). It is needed, and at least
+	// 2; DefaultElectionTicks is the one to use unless there is a reason. A leader sends
+	// nothing while its log syncs, and one whose sync outlasts the timeout loses its
+	// leadership: the timeout's shortest wait, ElectionTicks times Tick, should be at
+	// least twice the slowest log write and sync measured where the replicas run.
+	ElectionTicks int
+	Now           func() time.Time // the clock commands are dated with; nil: time.Now
 	// ProposeTimeout bounds a proposal whose context has no deadline; 0: 10 s.
 	ProposeTimeout time.Duration
 	// SnapshotEvery is how many Raft entries the replica applies between snapshots of
@@ -76,6 +84,10 @@ type Config struct {
 	// loop, so it must not block.
 	OnSnapshot func(took time.Duration, bytes int)
 }
+
+// DefaultElectionTicks is the election timeout replicas run with: 10 ticks, so 1 to 2 s
+// at assignd's tick of 100 ms. The notes say what it was chosen from.
+const DefaultElectionTicks = 10
 
 // ErrStopped is returned for a proposal to a replica that has stopped.
 var ErrStopped = errors.New("raftnode: the replica has stopped")
@@ -269,7 +281,7 @@ func Start(cfg Config) (*Node, error) {
 		cs = md.GetConfState()
 	}
 	rn, err := raft.NewRawNode(&raft.Config{
-		ID: cfg.ID, ElectionTick: 10, HeartbeatTick: 1, Storage: st, Applied: md.GetIndex(),
+		ID: cfg.ID, ElectionTick: cfg.ElectionTicks, HeartbeatTick: 1, Storage: st, Applied: md.GetIndex(),
 		MaxSizePerMsg: maxSizePerMsg, MaxInflightMsgs: 256, CheckQuorum: true, PreVote: true,
 		Logger: &raft.DefaultLogger{Logger: cfg.RaftLog},
 	})
@@ -296,6 +308,10 @@ func Start(cfg Config) (*Node, error) {
 func (cfg Config) check() error {
 	if cfg.Tick <= 0 || cfg.ExpireEvery <= 0 || cfg.Transport == nil || cfg.FS == nil || cfg.ID == 0 {
 		return fmt.Errorf("%w: ID, Tick, ExpireEvery, Transport and FS are needed", ErrBadConfig)
+	}
+	if cfg.ElectionTicks < 2 { // more than the heartbeat's one tick, as etcd Raft needs
+		return fmt.Errorf("%w: ElectionTicks is %d; it is needed, and at least 2 (DefaultElectionTicks is %d)",
+			ErrBadConfig, cfg.ElectionTicks, DefaultElectionTicks)
 	}
 	seen := map[uint64]bool{}
 	for _, id := range cfg.Peers {

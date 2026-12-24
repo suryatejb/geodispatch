@@ -43,6 +43,22 @@ func (f transportFunc) Send(m []*pb.Message) { f(m) }
 // directories, over a MemNet behind a Faults. Times are kept short: a tick of 10 ms.
 const testTick = 10 * time.Millisecond
 
+// testElectionTicks is the election timeout of every test replica but those of the
+// tests about elections (productionTimeout): 50 ticks, 500 ms to 1 s at the test tick.
+// The rule (Config.ElectionTicks) is a shortest wait of at least twice the slowest log
+// write and sync measured where the replicas run: 203 ms on the CI runner (the notes
+// give the sources), so at least 406 ms. The production timeout's 10 ticks are 100 ms
+// here, under that sync: a leader slowed by its syncs that long loses its leadership,
+// and a test that is not about elections fails for it (TestSlowSyncsStartNoElection
+// shows both).
+const testElectionTicks = 50
+
+// productionTimeout gives a cluster's replicas the production election timeout,
+// DefaultElectionTicks, for the tests about elections: what they check is when an
+// election timeout fires (a leader's step-down, a pre-vote), and they keep the timeout
+// replicas run with.
+func productionTimeout(c *cluster) { c.electionTicks = DefaultElectionTicks }
+
 type cluster struct {
 	t      *testing.T
 	ids    []uint64
@@ -50,9 +66,12 @@ type cluster struct {
 	faults *Faults
 	rules  assign.Config
 	expire time.Duration
-	nodes  map[uint64]*Node
-	dirs   map[uint64]string
-	fs     map[uint64]wal.FS
+	// electionTicks is the replicas' ElectionTicks: testElectionTicks, or the
+	// production timeout (productionTimeout).
+	electionTicks int
+	nodes         map[uint64]*Node
+	dirs          map[uint64]string
+	fs            map[uint64]wal.FS
 
 	proposeTimeout time.Duration // for replicas started from now on; 0: the default
 	// snapshotEvery and keepEntries are the replicas' SnapshotEvery and KeepEntries;
@@ -64,9 +83,9 @@ type cluster struct {
 // newCluster starts three new replicas. expire is how often the leader proposes an
 // Expire command; tests that compare the machines at the end set it long, so that the
 // replicas stop at the same command.
-func newCluster(t *testing.T, seed uint64, rules assign.Config, expire time.Duration) *cluster {
+func newCluster(t *testing.T, seed uint64, rules assign.Config, expire time.Duration, opts ...func(*cluster)) *cluster {
 	t.Helper()
-	return newClusterOn(t, seed, rules, expire, func(uint64) wal.FS { return wal.OS{} })
+	return newClusterOn(t, seed, rules, expire, func(uint64) wal.FS { return wal.OS{} }, opts...)
 }
 
 // newClusterOn is newCluster with each replica's log on the file system fs gives.
@@ -74,7 +93,7 @@ func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Du
 	t.Helper()
 	net := NewMemNet()
 	c := &cluster{t: t, ids: []uint64{1, 2, 3}, net: net, faults: NewFaults(net, seed), rules: rules, expire: expire,
-		nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}}
+		electionTicks: testElectionTicks, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}}
 	for _, id := range c.ids {
 		c.dirs[id] = t.TempDir()
 		c.fs[id] = fs(id)
@@ -105,7 +124,7 @@ func (c *cluster) config(id uint64, isNew bool) Config {
 	}
 	return Config{ID: id, Peers: c.ids, New: isNew, LogDir: filepath.Join(c.dirs[id], "wal"),
 		StateDir: filepath.Join(c.dirs[id], "state"), FS: c.fs[id], Rules: c.rules, Transport: tr,
-		Tick: testTick, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.t.Logf,
+		Tick: testTick, ElectionTicks: c.electionTicks, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.t.Logf,
 		SnapshotEvery: c.snapshotEvery, KeepEntries: c.keepEntries}
 }
 
@@ -465,7 +484,7 @@ func TestFailedSyncStopsTheReplica(t *testing.T) {
 	failing := map[uint64]*atomic.Bool{1: {}, 2: {}, 3: {}}
 	net := NewMemNet()
 	c := &cluster{t: t, ids: []uint64{1, 2, 3}, net: net, faults: NewFaults(net, 7), rules: assign.DefaultConfig,
-		expire: never, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}}
+		expire: never, electionTicks: testElectionTicks, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}}
 	for _, id := range c.ids {
 		c.dirs[id] = t.TempDir()
 		c.fs[id] = syncFailFS{failing: failing[id]}
@@ -515,7 +534,7 @@ func TestStartRefusals(t *testing.T) {
 	t.Chdir(t.TempDir()) // the relative directories below must not reach the source tree
 	dir := t.TempDir()
 	cfg := Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ExpireEvery: never}
+		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: testElectionTicks, ExpireEvery: never}
 	n, err := Start(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -611,6 +630,9 @@ func TestStartRefusals(t *testing.T) {
 		{"the state dir in the log dir", func(c *Config) { c.StateDir = filepath.Join(c.LogDir, "state") }},
 		{"the log dir in the state dir", func(c *Config) { c.LogDir = filepath.Join(c.StateDir, "wal") }},
 		{"the same dir", func(c *Config) { c.StateDir = c.LogDir }},
+		{"no election timeout", func(c *Config) { c.ElectionTicks = 0 }},
+		{"an election timeout of one tick", func(c *Config) { c.ElectionTicks = 1 }},
+		{"a negative election timeout", func(c *Config) { c.ElectionTicks = -10 }},
 	} {
 		b := cfg
 		bad.edit(&b)
@@ -819,7 +841,8 @@ func TestMessagesFollowTheLog(t *testing.T) {
 		ptrs[id] = &atomic.Pointer[Node]{}
 		dir := t.TempDir()
 		n, err := Start(Config{ID: id, Peers: ids, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: checked{t, ptrs[id], faults, &seen}, Tick: testTick, ExpireEvery: never})
+			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: checked{t, ptrs[id], faults, &seen}, Tick: testTick,
+			ElectionTicks: testElectionTicks, ExpireEvery: never})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -994,7 +1017,7 @@ func TestProposeTimeoutBoundsAWait(t *testing.T) {
 // through the new leader with the same command, it is applied; a first retry that
 // finds it applied already (STALE_SEQ) fails the test.
 func TestCutOffLeaderStepsDown(t *testing.T) {
-	c := newCluster(t, 14, assign.DefaultConfig, never)
+	c := newCluster(t, 14, assign.DefaultConfig, never, productionTimeout)
 	old := c.leader()
 	c.propose(old, update("first"))
 	c.settle(1)
@@ -1038,7 +1061,7 @@ func TestCutOffLeaderStepsDown(t *testing.T) {
 // more on purpose it is refused, and every replica holds the vehicle as one update
 // leaves it.
 func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
-	c := newCluster(t, 15, assign.DefaultConfig, never)
+	c := newCluster(t, 15, assign.DefaultConfig, never, productionTimeout)
 	lead := c.leader()
 	c.propose(lead, update("first"))
 	c.settle(1)
@@ -1580,7 +1603,7 @@ func TestLostSnapshotIsSentAgain(t *testing.T) {
 func TestCutShortNewStartCanBeRedone(t *testing.T) {
 	newConfig := func(dir string) Config {
 		return Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ExpireEvery: never}
+			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: testElectionTicks, ExpireEvery: never}
 	}
 	startAndLead := func(cfg Config) {
 		t.Helper()
