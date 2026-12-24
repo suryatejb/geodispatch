@@ -281,7 +281,7 @@ func run(ctx context.Context, o options) int {
 		go func() { errs <- metricsSrv.Serve(metricsLis) }()
 		metricsAddr = metricsLis.Addr().String()
 	}
-	fmt.Printf("assignd: id=%d raft=%s listen=%s metrics=%s\n", o.id, raftLis.Addr(), apiLis.Addr(), metricsAddr)
+	fmt.Printf("assignd: id=%d raft=%s listen=%s metrics=%s tick=%v election-ticks=%d\n", o.id, raftLis.Addr(), apiLis.Addr(), metricsAddr, o.tick, o.electionTicks)
 
 	status := 0
 	select {

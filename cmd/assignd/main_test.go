@@ -682,3 +682,18 @@ func TestReplicaPortsAreTakenBackWhenTheTestEnds(t *testing.T) {
 		t.Fatalf("port %d is still held after its test ended", port)
 	}
 }
+
+// The test replicas run at 50 ticks (replica.start), not the production 10, as the
+// tests that are not about elections must: a replica says its timeout as it starts.
+func TestTestReplicasRunAtFiftyTicks(t *testing.T) {
+	r := group(t, 1)[0]
+	r.start(t, "-new")
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(r.out.String(), "assignd: id="); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the replica did not start within 10 s; output:\n%s", r.out)
+		}
+	}
+	if !strings.Contains(r.out.String(), " tick=20ms election-ticks=50\n") {
+		t.Fatalf("a test replica does not run at the test tick and 50 ticks; output:\n%s", r.out)
+	}
+}

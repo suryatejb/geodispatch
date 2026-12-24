@@ -22,7 +22,13 @@ import (
 // timeout a follower waits at most 19 ticks, under 190 ms here, less than one slowed
 // sync, so this test fails (the planted fault short-timeout-slow-syncs). The term and
 // the leader of every replica are checked after each update, so a follower that left
-// the leader, even only for a pre-vote it lost, is seen if it has not yet come back.
+// the leader, even only for a pre-vote it lost, is seen if it has not yet come back; a
+// failure says whether a replica has a new term (an election started) or not. Each
+// update makes two slowed syncs on the leader, in two Readys: the entry's Save, then
+// the Save of the hard state once the entry commits (the log gives the count per
+// update; a run of 2026-12-24 gave 2.00). The leader sends each Ready's messages after
+// its sync, so its silence is one sync; were no message to go out between the two, it
+// would be 440 ms, still under the 490 ms.
 func TestSlowSyncsStartNoElection(t *testing.T) {
 	const delay, proposals = 220 * time.Millisecond, 15
 	slow := map[uint64]*atomic.Bool{1: {}, 2: {}, 3: {}}
@@ -37,17 +43,36 @@ func TestSlowSyncsStartNoElection(t *testing.T) {
 	if !before.IsLeader {
 		t.Fatalf("replica %d no longer leads before its syncs are slowed", lead)
 	}
-	same := func(when string) {
-		var all []string
-		changed := false
+	// read gives every replica's term and leader, and whether any has left the leader
+	// or its term, or has a new term.
+	read := func() (all []string, changed, newTerm bool) {
 		for _, id := range c.ids {
 			s, _ := c.nodes[id].Status()
 			all = append(all, fmt.Sprintf("replica %d: term %d, leader %d", id, s.Term, s.Lead))
 			changed = changed || s.Term != before.Term || s.Lead != lead
+			newTerm = newTerm || s.Term > before.Term
 		}
-		if changed {
-			t.Fatalf("%s, with the leader's syncs taking %v (ElectionTicks %d), the term or the leader changed; before: term %d, leader %d; now: %s",
-				when, delay, c.electionTicks, before.Term, lead, strings.Join(all, "; "))
+		return all, changed, newTerm
+	}
+	// fail ends the test, saying whether an election started: it waits up to 2 s for a
+	// new term to show, as a follower that has left the leader campaigns.
+	fail := func(when, what string) {
+		t.Helper()
+		all, _, newTerm := read()
+		for deadline := time.Now().Add(2 * time.Second); !newTerm && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			all, _, newTerm = read()
+		}
+		kind := "no replica has a new term (a lost pre-vote, or a step-down)"
+		if newTerm {
+			kind = "an election started: a replica has a new term"
+		}
+		t.Fatalf("%s, with the leader's syncs taking %v (ElectionTicks %d): %s; %s; before: term %d, leader %d; now: %s",
+			when, delay, c.electionTicks, what, kind, before.Term, lead, strings.Join(all, "; "))
+	}
+	same := func(when string) {
+		t.Helper()
+		if _, changed, _ := read(); changed {
+			fail(when, "the term or the leader changed")
 		}
 	}
 	slow[lead].Store(true)
@@ -57,7 +82,7 @@ func TestSlowSyncsStartNoElection(t *testing.T) {
 		_, err := c.nodes[lead].Propose(ctx, update(fmt.Sprint("v", i)))
 		cancel()
 		if err != nil {
-			t.Fatalf("update %d of %d, the leader's syncs taking %v each: %v (ElectionTicks %d)", i+1, proposals, delay, err, c.electionTicks)
+			fail(fmt.Sprintf("update %d of %d", i+1, proposals), err.Error())
 		}
 		same(fmt.Sprintf("after update %d of %d", i+1, proposals))
 	}
@@ -66,7 +91,11 @@ func TestSlowSyncsStartNoElection(t *testing.T) {
 	if slowSyncs < proposals {
 		t.Fatalf("%d slow syncs for %d updates: the leader's syncs were not slowed", slowSyncs, proposals)
 	}
-	t.Logf("%d updates in %v, with %d slow syncs on the leader, and no election", proposals, took, slowSyncs)
+	// Each update waits for at least one slowed sync of the leader's.
+	if took < proposals*delay {
+		t.Fatalf("%d updates took %v, under %d slowed syncs of %v: the slowed syncs were not in the updates' path", proposals, took, proposals, delay)
+	}
+	t.Logf("%d updates in %v, with %d slow syncs on the leader (%.2f per update), and no election", proposals, took, slowSyncs, float64(slowSyncs)/proposals)
 }
 
 // productionTimeout gives the tests about elections the timeout replicas run with, and
@@ -82,11 +111,13 @@ func TestProductionTimeoutIsTheProductionDefault(t *testing.T) {
 	}
 }
 
-// requireProductionTimeout fails a test about elections that does not run at the
-// production timeout.
+// requireProductionTimeout fails a test about elections whose replicas were not started
+// with the production timeout: it reads each replica's own Config.
 func requireProductionTimeout(t *testing.T, c *cluster) {
 	t.Helper()
-	if c.electionTicks != DefaultElectionTicks {
-		t.Fatalf("a test about elections runs at ElectionTicks %d, not the production %d (productionTimeout)", c.electionTicks, DefaultElectionTicks)
+	for _, id := range c.ids {
+		if got := c.nodes[id].cfg.ElectionTicks; got != DefaultElectionTicks {
+			t.Fatalf("a test about elections runs replica %d at ElectionTicks %d, not the production %d (productionTimeout)", id, got, DefaultElectionTicks)
+		}
 	}
 }

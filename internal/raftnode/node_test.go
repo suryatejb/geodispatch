@@ -50,7 +50,8 @@ const testTick = 10 * time.Millisecond
 // (the notes give the sources), so at least 406 ms. The production timeout's 10 ticks
 // are a wait of 90 to 190 ms here, under that sync: a leader slowed by its syncs that
 // long loses its leadership, and a test that is not about elections fails for it
-// (TestSlowSyncsStartNoElection shows both).
+// (TestSlowSyncsStartNoElection shows the first; its planted fault
+// short-timeout-slow-syncs, the second).
 const testElectionTicks = 50
 
 // productionTimeout gives a cluster's replicas the production election timeout,
