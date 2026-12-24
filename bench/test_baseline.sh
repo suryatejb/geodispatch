@@ -67,9 +67,11 @@ commit -am "fake loadtest"
 ev="$work/evidence"
 res="$ev/baseline-results/phase0"
 fails=0
+mkdir -p "$work/tmp"
 run() { # run <name> [prefix...]: the script, output in $work/<name>.txt; prints its exit status
   local name=$1; shift
-  BASELINE_EVIDENCE=$ev timeout 300 bash bench/baseline.sh "$@" > "$work/$name.txt" 2>&1
+  # TMPDIR under $work too, so that every path a run can write is under $work.
+  TMPDIR="$work/tmp" BASELINE_EVIDENCE=$ev timeout 300 bash bench/baseline.sh "$@" > "$work/$name.txt" 2>&1
   echo $?
 }
 verdict() { # verdict <description> <status>: after the expectations, as in `test ... && has ...; verdict "..." $?`
@@ -143,7 +145,10 @@ test "$s" = 1 && has wrong-flags "k is 7, not .5." && test ! -e "$res/k5/run1.js
 
 rm -rf "$res/k5"
 s=$(FAKE_NO_RESULT=1 run no-result k5)
-test "$s" = 0 && test -f "$res/k5/run1.json.failed" && has no-result "recorded as failed" && test -f "$res/k5/run2.json"; verdict "a run that left no result: recorded as failed, the others go on (exit $s)" $?
+test "$s" = 0 && test -f "$res/k5/run1.json.failed" && has no-result "recorded as failed" && test -f "$res/k5/run2.json" &&
+  ! grep -qF "$work" "$res/k5/run1.json.failed" && [ "$(wc -l < "$res/k5/run1.json.failed")" = 2 ] &&
+  sed -n 2p "$res/k5/run1.json.failed" | grep -qxE 'no result, exit status 1; see [0-9]{4}-[0-9]{2}-[0-9]{2}/baseline/k5/run1\.txt in the evidence folder'
+verdict "a run that left no result: recorded as failed without a local path, the others go on (exit $s)" $?
 s=$(run no-retry k5)
 test "$s" = 0 && has no-retry "skip k5 run 1 (it failed before"; verdict "a failed run is not retried (exit $s)" $?
 
@@ -164,9 +169,20 @@ printf 'MemTotal:  8000000 kB\nMemAvailable:  3000000 kB\n' > "$work/meminfo"
 s=$(BASELINE_MEMINFO="$work/meminfo" run low-memory k10)
 test "$s" = 1 && has low-memory "below 3 GB; stopping" && ! has low-memory "run k10 1:"; verdict "under 3 GB available: stopped before the run (exit $s)" $?
 
+# A failed-run file in the older format, naming its log by its absolute path: the whole
+# run refuses to copy anything into the repo.
+cp "$res/k5/run1.json.failed" "$work/run1.json.failed.new"
+printf '%s\nno result, exit status 1; see %s\n' "$(head -1 "$work/run1.json.failed.new")" "$ev/2026-01-01/baseline/k5/run1.txt" > "$res/k5/run1.json.failed"
+s=$(FAKE_FAIL_FROM=80000 run legacy)
+test "$s" = 1 && has legacy "names the local evidence folder; nothing copied into the repo" && [ -z "$(git status --porcelain bench/results)" ]
+verdict "a staged file naming the local evidence folder: nothing copied into the repo (exit $s)" $?
+cp "$work/run1.json.failed.new" "$res/k5/run1.json.failed"
+
 mkdir -p "$res/stale-setting" && echo '{}' > "$res/stale-setting/run1.json"
 s=$(FAKE_FAIL_FROM=80000 run full)
-test "$s" = 0 && test -f bench/results/phase0/k5/run1.json.failed && test -f bench/results/phase0/updates-80000/run3.json && test ! -e bench/results/phase0/stale-setting && test ! -e bench/results/phase0/updates-160000; verdict "a full run copies this matrix's results only (exit $s)" $?
+test "$s" = 0 && test -f bench/results/phase0/k5/run1.json.failed && test -f bench/results/phase0/updates-80000/run3.json && test ! -e bench/results/phase0/stale-setting && test ! -e bench/results/phase0/updates-160000 &&
+  ! grep -rqF "$work" bench/results/phase0
+verdict "a full run copies this matrix's results only, with no local path in them (exit $s)" $?
 
 echo "$fails failed"
 [ "$fails" = 0 ]
