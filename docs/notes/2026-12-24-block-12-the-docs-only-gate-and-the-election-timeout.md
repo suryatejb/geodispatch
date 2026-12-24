@@ -90,14 +90,24 @@ Each after automated checks, without my review.
   the `internal/raftnode` tests on CI) and
   [#43](https://github.com/suryatejb/geodispatch/issues/43) (the largest-entry transport
   test, late or lost under load), as I asked: one for each open problem.
-- The benchmark (#45) was split out of
-  #40 so that the default is justified from a measurement from main. #45 merged first: the default in #40 is then justified from the benchmark run on main.
-  An earlier plan put #40 first with a provisional justification; its review said that
-  changed the order I set, and it went back.
+
+### Order of work and CI
+
+- The benchmark (#45) was split out of #40, so that the election timeout's default is
+  justified from a measurement from main. #45 merged first. An earlier plan put #40
+  first with a provisional justification; its review said that changed the order I
+  set, and it went back.
 - CI on #45's 966b562 failed in `internal/raftnode` (`TestReplicasAgree`), a case of
   #42. It was not rerun; the failure is saved and recorded on #42. A later commit capped
   the in-test benchmark at 20 calls, and CI on it passed; that does not show the cap was
   the cause, and #42 stays open.
+
+### Where Phase 1 stands
+
+Phase 1's "done when" is not met: the failure test (#21) is not on main, batching (#29)
+is a draft, and the measurement scripts (#47) wait for my decision on the latency rule,
+so there are no Phase 1 measurements, visuals or results section yet. Phase 2 starts only
+once every Phase 1 item is met, so it has not started.
 
 ### Deviations
 
