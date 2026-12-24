@@ -117,7 +117,7 @@ var saveSyncUnits = []string{"p50-ms", "p99-ms", "max-ms", "syncs/op"}
 
 // The two sizes measured: a Ready of one small entry, and one of about maxSizePerMsg in
 // internal/raftnode (1 MiB), the most entries a follower gets in one message beyond the
-// first, as 4,096 entries of 256 bytes: one frame either way.
+// first, as 4,096 entries of 256 bytes: one frame either way. A Ready can be larger.
 const (
 	smallEntry           = 200
 	mibEntries, mibEntry = 4096, 256

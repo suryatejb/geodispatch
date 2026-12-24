@@ -13,7 +13,8 @@ main, so the benchmark comes first, on its own.
 makes for each Ready (internal/raftnode's storage), and for one small entry it writes
 one frame and syncs it once. `BenchmarkSaveSyncMiB` does the same for a Ready of 1 MiB
 of entries (4,096 of 256 bytes), the most a follower gets in one message beyond its
-first entry (`maxSizePerMsg` in internal/raftnode); it is still one frame. Each reports
+first entry (`maxSizePerMsg` in internal/raftnode); it is still one frame. That is a
+size a Ready reaches, not its largest. Each reports
 the median, the 99th percentile and the slowest call in milliseconds, and the file
 syncs per call (Go's ns/op, the mean, and the bytes per second come with them, and are
 not checked). A wrapper around the real file system counts each call's file syncs, and
@@ -21,9 +22,11 @@ the benchmark fails if any call did not sync.
 
 What it leaves out:
 
-- A Ready larger than a frame holds is saved in several frames, each synced, and costs
-  more than one call here. A replica's Readys stay near or under 1 MiB unless one entry
-  is larger, and the largest entry the log takes (64 MiB) is not measured.
+- A larger Ready. Nothing bounds a Ready's entries to 1 MiB: one Ready can hold several
+  messages a follower received, and a leader's holds every proposal since its last
+  Ready (the replica sets no limit on those). A Ready larger than a frame holds is
+  saved in several frames, each synced, so it costs more than one call here. The
+  largest entry the log takes (64 MiB) is not measured either.
 - A new segment, started once the current one reaches 64 MiB, costs a file creation and
   more syncs. 2,000 calls of about 250 bytes write well under 1 MiB, so no run of the
   small benchmark starts one; 200 calls of 1 MiB start about three, so its slowest call
