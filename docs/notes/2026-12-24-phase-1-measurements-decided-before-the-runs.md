@@ -50,7 +50,10 @@ assignments per second, and snapshot time. The target is 500 assignments per sec
   under a bound.
 - Each run is 70 s: a 10 s warm-up, then a 60 s window. Each setting (batching on or
   off, at each rate) runs three times, with seeds 1, 2 and 3, in rounds: run 1 of every
-  setting, then run 2, then run 3 (`bench/phase1.sh`).
+  setting, then run 2, then run 3 (`bench/phase1.sh`). A call of `bench/phase1.sh` with
+  setting-name prefixes is a trial: its runs are not taken in those rounds, so they go to
+  a trials folder of their own, which is never copied into the repo, and a whole call
+  makes every run itself.
 
 ## The latency limit (provisional)
 
@@ -58,21 +61,30 @@ The outline sets no latency bound for assignments, so the AI tool proposed one, 
 is provisional until I decide on it: **in every run, the generator's assign p99 under
 500 ms** (`LATENCY_P99_LIMIT_MS` in `bench/summarize_phase1.py`).
 
-Why 500 ms:
+500 ms is a round placeholder for me to decide on, not a figure the outline implies.
+The AI tool's reasons for its size:
 - An assign sits on a rider's request path: the rider waits for its answer.
-- The outline's one time bound on that path is the leader failover's: a shard writable
-  again within 2 s.
-- A quarter of that leaves room for a failover, or a client's retry, inside the same
-  2 s, while a normal assign is still answered well inside it.
+- The outline's latency target on that path is the nearest-k query's: p99 under 20 ms.
+  That is a read from one replica's memory. An assign is a write that a quorum of
+  replicas must log and sync to disk before it is answered, so it needs a looser bound,
+  by an order of magnitude or more.
+- The outline's other time bound, the leader failover's (a shard writable again within
+  2 s), is a recovery time, not a steady-state latency, so it does not set this bound.
+  500 ms is only chosen to be well under it, so that a normal assign is never mistaken
+  for a stalled shard.
 - It is a p99, not a median, so a slow tail fails it as well as a slow middle.
+
+The AI tool proposed the limit after the two trial runs below had been seen (their
+latency is quoted here). The limit was not fitted to them: at the trials' latency, the
+rate without batching may not meet it at all.
 
 The latency is assignload's: from each assign's scheduled send time to its answer, so a
 backlog in the generator or the server counts (open loop).
 
 What I expect, anticipated, not yet encountered: without batching, the limit may stop
 the rate low or at the lowest rate tried. The two trial runs above (not measurements,
-and with other tests running) answered in 0.83 to 0.89 s at the median at 200 assigns
-per second.
+and with other tests running; on my laptop, WSL 2, 16 virtual CPUs, one shared virtual
+disk) answered in 0.83 to 0.89 s at the median at 200 assigns per second.
 
 ## What counts
 
@@ -95,12 +107,15 @@ A run counts only if (`bench/summarize_phase1.py`, tested in
   the start and at the end), so its histograms are a leader's;
 - the server reported commit times.
 
-A setting is reported only if all three of its runs count. Every run is made once, never
+A setting is reported only if all three of its runs count. No setting is reported if the
+runs come from more than one commit, or from more than one machine set-up (the kernel,
+the CPU model, the CPU count or the memory, as each run recorded them): their medians
+would mix commits or machines. Every run is made once, never
 again at the same commit: `bench/phase1.sh` records how each ended before and after it
 runs, and a later call skips every recorded run. A run that left no result, was invalid,
 did not end cleanly or was cut off stays recorded as it is, and is listed in the summary
-with its reason and, if it has a result, the assigns per second it measured, marked as
-not counted.
+with its reason and, if it has a result, the assigns per second and the assign p50 and
+p99 it measured, marked as not counted.
 
 ## What is reported
 
@@ -114,18 +129,26 @@ For each setting, the medians of its three runs:
   counts and every run's assign p99 is under the latency limit, at that rate and every
   lower one, for batching on and off. If that is the highest rate tried, the summary
   says "at least". Otherwise it names the next rate up and what stopped it there: a
-  run that did not count, or a p99 not under the limit. The rates above it show what
-  their runs measured, marked as not counted;
+  run that did not count, or a p99 not under the limit. A rate above it that counted
+  is in the table, marked as over the limit or not; a run that did not count is listed
+  with what it measured, marked as not counted;
 - assign latency from its scheduled send time, p50, p99 and p99.9, as the generator saw
   it, and whether every run's p99 was under the limit. Every setting whose runs all
-  counted is in the table and on the assign-latency chart, under the limit or not, so
-  together they are the whole latency-versus-rate curve;
+  counted is in the table, under the limit or not, and each run that did not count is
+  listed with its assign p50 and p99, marked as not counted: together they are the whole
+  latency-versus-rate curve. The charts draw each mode's line up to the first rate where
+  a run did not count, and draw hollow the points at which a run's p99 was not under the
+  limit (a median can be under it while one run was over);
 - commit latency, p50 and p99, from the leader's own histogram: from the call's proposal
   to its result, so the wait to be taken, the commit by a quorum's log writes and syncs,
   and the apply;
-- snapshots taken by the leader, and their time, p50 and p99, from its histogram. A run
-  takes from a few snapshots (at 250 a second) to about 30 (at 2,000 a second without
-  batching), so the p99 is in effect the slowest one's bucket.
+- snapshots taken by the leader, and their time, p50 and p99, from its histogram. The
+  summary gives the fewest and the most snapshots a counted run took, and names each
+  setting with a run that took none (it gives no snapshot time). Anticipated, not yet
+  encountered: a run takes from a few snapshots (at 250 a second) to about 30 (at 2,000 a
+  second without batching), and with batching, several commands may share one log entry,
+  so a run at 250 a second may take none. With few snapshots, the p99 is in effect the
+  slowest one's bucket.
 
 The server's histograms cover more than the 60 s window: from the end of the warm-up
 until the generator's last read, after its drain and the rides' completes.

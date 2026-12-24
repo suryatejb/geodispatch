@@ -205,6 +205,51 @@ class Summary(unittest.TestCase):
         self.assertFalse(any(v["reported"] for v in s["settings"].values()))
         self.assertIsNone(s["target"])
 
+    def test_runs_from_more_than_one_machine_are_not_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            other = runs[("batch-off-2000", 3)]
+            other["config"]["note"] = other["config"]["note"].replace("16 CPUs", "12 CPUs")
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertTrue(any("more than one machine set-up" in p and "12 CPUs" in p and "16 CPUs" in p
+                            for p in s["problems"]), s["problems"])
+        self.assertFalse(any(v["reported"] for v in s["settings"].values()))
+        self.assertIsNone(s["target"])
+        self.assertEqual(s["highest_rate"], {"on": None, "off": None})
+
+    def test_the_snapshot_counts_are_the_runs_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            runs[("batch-on-250", 2)]["server"]["histograms"][p1.SNAPSHOT] = {"count": 0}
+            runs[("batch-off-2000", 1)]["server"]["histograms"][p1.SNAPSHOT]["count"] = 31
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertEqual(s["problems"], [])
+        self.assertEqual(s["snapshot_counts"], [0, 31])
+        self.assertEqual(s["no_snapshot"], ["batch-on-250"])
+        md = p1.markdown(s)
+        self.assertIn("Snapshots taken per counted run: 0 to 31. A run took no snapshot, so gave no snapshot time, in: batch-on-250.", md)
+        self.assertNotIn("about 30", md)
+
+    def test_the_throughput_caption_states_the_figure_and_the_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            runs[("batch-off-1000", 1)]["assign"]["latency_from_scheduled"]["p99_ms"] = 900.0
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        c = p1.throughput_caption(s)
+        self.assertIn("under 500 ms, a provisional limit", c)
+        self.assertIn("batching on, at least 2,000 assigns/s (the highest rate tried); batching off, 500 assigns/s; "
+                      "at 1,000, a run's assign p99 was not under 500 ms.", c)
+        # The line goes on past the limit, and the points over it are the ones to draw hollow.
+        self.assertEqual(p1.series(s, "off", "ok_assigns_per_sec")[0], [250, 500, 1000, 2000])
+        self.assertEqual(p1.over_limit(s, "off", "ok_assigns_per_sec"), ([1000], [1000]))
+        # A median under the limit with one run over it is still marked.
+        self.assertLess(s["settings"]["batch-off-1000"]["median"]["assign_p99_ms"], 500)
+        self.assertEqual(p1.over_limit(s, "off", "assign_p99_ms")[0], [1000])
+        self.assertEqual(p1.over_limit(s, "on", "assign_p99_ms"), ([], []))
+
     def test_the_highest_rate_stops_at_the_first_setting_not_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
             runs = self.all_runs()
@@ -216,11 +261,14 @@ class Summary(unittest.TestCase):
             s = p1.summarize(tmp)
         self.assertEqual(s["highest_rate"], {"on": None, "off": 500})
         self.assertIn("batching off: 500 assigns/s", p1.markdown(s))
-        # What a run that did not count measured is listed, marked as not counted.
+        # What a run that did not count measured is listed, its latency too, marked as not
+        # counted: the end of the latency-versus-rate curve.
         self.assertIn("batch-off-1000 run 2: the run is invalid: ['in-flight bound reached']; "
-                      "500.0 assigns/s answered OK in the window, not counted", s["problems"])
+                      "500.0 assigns/s answered OK in the window, not counted; "
+                      "assign p50 / p99 2.00 / 6.00 ms, not counted", s["problems"])
         self.assertIn("batch-on-250 run 1: tools/assigntest.sh did not end cleanly: exit 1; "
-                      "250.0 assigns/s answered OK in the window, not counted", s["problems"])
+                      "250.0 assigns/s answered OK in the window, not counted; "
+                      "assign p50 / p99 2.00 / 6.00 ms, not counted", s["problems"])
 
     def test_a_run_short_of_the_target_fails_it(self):
         with tempfile.TemporaryDirectory() as tmp:

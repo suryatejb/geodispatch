@@ -37,6 +37,13 @@ plt.rcParams.update({
 })
 
 
+def hollow(ax, summary, mode, key, color, marker):
+    """Draws hollow the points at which a run's assign p99 was not under the latency limit."""
+    xs, ys = p1.over_limit(summary, mode, key)
+    ax.plot(xs, ys, linestyle="none", marker=marker, markersize=8, markerfacecolor="white",
+            markeredgecolor=color, markeredgewidth=2)
+
+
 def caption(fig, text, width=130):
     fig.text(0.01, 0.01, textwrap.fill(text, width), ha="left", va="bottom", fontsize=8, color=MUTED)
 
@@ -73,8 +80,8 @@ def commit_latency(summary, machine):
 
 
 def assigns_per_second(summary, machine):
-    fig, ax = plt.subplots(figsize=(7, 5.4))
-    fig.subplots_adjust(left=0.11, right=0.8, top=0.88, bottom=0.36)
+    fig, ax = plt.subplots(figsize=(7, 6.2))
+    fig.subplots_adjust(left=0.11, right=0.8, top=0.9, bottom=0.39)
     ax.plot(p1.RATES, p1.RATES, color=MUTED, linewidth=1, linestyle="--")
     ax.annotate("all sent answered", (p1.RATES[-1], p1.RATES[-1]), xytext=(6, 0), textcoords="offset points",
                 va="center", fontsize=8, color=MUTED)
@@ -82,6 +89,7 @@ def assigns_per_second(summary, machine):
         xs, ys = p1.series(summary, mode, "ok_assigns_per_sec")
         ax.plot(xs, ys, color=color, linewidth=2, marker=marker, markersize=8, markeredgecolor="white",
                 markeredgewidth=2, label=label)
+        hollow(ax, summary, mode, "ok_assigns_per_sec", color, marker)
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.set_xticks(p1.RATES, [f"{r:,}" for r in p1.RATES])
@@ -92,23 +100,23 @@ def assigns_per_second(summary, machine):
     ax.legend(frameon=False, fontsize=8, loc="upper left")
     fig.suptitle("Phase 1: assignments per second", x=0.01, ha="left", fontsize=12)
     window = int(p1.DURATION[:-1]) - int(p1.WARMUP[:-1])
-    caption(fig, f"Medians of {p1.RUNS} {window} s windows per point; a rate is drawn only if every run there counts, and a "
-            "run counts only if nearly all it sent was answered, so the points sit near the dashed line by "
-            "construction: the figure is where the line stops, and a line that reaches the highest rate tried "
-            "shows only that the group kept up that far. The target is 500 per second. "
+    caption(fig, f"Medians of {p1.RUNS} {window} s windows per point; a line stops at the first rate where a run did not "
+            "count, and a run counts only if nearly all it sent was answered, so the points sit near the dashed line by "
+            "construction. " + p1.throughput_caption(summary) + " The target is 500 per second, with the same limit. "
             f"{p1.LIMITS} Where they ran: {machine}. Commit: {', '.join(summary['commits'])}.", width=100)
     return fig
 
 
 def assign_latency(summary, machine):
     limit = summary["latency_p99_limit_ms"]
-    fig, axes = plt.subplots(1, 2, figsize=(9, 4.6), sharex=True)
-    fig.subplots_adjust(left=0.08, right=0.9, top=0.82, bottom=0.35, wspace=0.3)
+    fig, axes = plt.subplots(1, 2, figsize=(9, 5.2), sharex=True)
+    fig.subplots_adjust(left=0.08, right=0.9, top=0.84, bottom=0.42, wspace=0.3)
     for ax, key, title in ((axes[0], "assign_p50_ms", "p50"), (axes[1], "assign_p99_ms", "p99")):
         for mode, label, color, marker in MODES:
             xs, ys = p1.series(summary, mode, key)
             ax.plot(xs, ys, color=color, linewidth=2, marker=marker, markersize=8,
                     markeredgecolor="white", markeredgewidth=2, label=label)
+            hollow(ax, summary, mode, key, color, marker)
             if xs:
                 ax.annotate(label, (xs[-1], ys[-1]), xytext=(6, 0), textcoords="offset points",
                             va="center", fontsize=8, color=TEXT)
@@ -126,10 +134,13 @@ def assign_latency(summary, machine):
     axes[0].legend(frameon=False, fontsize=8, loc="upper left")
     fig.suptitle("Phase 1: assign latency against the rate sent, with and without batching", x=0.01, ha="left", fontsize=12)
     caption(fig, f"Medians of {p1.RUNS} runs per point, from the generator, from each assign's scheduled send "
-            "time to its answer, so a backlog counts (open loop). Every setting whose runs all counted is drawn, "
-            "under the limit or not: this is the whole curve. The throughput figure is the highest rate at which "
+            "time to its answer, so a backlog counts (open loop). A line stops at the first rate where a run did "
+            "not count; the summary lists those runs with their latency, marked as not counted. Up to there every "
+            "setting is drawn, under the limit or not. The throughput figure is the highest rate at which "
             f"every run counts and every run's p99 is under the limit (dashed), {limit:g} ms: a provisional "
-            "limit the AI tool proposed, as the outline sets no latency bound for assignments. "
+            "limit the AI tool proposed, as the outline sets no latency bound for assignments. A point is a median, "
+            "so it can sit under the limit while one run was over it: a hollow point is a rate at which a run's p99 "
+            "was not under the limit. "
             f"{p1.LIMITS} Where they ran: {machine}. Commit: {', '.join(summary['commits'])}.")
     return fig
 

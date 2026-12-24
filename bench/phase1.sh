@@ -4,12 +4,15 @@
 #
 #   bash bench/phase1.sh [setting-prefix...]
 #
-# With prefixes, only the settings whose names start with one of them run, and the results
-# stay in the staging folder; a run without prefixes copies them into bench/results/phase1
-# at the end, to be committed as they are, and writes the summary there.
+# With prefixes, only the settings whose names start with one of them run: a trial. A
+# trial's runs are not taken in the rounds of a whole call, so they stay in a trials folder
+# of their own, which nothing copies into the repo, and a whole call never reuses them. A
+# call without prefixes stages its runs in the records folder, copies them into
+# bench/results/phase1 at the end, to be committed as they are, and writes the summary
+# there.
 #
 # Every run is made once per commit, never again. Before it starts, the script writes
-# runN.status ("started; did not finish") in the staging folder, and after it, how
+# runN.status ("started; did not finish") in its folder, and after it, how
 # tools/assigntest.sh ended ("exit 0" if cleanly); the result, if there is one, goes
 # beside it as runN.json, whether it counts or not. A later call skips every run that has
 # a runN.status, and lists again the ones that did not count. So a run that left no
@@ -51,7 +54,11 @@ else
 fi
 meminfo="${PHASE1_MEMINFO:-/proc/meminfo}"
 evidence="$base/$(date -u +%F)/phase1-$(date -u +%Y%m%dT%H%M%SZ)"
-results="$base/phase1-results/${head:0:12}"
+if [ $# = 0 ]; then
+  results="$base/phase1-results/${head:0:12}"
+else
+  results="$base/phase1-trials/${head:0:12}"
+fi
 mkdir -p "$results" "$evidence"
 # One call at a time on this machine, whatever its commit: a second one would share the
 # CPUs (and, at the same commit, the staging folder).

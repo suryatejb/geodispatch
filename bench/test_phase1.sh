@@ -86,14 +86,14 @@ run() { # run <name> [prefix...]: the script, output in $work/<name>.txt; prints
 verdict() {
   if [ "$2" = 0 ]; then echo "ok: $1"; else echo "FAILED: $1"; fails=$((fails + 1)); cat "$work/$3.txt"; fi
 }
-staged() { find "$ev/phase1-results" -name 'run*.json' | wc -l; }
+staged() { find "$ev/${1:-phase1-trials}" -name 'run*.json' 2>/dev/null | wc -l; }
 ran() { grep -c '^phase1.sh: .* run [0-9] (' "$work/$1.txt"; }
 
 ev="$work/ev-prefix"
 # A prefix: only those settings run, and nothing goes into the repo.
 s=$(run prefix batch-on-500)
 [ "$s" = 0 ] && [ "$(staged)" = 3 ] && [ ! -e bench/results/phase1/summary.json ] &&
-  [ "$(cat "$ev"/phase1-results/*/batch-on-500/run1.status)" = "exit 0" ]
+  [ "$(cat "$ev"/phase1-trials/*/batch-on-500/run1.status)" = "exit 0" ]
 verdict "a prefix runs only its setting, three times, records each exit, and keeps the results out of the repo" $? prefix
 
 # Run again: the three are kept, not run again.
@@ -102,9 +102,14 @@ s=$(run again batch-on-500)
 verdict "a run recorded before is kept, not run again" $? again
 
 ev="$work/ev-whole"
+# A trial first: its three runs are kept apart, and the whole run below makes every run
+# itself, in rounds.
+s=$(run trial batch-on-500)
+[ "$s" = 0 ] && [ "$(staged)" = 3 ] && [ "$(staged phase1-results)" = 0 ]
+verdict "a trial's runs go to the trials folder, not the records" $? trial
 # A whole run: every setting, three times, copied into the repo with its summary.
 s=$(run whole)
-[ "$s" = 0 ] && [ "$(staged)" = 24 ] && [ "$(find bench/results/phase1 -name 'run*.json' | wc -l)" = 24 ] &&
+[ "$s" = 0 ] && [ "$(staged phase1-results)" = 24 ] && [ "$(ran whole)" = 24 ] && [ "$(staged)" = 3 ] && [ "$(find bench/results/phase1 -name 'run*.json' | wc -l)" = 24 ] &&
   [ "$(find bench/results/phase1 -name 'run*.status' | wc -l)" = 24 ] && ! grep -rqF "$work" bench/results/phase1 &&
   python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if not s["problems"] and s["target"] is True and s["highest_rate"] == {"on": 2000, "off": 2000} else 1)' bench/results/phase1/summary.json &&
   [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | head -8 | sort -u)" = " run 1 (" ] &&
@@ -128,8 +133,8 @@ verdict "a run that did not count is not run again" $? invalid-again
 ev="$work/ev-none"
 # A run that leaves no result fails the script, and is not retried.
 s=$(FAKE_NO_RESULT=batch-on-2000 run none batch-on-2000)
-[ "$s" = 1 ] && [ "$(grep -c 'left no result' "$work/none.txt")" = 3 ] && ! grep -rqF "$work" "$ev/phase1-results" &&
-  grep -q 'see [0-9-]*/phase1-[0-9TZ]*/batch-on-2000-run1.out in the evidence folder' "$ev"/phase1-results/*/batch-on-2000/run1.status
+[ "$s" = 1 ] && [ "$(grep -c 'left no result' "$work/none.txt")" = 3 ] && ! grep -rqF "$work" "$ev/phase1-trials" &&
+  grep -q 'see [0-9-]*/phase1-[0-9TZ]*/batch-on-2000-run1.out in the evidence folder' "$ev"/phase1-trials/*/batch-on-2000/run1.status
 verdict "a run that leaves no result is recorded as failed, without a local path" $? none
 s=$(run none-again batch-on-2000)
 [ "$s" = 1 ] && [ "$(ran none-again)" = 0 ] && [ "$(grep -c 'recorded before (exit 1, no result' "$work/none-again.txt")" = 3 ]
@@ -145,8 +150,8 @@ verdict "a valid result from a script that failed does not count" $? exit
 
 ev="$work/ev-cut"
 # A run cut off before its end (runN.status still says it started) is not run again.
-mkdir -p "$ev/phase1-results/$(git rev-parse HEAD | cut -c1-12)/batch-on-250"
-echo "started; did not finish" > "$ev/phase1-results/$(git rev-parse HEAD | cut -c1-12)/batch-on-250/run1.status"
+mkdir -p "$ev/phase1-trials/$(git rev-parse HEAD | cut -c1-12)/batch-on-250"
+echo "started; did not finish" > "$ev/phase1-trials/$(git rev-parse HEAD | cut -c1-12)/batch-on-250/run1.status"
 s=$(run cut batch-on-250)
 [ "$s" = 1 ] && [ "$(ran cut)" = 2 ] && grep -q 'did not count: batch-on-250 run 1' "$work/cut.txt"
 verdict "a run that was cut off is not run again, and does not count" $? cut
@@ -221,7 +226,7 @@ ev="$work/ev-other"
 # A result built from another commit stops the runs, and does not count.
 s=$(FAKE_OTHER_COMMIT=batch-on-250 run other batch-on-250)
 [ "$s" = 1 ] && grep -q 'was built from f\{40\}, not' "$work/other.txt" &&
-  ! python3 bench/summarize_phase1.py --check "$(find "$ev/phase1-results" -name run1.json)" batch-on-250 2>/dev/null
+  ! python3 bench/summarize_phase1.py --check "$(find "$ev/phase1-trials" -name run1.json)" batch-on-250 2>/dev/null
 verdict "a result built from another commit stops the runs and does not count" $? other
 
 ev="$work/ev-settings"

@@ -180,6 +180,11 @@ def summarize(results):
                     problem += f"; {ok_per_sec(d):.1f} assigns/s answered OK in the window, not counted"
                 except (KeyError, TypeError, IndexError, ValueError, AttributeError):
                     pass
+                try:  # its latency too, so that the curve's end past the counted rates is not lost
+                    lat = d["assign"]["latency_from_scheduled"]
+                    problem += f"; assign p50 / p99 {lat['p50_ms']:.2f} / {lat['p99_ms']:.2f} ms, not counted"
+                except (KeyError, TypeError, IndexError, ValueError, AttributeError):
+                    pass
                 problems.append(f"{setting} run {run}: {problem}")
             else:
                 notes.add(note_machine(d["config"].get("note", "")))
@@ -197,8 +202,15 @@ def summarize(results):
         out["problems"].append(f"the runs come from more than one commit: {sorted(commits)}")
         for v in out["settings"].values():
             v["reported"] = False
-    # Where the runs ran, as each recorded it (the replicas' and the generator's CPUs).
-    out["machine"] = "; ".join(sorted(n for n in notes if n))
+    # Where the runs ran, as each recorded it (the replicas' and the generator's CPUs, the
+    # kernel, the CPU model and the memory). Runs from more than one machine set-up (after
+    # a kernel update between two calls, say) can't share a median or a machine line.
+    machines = sorted(n for n in notes if n)
+    if len(machines) > 1:
+        out["problems"].append(f"the runs come from more than one machine set-up: {machines}")
+        for v in out["settings"].values():
+            v["reported"] = False
+    out["machine"] = "; ".join(machines)
     out["commits"] = sorted(commits)
     # The highest rate at which every run counts and has its assign p99 under the latency
     # limit, at that rate and at every lower one; and what stopped it at the next rate up.
@@ -222,6 +234,12 @@ def summarize(results):
     out["target"] = None if not target["reported"] else all(
         r["ok_assigns_per_sec"] >= TARGET_SHARE * TARGET_RATE and not over_latency_limit(r) for r in target["runs"])
     out["latency_p99_limit_ms"] = LATENCY_P99_LIMIT_MS
+    # How many snapshots the counted runs took, as they took them, and the settings with a
+    # run that took none (and so gave no snapshot time).
+    counts = [r["snapshots"] for v in out["settings"].values() if v["reported"] for r in v["runs"]]
+    out["snapshot_counts"] = [min(counts), max(counts)] if counts else None
+    out["no_snapshot"] = [name for name, v in out["settings"].items()
+                          if v["reported"] and any(r["snapshots"] == 0 for r in v["runs"])]
     return out
 
 
@@ -234,7 +252,10 @@ def over_latency_limit(r):
 
 def series(summary, mode, key):
     """(rates, values) of a mode's reported settings, from the lowest rate up to the first
-    that is not reported: a chart's line stops where the summary's highest rate does."""
+    that is not reported: a chart's line stops at the first rate where a run did not count
+    (a setting above it that counted is in the table, not on the chart). The line goes on
+    past the latency limit, so it can reach a rate above the throughput figure;
+    over_limit() gives the points to mark."""
     xs, ys = [], []
     for rate in RATES:
         v = summary["settings"].get(f"batch-{mode}-{rate}", {})
@@ -246,6 +267,41 @@ def series(summary, mode, key):
     return xs, ys
 
 
+def over_limit(summary, mode, key):
+    """(rates, values) of the points of series() at which a run's assign p99 was not under
+    the latency limit: the charts draw them hollow."""
+    xs, ys = [], []
+    for x, y in zip(*series(summary, mode, key)):
+        if any(over_latency_limit(r) for r in summary["settings"][f"batch-{mode}-{x}"]["runs"]):
+            xs.append(x)
+            ys.append(y)
+    return xs, ys
+
+
+def throughput(s, mode):
+    """The throughput figure of a mode, in words, with what stopped it at the next rate up."""
+    best = s["highest_rate"][mode]
+    if not best:
+        said = "none of the rates"
+    elif s["highest_rate_is_the_highest_tried"][mode]:
+        said = f"at least {best:,} assigns/s (the highest rate tried)"
+    else:
+        said = f"{best:,} assigns/s"
+    if s["stopped_at"][mode]:
+        rate, why = s["stopped_at"][mode]
+        said += f"; at {rate:,}, {why}"
+    return said
+
+
+def throughput_caption(s):
+    """What the assigns-per-second chart says its figure is, and the figure itself."""
+    limit = s["latency_p99_limit_ms"]
+    return (f"The throughput figure is the highest rate at which every run counts and every run's assign p99 is "
+            f"under {limit:g} ms, a provisional limit the AI tool proposed (the outline sets none), at that rate and "
+            f"every lower one: batching on, {throughput(s, 'on')}; batching off, {throughput(s, 'off')}. A hollow "
+            "point is a rate at which a run's p99 was not under the limit: drawn, but above the figure.")
+
+
 def ms(m, key, digits=2):
     return ("≥ " if key in m["lower_bounds"] else "") + f"{m[key]:.{digits}f}"
 
@@ -255,14 +311,18 @@ def markdown(s):
              "Written by bench/summarize_phase1.py from the result files beside it. Medians of three runs. "
              "Assign latency is the generator's, over the 60 s window; commit and snapshot times are the leader's "
              "own histograms (bucket estimates; \"≥\" marks a lower bound), from the end of the warm-up until the "
-             "generator's last read, after its drain. A run takes from a few snapshots to about 30, so the snapshot "
-             "p99 is in effect the slowest one's bucket.", "",
+             "generator's last read, after its drain.", "",
+             "Snapshots taken per counted run: " + (f"{s['snapshot_counts'][0]:g} to {s['snapshot_counts'][1]:g}"
+                                                    if s["snapshot_counts"] else "none counted")
+             + (f". A run took no snapshot, so gave no snapshot time, in: {', '.join(s['no_snapshot'])}" if s["no_snapshot"] else "")
+             + ". With few snapshots in a run, its snapshot p99 is in effect the slowest one's bucket.", "",
              f"Commit: {', '.join(s['commits']) or 'none counted'}", "",
              f"Limits: {s['limits']}", "",
              f"Where they ran: {s['machine'] or 'not recorded'}", "",
              f"Latency limit (provisional; the outline sets none): in every run, the generator's assign p99 under "
-             f"{s['latency_p99_limit_ms']} ms. The throughput figure and the target keep to it; the table gives every "
-             "setting that counted, under the limit or not, so it is the whole latency-versus-rate curve.", "",
+             f"{s['latency_p99_limit_ms']} ms. The throughput figure and the target keep to it. The table gives every "
+             "setting that counted, under the limit or not, and the list of runs that did not count gives each one's "
+             "latency, marked as not counted: together they are the whole latency-versus-rate curve.", "",
              f"| Setting | OK assigns/s | assign p50 / p99 / p99.9 (ms) | every run's assign p99 under {s['latency_p99_limit_ms']} ms | commit p50 / p99 (ms) | snapshots, p50 / p99 (ms) |",
              "|---|---|---|---|---|---|"]
     for name, v in s["settings"].items():
@@ -275,17 +335,7 @@ def markdown(s):
         lines.append(f"| {name} | {m['ok_assigns_per_sec']:.1f} | {m['assign_p50_ms']:.2f} / {m['assign_p99_ms']:.2f} / {m['assign_p99_9_ms']:.2f}"
                      f" | {under} | {ms(m, 'commit_p50_ms')} / {ms(m, 'commit_p99_ms')} | {snap} |")
     for mode in ("on", "off"):
-        best = s["highest_rate"][mode]
-        if not best:
-            said = "none of the rates"
-        elif s["highest_rate_is_the_highest_tried"][mode]:
-            said = f"at least {best:,} assigns/s (the highest rate tried)"
-        else:
-            said = f"{best:,} assigns/s"
-        if s["stopped_at"][mode]:
-            rate, why = s["stopped_at"][mode]
-            said += f"; at {rate:,}, {why}"
-        lines += ["", f"Highest rate at which every run counts and has its assign p99 under {s['latency_p99_limit_ms']} ms, batching {mode}: {said}"]
+        lines += ["", f"Highest rate at which every run counts and has its assign p99 under {s['latency_p99_limit_ms']} ms, batching {mode}: {throughput(s, mode)}"]
     lines += ["", f"Target ({TARGET_RATE} assigns/s, batching on, every run at least {TARGET_SHARE:.0%} of it answered OK "
               f"and its assign p99 under {s['latency_p99_limit_ms']} ms): "
               + {True: "met", False: "not met", None: "not reported"}[s["target"]], ""]
