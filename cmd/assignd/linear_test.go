@@ -73,7 +73,7 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	rec.mu.Unlock()
 	for _, r := range rs {
 		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
-			t.Fatal(err)
+			r.failedKill(t, err)
 		}
 		r.wait(t, 5*time.Second)
 		time.Sleep(time.Second)

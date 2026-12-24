@@ -61,7 +61,7 @@ func TestFaultInjectionUnsafeOpenExitsThroughTheMarker(t *testing.T) {
 		return c.UpdateVehicle(ctx, &geov1.UpdateVehicleRequest{VehicleId: "v", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE})
 	})
 	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
+		r.failedKill(t, err)
 	}
 	if code := r.wait(t, 15*time.Second); code != 0 {
 		t.Fatalf("exit %d after SIGTERM; output:\n%s", code, r.out)

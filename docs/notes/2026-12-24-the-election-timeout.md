@@ -140,8 +140,9 @@ The slowest seen on CI is 203 ms, so there the shortest wait must be at least 40
 |---|---|---|---|---|
 | assignd, by default | 10 ticks of 100 ms | about 800 ms | meets it, at about 18 times the slowest sync | meets it, at about 3.9 times |
 | raftnode tests not about elections | 50 ticks of 10 ms | about 480 ms | meets it | meets it, at about 2.4 times |
-| cmd/assignd tests | 50 ticks of 20 ms | about 960 ms | meets it | meets it, at about 4.7 times |
+| cmd/assignd tests not about elections | 50 ticks of 20 ms | about 960 ms | meets it | meets it, at about 4.7 times |
 | raftnode tests about elections | 10 ticks of 10 ms | about 80 ms | does not (89.7 ms needed) | does not |
+| cmd/assignd tests about elections (the failure test and `TestStepDownIsLogged`, from #21) | 10 ticks of 20 ms | about 160 ms | meets it | does not |
 
 So the production default of 10 ticks stays: at assignd's 100 ms tick it meets the rule
 on my laptop by a wide margin, and against the slowest sync seen on the CI runner with
@@ -154,6 +155,13 @@ same benchmark when the replicas first run there, where the timeout may need to 
 - The two tests about elections run at about an 80 ms shortest wait, under the rule
   against both the laptop's slowest sync and CI's. They can still see an unplanned
   election on a disk or runner whose sync, or a stall, takes longer than that. They are left at the
+  production timeout, as I decided; issue #42 tracks it.
+- The two `cmd/assignd` tests about elections (the failure test and
+  `TestStepDownIsLogged`, added by #21) run at 10 ticks of their 20 ms tick, a shortest
+  wait of about 160 ms: it meets the rule against the laptop's slowest sync but not
+  against CI's. Two of the CI samples above, 167 and 203 ms, came from these tests' own
+  replicas, and both are longer than that wait. An unplanned election before the kill
+  fails the failure test, so it can fail on CI for this reason. They are left at the
   production timeout, as I decided; issue #42 tracks it.
 - `ElectionTicks` has no upper bound: a mistyped large value would make a failover very
   slow. Whether to cap it is my decision to make.

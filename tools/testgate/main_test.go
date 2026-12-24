@@ -57,3 +57,17 @@ func TestCheckPrintsOutputOfFailures(t *testing.T) {
 		t.Errorf("failure output missing: %q", out.String())
 	}
 }
+
+func TestCheckPrintsReportLinesOfPassedTests(t *testing.T) {
+	in := `{"Action":"output","Package":"p","Test":"TestA","Output":"    a_test.go:12: report: replica 1 is at term 3\n"}` + "\n" +
+		`{"Action":"output","Package":"p","Test":"TestA","Output":"    a_test.go:13: an ordinary line\n"}` + "\n" +
+		`{"Action":"output","Package":"p","Test":"TestA","Output":"report: not a test's log line\n"}` + "\n" + passLine
+	var out strings.Builder
+	r, err := check(strings.NewReader(in), &out)
+	if err != nil || !r.ok() {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if want := "p TestA:    a_test.go:12: report: replica 1 is at term 3\n"; out.String() != want {
+		t.Errorf("printed %q, want only %q", out.String(), want)
+	}
+}
