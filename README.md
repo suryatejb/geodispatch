@@ -73,7 +73,10 @@ More in [docs/results.md](docs/results.md).
 
 - [Outline](docs/outline.md): goals, architecture, decisions, invariants and phases.
 - [Results](docs/results.md): one section per phase, with how each number was measured.
-- [Engineering notes](docs/engineering-notes.md): the dated working notebook.
+- [Engineering notes](docs/notes/): the dated working notebook, one file per entry, named
+  by date. Raw output stays outside the repository, in a local evidence folder with one
+  subfolder per day; `evidence/<date>/<file>` in the notes means a file there, and each
+  entry says how its runs were made and can be repeated.
 - [Lessons learned](docs/lessons-learned.md): each problem or decision, in a fixed format.
 - [Decisions](docs/decisions.md): each design decision and whether it held.
 - [Benchmarks](bench/README.md): how to repeat the baseline and redraw the charts.
