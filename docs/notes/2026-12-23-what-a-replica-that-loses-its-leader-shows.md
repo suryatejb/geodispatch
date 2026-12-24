@@ -50,8 +50,9 @@ the status lines of the run after it, is in "The cause" below.
 
 - On every replica, the late-tick lines gave gaps of 200 to 680 ms between ticks
   through most of the run, against a 20 ms tick (each line is one gap, with the longest
-  of those it left out, so they show that such gaps kept coming, not every gap), and the leader's syncs took up to 52 ms. Raft counts its election timeout and
-  heartbeats in ticks, so a starved replica's clock slows down with it.
+  of those it left out, so they show that such gaps kept coming, not every gap), and the
+  leader's syncs took up to 52 ms. Raft counts its election timeout and heartbeats in
+  ticks, so a starved replica's clock slows down with it.
 - The lagging replica restarted, installed a snapshot (its sync took 167 ms, and its
   loop then had a 2.36 s gap between two ticks), and 13 s later installed a second one:
   it had fallen behind the leader's compacted log again. In between, its write kept
@@ -77,7 +78,8 @@ dropped for want of room; and, for each peer, the messages received from it, the
 connection's state, and the messages queued for it, dropped from a full queue and sent,
 with the streams that broke. The failure test reports these lines, and Raft's lines on
 the votes each replica was asked for and how it answered, and now keeps the last 400
-such lines of each replica rather than the first 200, since a failure is at the end.
+such lines of each start of each replica rather than the first 200, since a failure is at
+the end.
 
 - `TestStatusLine`: the line's format, with and without an answer from the loop.
 - `TestGRPCTransportReportsItsLinks` and `TestGRPCTransportSendNeverBlocks`: a link up
@@ -102,9 +104,9 @@ replica stopped until 2,004 writes were answered.
 The failure before (run 51401152202) fits the same cause. The two replicas that never
 restarted started at the same moment; their last lines came 0.9 s and 0.1 s before the
 minute was up, and nothing after. The lagging replica had restarted later, so it
-outlived them. Everything listed above follows: alone, it was a pre-candidate for good, its pre-votes reached no one, and
-it dropped every proposal. This is inferred from the timing, which matches to the
-second; that run had no status lines.
+outlived them. Everything listed above follows: alone, it was a pre-candidate for good,
+its pre-votes reached no one, and it dropped every proposal. This is inferred from the
+timing, which matches to the second; that run had no status lines.
 
 So these two failures were not a liveness failure of the replicas. In run 51410154257
 the term stayed 2 and the leader stayed 2 until the kill. Neither run shows a leader
@@ -113,9 +115,10 @@ read both CI logs and took the timings above from them.
 
 What stays open: the counts in a status line are totals since the process started. The
 leader's 807 broken streams to the lagging replica fit the 40 s it was down, with a new
-try every 50 ms, and the 183 messages dropped from that link's full queue fit the same
-time. But every replica's loop fell behind its 20 ms tick by hundreds of milliseconds
-again and again, the lagging replica's loop stopped for 2.36 s after an install, and the
+try every 50 ms. The 183 messages dropped from that link's full queue I have not worked
+out; that they too come from those 40 s is a guess. But every replica's loop fell
+behind its 20 ms tick by hundreds of milliseconds again and again, the lagging
+replica's loop stopped for 2.36 s after an install, and the
 leader's inbox held up to 1,475 of its 4,096 places. If an inbox fills, `Step` drops
 messages, heartbeat answers among them, and with CheckQuorum a leader that hears from
 no majority steps down. Neither run shows that happening, and I have not explained the
@@ -136,7 +139,7 @@ wait, for the answer, could never time out, since a loop that takes the request 
 at once, so it is gone.
 
 - `TestAReplicaPastItsLimitIsRecorded`: a replica given a 2 s limit is killed within
-  15 s, the kill is recorded as the limit's with how long the process ran, and a failed
-  kill would say so.
+  15 s, the kill is recorded as the limit's with how long the process ran (between 2 and
+  10 s), and a failed kill would say so.
 - `TestTheReportCoversEveryStart`: the report has the reported lines of each start, the
   last 400 of each, in order.

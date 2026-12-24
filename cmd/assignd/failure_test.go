@@ -261,7 +261,6 @@ var reported = regexp.MustCompile(`is at term|is the leader|no longer the leader
 
 const reportLines = 400
 
-// lastLines returns the last n lines of s.
 // report is the replica's reported lines, from each of its starts (the killed leader's
 // account before the kill is in an earlier start's output), the last reportLines of each,
 // each line after "start <n>: ".
@@ -284,6 +283,7 @@ func (r *replica) report() []string {
 	return out
 }
 
+// lastLines returns the last n lines of s.
 func lastLines(s string, n int) string {
 	lines := strings.SplitAfter(s, "\n")
 	if len(lines) > n {
@@ -653,5 +653,42 @@ func TestTheReportCoversEveryStart(t *testing.T) {
 	if got[0] != "start 1: assignd 1: replica 1 is at term 2" || got[1] != "start 2: assignd 1: replica 1 is at term 5" ||
 		got[len(got)-1] != "start 3: assignd 1: replica 1 is at term 9" {
 		t.Fatalf("first %q, second %q, last %q", got[0], got[1], got[len(got)-1])
+	}
+}
+
+// The report keeps what each start of a real replica process printed: a replica that
+// leads, is killed and is started again is reported with its leader line from both
+// starts, the first labelled 1.
+func TestTheReportKeepsEachStartsLines(t *testing.T) {
+	r := group(t, 1)[0]
+	leads := func(n int) func() bool {
+		return func() bool {
+			for _, l := range r.report() {
+				if strings.HasPrefix(l, fmt.Sprintf("start %d: ", n)) && strings.Contains(l, "is the leader") {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	r.start(t, "-new")
+	waitFor(t, "the first start's leader line", 15*time.Second, leads(1))
+	if err := r.cmd.Process.Kill(); err != nil {
+		r.failedKill(t, err)
+	}
+	select {
+	case <-r.exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the killed replica did not exit within 10 s")
+	}
+	r.start(t)
+	waitFor(t, "the second start's leader line", 15*time.Second, leads(2))
+	if !leads(1)() {
+		t.Fatalf("the first start's lines are gone from the report: %q", r.report())
+	}
+	for _, l := range r.report() {
+		if !strings.HasPrefix(l, "start 1: ") && !strings.HasPrefix(l, "start 2: ") {
+			t.Fatalf("a line from neither start: %q", l)
+		}
 	}
 }
