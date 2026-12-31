@@ -123,12 +123,45 @@ def ok_per_sec(d):
     return (a["latency_from_scheduled"]["count"] - sum(a["errors"].values()) - a["censored"]) / length
 
 
+# The top of the generator's latency histograms (internal/loadgen/stats.go, histHigh):
+# a longer value is recorded at it. Clamping keeps the order of values, so only an assign
+# quantile that reads the top is a lower bound because of it.
+HIST_TOP_MS = 60_000.0
+# A run's censored assigns, as a share of its measured ones, up to which the recorded
+# p99.9 bounds the true p99 from above: the uncensored values are exact, and at least
+# 99.9% of the recorded values are at or under the p99.9, so with at most 0.9% censored,
+# at least 99% of the true values are at or under it.
+CENSORED_SHARE_FOR_A_P99_BOUND = 0.009
+
+
+def assign_lower_bounds(a):
+    """The assign quantiles (keys of figures()) that are only lower bounds: every one, if the
+    run has a censored assign (recorded with the time it had waited when the run gave up on
+    it), and otherwise those that read the histogram's top."""
+    lat, censored = a["latency_from_scheduled"], a.get("censored", 0)
+    return [key for key, q in (("assign_p50_ms", "p50_ms"), ("assign_p99_ms", "p99_ms"), ("assign_p99_9_ms", "p99_9_ms"))
+            if censored or lat.get(q, 0) >= HIST_TOP_MS]
+
+
+def assign_p99_upper_bound(a):
+    """An upper bound of the true assign p99, from what the run recorded, or None: the p99
+    itself when it is exact; the p99.9 when the censored assigns are at most
+    CENSORED_SHARE_FOR_A_P99_BOUND of the measured ones and the p99.9 is under the
+    histogram's top."""
+    lat, censored = a["latency_from_scheduled"], a.get("censored", 0)
+    if not censored and lat["p99_ms"] < HIST_TOP_MS:
+        return lat["p99_ms"]
+    if censored <= CENSORED_SHARE_FOR_A_P99_BOUND * lat["count"] and lat["p99_9_ms"] < HIST_TOP_MS:
+        return lat["p99_9_ms"]
+    return None
+
+
 def figures(d):
     """The numbers one run gives. A server-side quantile past the histogram's last bucket has
     no upper bound: its estimate is only a lower bound, and is listed in "lower_bounds". So
-    are the assign quantiles of a run with a censored assign (a counted run can have up to
-    1% of its schedule unsent) or a value past the generator's histogram: see
-    not_counted_latency()."""
+    are the assign quantiles that assign_lower_bounds() names (a counted run can have up to
+    1% of its schedule unsent, so censored). "assign_p99_upper_ms" is an upper bound of the
+    assign p99, or None."""
     a, h = d["assign"], d["server"]["histograms"]
     snap = h.get(SNAPSHOT, {"count": 0})
     out = {
@@ -139,9 +172,8 @@ def figures(d):
         "commit_count": h[COMMIT]["count"],
         "snapshots": snap["count"],
     }
-    lower = []
-    if a.get("censored", 0) or a.get("values_beyond_histogram", 0):
-        lower += ["assign_p50_ms", "assign_p99_ms", "assign_p99_9_ms"]
+    out["assign_p99_upper_ms"] = assign_p99_upper_bound(a)
+    lower = assign_lower_bounds(a)
     for key, hist, q in (("commit_p50_ms", h[COMMIT], "p50"), ("commit_p99_ms", h[COMMIT], "p99"),
                          ("snapshot_p50_ms", snap, "p50"), ("snapshot_p99_ms", snap, "p99")):
         if not hist["count"]:
@@ -241,8 +273,9 @@ def summarize(results):
                 if any(r["assign_p99_ms"] is None or r["assign_p99_ms"] >= LATENCY_P99_LIMIT_MS for r in v["runs"]):
                     stopped = (rate, f"a run's assign p99 was not under {LATENCY_P99_LIMIT_MS} ms")
                 else:
-                    stopped = (rate, f"a run's assign p99 was only a lower bound (censored assigns, or values past "
-                                     f"the histogram), so not shown to be under {LATENCY_P99_LIMIT_MS} ms")
+                    stopped = (rate, f"a run's assign p99 was only a lower bound, with no upper bound under "
+                                     f"{LATENCY_P99_LIMIT_MS} ms (censored assigns over {CENSORED_SHARE_FOR_A_P99_BOUND:.1%} of "
+                                     "the measured ones, or a reading at the histogram's top), so not shown to be under it")
                 break
             best = rate
         out["highest_rate"][mode] = best
@@ -264,30 +297,37 @@ def summarize(results):
 
 def not_counted_latency(a):
     """The assign p50 and p99 of a run that did not count, from its result's "assign" part,
-    marked as not counted. A censored assign (sent and never answered, or never sent) is
-    recorded with the time it had waited when the run gave up on it, and a value past the
-    histogram at its top, so with either the quantiles are only lower bounds ("≥")."""
+    marked as not counted. The quantiles that assign_lower_bounds() names are marked as
+    lower bounds ("≥")."""
     lat = a["latency_from_scheduled"]
     censored, beyond = a.get("censored", 0), a.get("values_beyond_histogram", 0)
     errors = sum(a.get("errors", {}).values())
-    pre = "≥ " if censored or beyond else ""
-    text = f"assign p50 / p99 {pre}{lat['p50_ms']:.2f} / {pre}{lat['p99_ms']:.2f} ms, not counted"
+    lower = assign_lower_bounds(a)
+    p50, p99 = ("≥ " if k in lower else "" for k in ("assign_p50_ms", "assign_p99_ms"))
+    pre = p50 or p99
+    text = f"assign p50 / p99 {p50}{lat['p50_ms']:.2f} / {p99}{lat['p99_ms']:.2f} ms, not counted"
     # values_beyond_histogram counts values, not assigns: an assign answered past the
     # histogram's top is recorded in up to three of the generator's histograms.
     parts = [f"{n} {what}" for n, what in ((censored, "censored"), (errors, "answered with an error"),
                                            (beyond, "values past the histogram")) if n]
     if pre:
-        parts.append("so these are lower bounds")
+        parts.append("so these are lower bounds" if p50 and p99 else "so the marked one is a lower bound")
     return text + (f" ({', '.join(parts)})" if parts else "")
 
 
 def over_latency_limit(r):
     """Whether a counted run's assign p99 is not shown to be under LATENCY_P99_LIMIT_MS: a
-    p99 the generator could not give is not under it, and neither is one that is only a
-    lower bound (censored assigns, or values past the histogram), whose true value may be
-    over the limit."""
+    p99 the generator could not give is not under it, and neither is a lower bound without
+    an upper bound under the limit (assign_p99_upper_bound()), whose true value may be over
+    it. This is the owner's stricter reading: a p99 that is only a lower bound does not
+    count as under the limit."""
     p99 = r.get("assign_p99_ms")
-    return p99 is None or p99 >= LATENCY_P99_LIMIT_MS or "assign_p99_ms" in r.get("lower_bounds", [])
+    if p99 is None or p99 >= LATENCY_P99_LIMIT_MS:
+        return True
+    if "assign_p99_ms" in r.get("lower_bounds", []):
+        upper = r.get("assign_p99_upper_ms")
+        return upper is None or upper >= LATENCY_P99_LIMIT_MS
+    return False
 
 
 def series(summary, mode, key):
@@ -309,7 +349,8 @@ def series(summary, mode, key):
 
 def over_limit(summary, mode, key):
     """(rates, values) of the points of series() at which a run's assign p99 was not shown to
-    be under the latency limit (over_latency_limit()): the charts draw them hollow."""
+    be under the latency limit (over it, or a lower bound without an upper bound under it:
+    over_latency_limit()): the charts draw them hollow."""
     xs, ys = [], []
     for x, y in zip(*series(summary, mode, key)):
         if any(over_latency_limit(r) for r in summary["settings"][f"batch-{mode}-{x}"]["runs"]):
@@ -339,7 +380,8 @@ def throughput_caption(s):
     return (f"The throughput figure is the highest rate at which every run counts and every run's assign p99 is "
             f"under {limit:g} ms, a provisional limit the AI tool proposed (the outline sets none), at that rate and "
             f"every lower one: batching on, {throughput(s, 'on')}; batching off, {throughput(s, 'off')}. A hollow "
-            "point is a rate at which a run's p99 was not under the limit: drawn, but above the figure, as is every "
+            "point is a rate at which a run's p99 was not shown to be under the limit (over it, or only a lower bound): "
+            "drawn, but above the figure, as is every "
             "point after the first hollow one.")
 
 
@@ -353,8 +395,8 @@ def markdown(s):
              "Assign latency is the generator's, over the 60 s window; commit and snapshot times are the leader's "
              "own histograms (bucket estimates), from the end of the warm-up until the generator's last read, after "
              "its drain. \"≥\" marks a lower bound: an assign quantile of a run with censored assigns (recorded with "
-             "the time they had waited when the run gave up on them) or values past the generator's histogram, and a "
-             "commit or snapshot quantile past the histogram's last bucket.", "",
+             "the time they had waited when the run gave up on them) or one that reads the generator's histogram top "
+             f"({HIST_TOP_MS / 1000:g} s), and a commit or snapshot quantile past the histogram's last bucket.", "",
              "Snapshots taken per run of a reported setting: " + (f"{s['snapshot_counts'][0]:g} to {s['snapshot_counts'][1]:g}"
                                                                   if s["snapshot_counts"] else "none reported")
              + (f". A run took no snapshot (or reported no snapshot histogram), so gave no snapshot time, in: "
@@ -365,10 +407,13 @@ def markdown(s):
              f"Where they ran: {s['machine'] or 'not recorded'}", "",
              f"Latency limit (provisional; the outline sets none): in every run, the generator's assign p99 under "
              f"{s['latency_p99_limit_ms']} ms. The throughput figure and the target keep to it. The table gives every "
-             "setting that counted, under the limit or not (a p99 that is only a lower bound is not shown to be under "
-             "it); the problems below give the latency of each run that did not count and has a readable result, "
-             "marked as not counted, and the list after them the latency of each counted run of a setting not "
-             "reported: together they are the whole latency-versus-rate curve.", "",
+             "setting that counted, under the limit or not (a p99 that is only a lower bound counts as under it only if "
+             "the run gives an upper bound under it: its p99.9, when at most "
+             f"{CENSORED_SHARE_FOR_A_P99_BOUND:.1%} of its measured assigns are censored); the problems below give the "
+             "latency of each run that did not count and has a readable result, marked as not counted, and the list "
+             "after them the latency of each counted run of a setting not reported (or, if the runs come from more "
+             "than one commit or machine set-up, why it does not list them): together they are the whole "
+             "latency-versus-rate curve.", "",
              f"| Setting | OK assigns/s | assign p50 / p99 / p99.9 (ms) | every run's assign p99 under {s['latency_p99_limit_ms']} ms | commit p50 / p99 (ms) | snapshots, p50 / p99 (ms) |",
              "|---|---|---|---|---|---|"]
     for name, v in s["settings"].items():

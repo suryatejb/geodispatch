@@ -38,7 +38,8 @@ plt.rcParams.update({
 
 
 def hollow(ax, summary, mode, key, color, marker):
-    """Draws hollow the points at which a run's assign p99 was not under the latency limit."""
+    """Draws hollow the points at which a run's assign p99 was not shown to be under the
+    latency limit (over it, or only a lower bound: p1.over_limit())."""
     xs, ys = p1.over_limit(summary, mode, key)
     ax.plot(xs, ys, linestyle="none", marker=marker, markersize=8, markerfacecolor="white",
             markeredgecolor=color, markeredgewidth=2)
@@ -107,6 +108,15 @@ def assigns_per_second(summary, machine):
     return fig
 
 
+def lower_bound_points(summary):
+    """The caption's sentence on the points drawn at a lower bound (a median that the
+    summary marks "≥"), or nothing if there are none."""
+    points = [f"{name} {title}" for name, v in summary["settings"].items() if v.get("reported")
+              for key, title in (("assign_p50_ms", "p50"), ("assign_p99_ms", "p99")) if key in v["median"]["lower_bounds"]]
+    return ("Drawn at a lower bound (censored assigns, or a reading at the histogram's top): "
+            + ", ".join(points) + ". ") if points else ""
+
+
 def assign_latency(summary, machine):
     limit = summary["latency_p99_limit_ms"]
     fig, axes = plt.subplots(1, 2, figsize=(9, 5.2), sharex=True)
@@ -140,8 +150,8 @@ def assign_latency(summary, machine):
             f"every run counts and every run's p99 is under the limit (dashed), {limit:g} ms: a provisional "
             "limit the AI tool proposed, as the outline sets no latency bound for assignments. A point is a median, "
             "so it can sit under the limit while one run was over it: a hollow point is a rate at which a run's p99 "
-            "was not under the limit. "
-            f"{p1.LIMITS} Where they ran: {machine}. Commit: {', '.join(summary['commits'])}.")
+            "was not shown to be under the limit (over it, or only a lower bound). " + lower_bound_points(summary)
+            + f"{p1.LIMITS} Where they ran: {machine}. Commit: {', '.join(summary['commits'])}.")
     return fig
 
 

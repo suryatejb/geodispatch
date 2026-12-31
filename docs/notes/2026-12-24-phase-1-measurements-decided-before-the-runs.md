@@ -73,9 +73,11 @@ The AI tool's reasons for its size:
   500 ms is only chosen to be well under it, so that a normal assign is never mistaken
   for a stalled shard.
 - It is a p99, not a median, so a slow tail fails it as well as a slow middle.
-- A p99 that is only a lower bound, from a run with censored assigns, does not meet it.
-  That is the AI tool's choice, the stricter reading of "stays under": for me to keep or
-  change with the limit.
+- A p99 that is only a lower bound (from a run with censored assigns, or one that reads
+  the generator's histogram top) does not meet it, unless the run's own figures bound it
+  from above under the limit (below). That is the stricter reading of "stays under". The
+  AI tool proposed it, and I kept it, with the 500 ms limit as provisional, on
+  2026-12-31.
 
 The AI tool proposed the limit after the two trial runs above had been seen (their
 latency is quoted below). The limit was not fitted to them: at the trials' latency, the
@@ -120,12 +122,17 @@ every run recorded in its folder. A run that left no result, was invalid,
 did not end cleanly or was cut off stays recorded as it is, and is listed in the summary
 with its reason and, if it has a result, the assigns per second and the assign p50 and
 p99 it measured, marked as not counted. A censored assign (sent and never answered, or
-never sent) is recorded with the time it had waited when the run gave up on it, and a
-value past the generator's histogram at its top, so where a run has either, counted or
-not, its assign p50, p99 and p99.9 are lower bounds and are marked "≥". A counted run can
-have censored assigns: up to 1% of its schedule can be left unsent. Its p99 is then not
-shown to be under the latency limit, even if the lower bound is under it, because the
-true p99 may be over it. The counted runs of a setting that is not reported are listed
+never sent) is recorded with the time it had waited when the run gave up on it, so where
+a run has any, counted or not, its assign p50, p99 and p99.9 are lower bounds and are
+marked "≥". A value past the generator's histogram is recorded at its top (60 s); that
+keeps the order of values, so only a quantile that reads the top is a lower bound because
+of it. A counted run can have censored assigns: up to 1% of its schedule can be left
+unsent (and none of its sent assigns unanswered). Its p99 then counts as under the
+latency limit only if its p99.9 is under it and at most 0.9% of its measured assigns are
+censored. The uncensored values are exact, and at least 99.9% of the recorded values are
+at or under the p99.9, so with at most 0.9% censored, at least 99% of the true values are
+at or under the p99.9: it bounds the true p99 from above. Otherwise the p99 is not shown
+to be under the limit, even if the lower bound is under it. The counted runs of a setting that is not reported are listed
 with their p50 and p99 too, unless the runs come from more than one commit or machine
 set-up: their numbers can't be read together, and the summary says why it does not list
 them. A setting not reported because the runs come from more than one commit or machine
@@ -144,7 +151,7 @@ For each setting, the medians of its three runs:
   lower one, for batching on and off. If that is the highest rate tried, the summary
   says "at least". Otherwise it names the next rate up and what stopped it there: a
   run that did not count, a p99 not under the limit, or a p99 that is only a lower
-  bound (above). A rate above it that counted
+  bound, with no upper bound under the limit (above). A rate above it that counted
   is in the table, marked as over the limit or not; a run that did not count is listed
   with what it measured, marked as not counted;
 - assign latency from its scheduled send time, p50, p99 and p99.9, as the generator saw
@@ -153,8 +160,10 @@ For each setting, the medians of its three runs:
   listed with its assign p50 and p99, marked as not counted, and each counted run of a
   setting not reported with its own: together they are the whole latency-versus-rate
   curve. The charts draw each mode's line up to the first rate where
-  a run did not count, and draw hollow the points at which a run's p99 was not under the
-  limit (a median can be under it while one run was over). Every point after the first
+  a run did not count, and draw hollow the points at which a run's p99 was not shown to
+  be under the limit: over it, or only a lower bound (a median can be under it while one
+  run was over). The assign-latency chart's caption names the points drawn at a lower
+  bound. Every point after the first
   hollow one is above the figure too;
 - commit latency, p50 and p99, from the leader's own histogram: from the call's proposal
   to its result, so the wait to be taken, the commit by a quorum's log writes and syncs,
