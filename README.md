@@ -9,11 +9,15 @@ questions in milliseconds: *which available vehicles are nearest to this point?*
 path.
 
 **Status:** Phase 0 of 10 (skeleton and baseline) is built and measured, and done except my
-approval of the revised targets it proposes. Everything so far ran on one machine, under
-WSL, over 127.0.0.1. Nothing has run on AWS yet.
+approval of the revised targets it proposes. Phase 1 (one Raft group of the assignment
+tier) is in progress: the assignment state machine, the replicated log, the replica
+process and the linearizability and TLA+ checks are merged; the failure test, the
+batching of proposals and the measurement scripts are in open pull requests, and nothing
+of Phase 1 is measured yet. Everything so far ran on one machine, under WSL, over
+127.0.0.1. Nothing has run on AWS yet.
 
-**Stack:** Go, gRPC and protobuf (`buf`), H3, HdrHistogram, Prometheus metrics. Planned:
-etcd's Raft library, Kubernetes, Terraform and AWS.
+**Stack:** Go, gRPC and protobuf (`buf`), H3, HdrHistogram, Prometheus metrics, etcd's
+Raft library, Porcupine, TLA+ and TLC. Planned: Kubernetes, Terraform and AWS.
 
 ## Highlights so far
 
@@ -42,7 +46,8 @@ Two tiers with two sharding schemes. The **index tier** is soft state, sharded b
 date. The **assignment tier** is the source of truth, sharded by vehicle ID into Raft
 groups: it answers *is this vehicle still free?* correctly, with conditional writes,
 idempotency keys and fencing tokens. A gateway combines them. Phase 0 built the index tier
-as a single process; the rest is in the [outline](docs/outline.md).
+as a single process, and Phase 1 so far one Raft group of the assignment tier (three
+`assignd` replicas); the rest is in the [outline](docs/outline.md).
 
 ```mermaid
 flowchart LR
@@ -61,11 +66,12 @@ More in [docs/results.md](docs/results.md).
 
 ## Limitations
 
-- One process on one machine, under WSL; the server and the generator share the machine
-  on separate virtual CPUs (pinned with `taskset`, not dedicated cores), and talk over
-  127.0.0.1. There is no network, no replication and no
-  sharding yet.
-- No assignment tier yet, so nothing here says anything about exactly-once assignment.
+- One machine, under WSL; the Phase 0 server and the generator share it on separate
+  virtual CPUs (pinned with `taskset`, not dedicated cores), and talk over 127.0.0.1.
+  There is no network and no sharding yet.
+- The assignment tier is one Raft group of local processes, checked for linearizability
+  and modelled in TLA+ but not yet measured or tested under a leader kill at load; what
+  those checks do not prove is in the [fault report](docs/fault-report.md).
 - At light load, most of the measured latency is outside the server (its own p99 is
   0.13 ms); the likely cause, CPUs waking from idle, is not reproduced.
 
@@ -79,4 +85,6 @@ More in [docs/results.md](docs/results.md).
   entry says how its runs were made and can be repeated.
 - [Lessons learned](docs/lessons-learned.md): each problem or decision, in a fixed format.
 - [Decisions](docs/decisions.md): each design decision and whether it held.
+- [Fault report](docs/fault-report.md): the faults injected, the histories and models
+  checked, the bugs found, and what they do not prove.
 - [Benchmarks](bench/README.md): how to repeat the baseline and redraw the charts.
