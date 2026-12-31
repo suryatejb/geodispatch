@@ -289,13 +289,13 @@ closed after a failed write (`internal/raftnode/bootmark`), Raft's storage on th
 the replica's loop, the transport between replicas and its snapshots and compaction
 (`internal/raftnode`), and the replica's process (`cmd/assignd`). An AI tool wrote all of
 them, and the fix to the replica's loop for a write waiting on a replica that installs a
-snapshot (#28). In pull requests still open when the day session of 2026-12-23 stopped,
-it also wrote more of that replication code: proposal batching with a switch to turn it
-off (`internal/raftnode` and `cmd/assignd`, #29), and the replica's measures of its
-commits and snapshots (`internal/raftnode` and `cmd/assignd`, #30). It also wrote the
-Phase 1 checks: the Porcupine model (`check/linear`, #22, merged), and, open when that
-session stopped, the failure test and its checks (`check/history`, #21) and the TLA+
-model (`spec/Assign.tla`, #23; merged on the evening of 2026-12-23). I decided on
+snapshot (#28), the replica's measures of its commits and snapshots (`internal/raftnode`
+and `cmd/assignd`, #30), the election timeout as a setting with its upper limit (#40 and
+#50). In a pull request still open on 2026-12-31 it also wrote proposal
+batching with a switch to turn it off (`internal/raftnode` and `cmd/assignd`, #29). It
+also wrote the Phase 1 checks: the Porcupine model (`check/linear`, #22), the TLA+ model
+(`spec/Assign.tla`, #23), and, open on 2026-12-31, the failure test and its checks
+(`check/history`, #21), and the Phase 1 measurement scripts (#47). I decided on
 2026-12-23 that these are not the outline's hand-written simulation harness, which belongs
 to Phase 4. I decided on 2026-12-23 that each pull request's notes go in a dated file of
 their own; an AI tool moved the earlier notes into `docs/notes/` and wrote the script
