@@ -35,7 +35,20 @@ went on.
 
 ### Merged
 
-Nothing yet in this block.
+Each after automated checks under the docs-only gate, without my review.
+
+- #55, the fallback work I set for when the list is blocked: the outline's section 12
+  documents, from saved evidence only.
+  - A new `docs/fault-report.md` for Phase 1 on `main`: the faults injected, the
+    Porcupine and TLC checks, seven bugs found and how each is reproduced, and what none
+    of it proves (no failover under load yet; local only).
+  - The README's status, stack, architecture and limitations, and `docs/decisions.md`'s
+    D1, D2 and D4, now say what Phase 1 has built and checked, and that nothing of it is
+    measured yet.
+  - "Who did what" in the lessons brought up to date; their contents list already
+    matched the headings.
+  - The Phase 0 section of `docs/results.md` is unchanged: the AI tool checked its
+    numbers against the saved `bench/results/phase0/summary.json`, and all match.
 
 ### Open
 
@@ -73,8 +86,11 @@ Nothing yet in this block.
   keeps my stricter reading: a p99 that is only a lower bound, with no upper bound under
   500 ms, does not count as under the limit. Two nits are left for the Phase 1 cleanup
   (`summary.json`'s counted runs in the mixed case; the target line's reason). CI is
-  green on a2b51e3 (run 53035657895). I decide whether #47 merges on my own review or
-  gets another review.
+  green on a2b51e3 (run 53035657895). Its planted faults
+  have not all been run on a2b51e3: the run was stopped at the block's end, with 44 of
+  101 run, each caught in 3 of 3 runs, and the other 57 never run. They must all be run
+  again before the gate's planted-fault item is met. I decide whether #47 merges on my
+  own review or gets another review.
 
 ### The Python fault re-runs (answer 7)
 
@@ -119,7 +135,9 @@ Each is in the session log, with what the AI tool did about it.
   matched its pushed branch and nothing uncommitted was lost; the copies were
   recreated, and working files now live in a folder that is not cleaned.
 - About 2 hours passed (18:41 to 20:34 UTC) with no work, most likely because the laptop
-  slept. The deadline did not change. #49's planted-fault run on 65c74e6 started before
+  slept, and again about an hour and a half (from about 21:35 to 23:00 UTC), so the
+  block's wrap-up began at 23:02, after its set time of 23:00, and #47's fault run could
+  not finish. The deadline did not change. #49's planted-fault run on 65c74e6 started before
   the sleep and did its work after it, so its wall time (2 h 12 min) is not a measure of
   the run.
 - Two mistakes in a2b51e3's first draft failed locally and were fixed before the commit:
