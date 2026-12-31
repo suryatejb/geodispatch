@@ -175,9 +175,10 @@ func requireTestTiming(t *testing.T, c *cluster) {
 //     the 10 ms tick each fails too (the planted faults old-election-timing-worst and
 //     test-tick-at-ten). requireTestTiming checks each replica's own timing. On CI
 //     (run 51611432226), the follower's tick gap at the test timing was 1.8 s, the
-//     length of two slowed syncs, but its longest gap between messages to the leader
-//     was 902 ms, which is what the leader's CheckQuorum counts. Two stalls with no
-//     message between them would still be under the 2 s window, three would not. This
+//     length of two slowed syncs (a follower's own tick gap does not bring its election
+//     closer); its longest gap between messages to the leader, which the leader's
+//     CheckQuorum sees, was 902 ms. Two stalls with no message between them would still
+//     be under the 2 s window, three would not. This
 //     test does not check that the follower sends between syncs (see the notes on #42's
 //     fix, docs/notes/2026-12-24-the-test-clusters-timing-and-the-stalls-on-ci.md).
 func TestAStalledFollowerKeepsTheLeader(t *testing.T) {

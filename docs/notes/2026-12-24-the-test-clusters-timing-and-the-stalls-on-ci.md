@@ -53,7 +53,8 @@ leader's ticks.
 All on GitHub Actions' runner, under the race detector. The logs of #21's two runs are
 in the evidence folder `ci-fail-logs-20261223T1853Z` (2026-12-23). This change's own
 runs are in `ci-51601188464-b3869c2-log.txt`, `ci-51603054480-e12ea60-log.txt`,
-`ci-51607969975-56f1ebf-log.txt` and `ci-51611432226-d9bfd29-log.txt` (2026-12-24).
+`ci-51607969975-56f1ebf-log.txt`, `ci-51611432226-d9bfd29-log.txt` and
+`ci-51617148142-c1f8aa0-log.txt` (2026-12-24).
 GitHub keeps run logs for a limited time only.
 
 #21's replicas log a late tick in one of two ways:
@@ -73,6 +74,7 @@ install falls inside it.
 | This change, run 51603054480 (42 report lines; ticks 30 and 200 ms) | 201 ms, one tick of the tests about elections' 200 ms tick, except in the three tests that stall a replica on purpose (664 ms, 419 ms and 275 ms) |
 | This change, run 51607969975 (46 report lines; ticks 30 and 200 ms) | 389 ms (`TestCutOffLeaderStepsDown`), except in the tests that stall a replica on purpose. Its 700 ms follower stalls showed as tick gaps of 815 ms and 724 ms, and as gaps of 876 ms and 875 ms between the follower's messages to the leader |
 | This change, run 51611432226 (46 report lines; ticks 40 and 250 ms) | 251 ms (`TestCutOffLeaderStepsDown` and `TestRejoiningReplicaKeepsTheTerm`, one tick of the tests about elections' 250 ms tick), and 201 ms at the 40 ms tick (`cmd/assignd`'s `TestContendedHistoryIsLinearizable`), except in the tests that stall a replica on purpose. Its 900 ms follower stalls showed as tick gaps of 903 ms (at the production timeout) and 1.803 s (at the test timing), and as gaps of 902 ms between the follower's messages to the leader in both |
+| This change, run 51617148142 (46 report lines; ticks 40 and 250 ms) | 251 ms (`TestCutOffLeaderStepsDown` and `TestRejoiningReplicaKeepsTheTerm`, one tick of the tests about elections' 250 ms tick), and 148 ms at the 40 ms tick (`cmd/assignd`'s `TestContendedHistoryIsLinearizable`), except in the tests that stall a replica on purpose. Its 900 ms follower stalls showed as tick gaps of 929 ms (at the production timeout) and 906 ms (at the test timing), and as gaps of 902 ms between the follower's messages to the leader in both |
 
 In this change's runs, every message gap over 1 s was in a test that stops, kills or
 cuts off a replica on purpose. The first two runs' gaps were recorded before message
@@ -93,15 +95,16 @@ the length of two of its 900 ms slowed syncs, most likely two that came with no 
 between them. A follower's own tick gap does not bring its election closer: the loop's
 ticker drops the ticks it misses, so a stalled follower counts less time, not more. What
 counts here is the leader's CheckQuorum, which hears the follower's messages: the
-follower's longest gap between two messages to the leader was 902 ms, under the 2 s
-window (50 ticks of 40 ms), with the leader's other follower stopped by the test. Two
-stalls with no message between them, about 1.8 s, would still keep the leadership, by
-about 200 ms. Three would not, about 2.7 s. An update can make the follower sync more
-than once (its entries, then its state once they commit), so three in a row with no message
-between them is possible (anticipated, not yet encountered). The test does not check
-that the follower sends between syncs. In run 51607969975, the 700 ms case at the test
-timing (a 30 ms tick) showed a tick gap of 724 ms, one stall, and in run 51617148142 (on
-the commit after it), the 900 ms case at the test timing showed 906 ms.
+follower's longest gap between two messages to the leader was 902 ms, with the leader's
+other follower stopped by the test. CheckQuorum does not slide: at the end of each window
+of 50 of its own ticks (2 s here), the leader checks whether it heard from a quorum during
+that window, and then starts the next. So a silence under 2 s can't end the leadership; one
+of 2 to 4 s ends it only if it covers a whole window; one of 4 s or more always does. Two
+stalls with no message between them, about 1.8 s, would keep the leadership. Three, about
+2.7 s, would be longer than the window and could end it. The test does not check that the
+follower sends between syncs. In run 51607969975, the 700 ms case at the test timing (a
+30 ms tick) showed a tick gap of 724 ms, one stall, and in run 51617148142 (CI on
+c1f8aa0), the 900 ms case at the test timing showed 906 ms.
 
 ### The rule, and the timing
 
