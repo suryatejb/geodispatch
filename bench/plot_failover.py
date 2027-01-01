@@ -12,8 +12,7 @@ names as drawn (the lower of the two middle runs by time to writable again):
   meanwhile.
 Every measured number and setting in them comes from the saved run files. It draws
 nothing that summarize_failover.drawable() refuses: a summary that does not report in
-full (every run counts, one commit, one machine) or no longer matches the runs, or a
-drawn run that does not count.
+full (every run counts, one commit, one machine) or no longer matches the runs.
 """
 
 from __future__ import annotations

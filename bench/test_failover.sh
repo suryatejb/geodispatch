@@ -11,6 +11,9 @@ set -uo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# failover.sh's own temporary folder goes in here too: a case that kills it with SIGKILL
+# leaves that folder, which this trap then removes.
+mkdir -p "$work/t"
 git clone -q "$repo" "$work/repo" || exit 1
 cd "$work/repo" || exit 1
 git checkout -q "$(git -C "$repo" rev-parse HEAD)" && git switch -q -c test || exit 1
@@ -50,7 +53,7 @@ chmod +x "$work/fake.test"
 
 fails=0
 run() { # run <name>: the script, output in $work/<name>.txt; prints its exit status
-  FAILOVER_EVIDENCE=$ev FAILOVER_TEST_BIN="$work/fake.test" FAILOVER_CPUS=0 timeout 120 bash bench/failover.sh > "$work/$1.txt" 2>&1
+  TMPDIR="$work/t" FAILOVER_EVIDENCE=$ev FAILOVER_TEST_BIN="$work/fake.test" FAILOVER_CPUS=0 timeout 120 bash bench/failover.sh > "$work/$1.txt" 2>&1
   echo $?
 }
 verdict() {
@@ -191,7 +194,7 @@ case "$1 $2" in
 esac
 GO
 chmod +x "$work/gobin/go"
-build() { PATH="$work/gobin:$PATH" FAKE_BIN="$work/fake.test" FAILOVER_EVIDENCE=$ev FAILOVER_CPUS=0 timeout 120 bash bench/failover.sh > "$work/$1.txt" 2>&1; echo $?; }
+build() { TMPDIR="$work/t" PATH="$work/gobin:$PATH" FAKE_BIN="$work/fake.test" FAILOVER_EVIDENCE=$ev FAILOVER_CPUS=0 timeout 120 bash bench/failover.sh > "$work/$1.txt" 2>&1; echo $?; }
 s=$(FAKE_GO_DIRTY=1 build build-dirty)
 rm -f stray
 [ "$s" = 1 ] && grep -q 'the tree or HEAD changed while the test binary was built' "$work/build-dirty.txt" && [ "$(ran build-dirty)" = 0 ] &&

@@ -177,17 +177,15 @@ def summarize(results: str) -> dict:
 def drawable(results: str):
     """The summary, and the drawn run's report and calls, for the charts; raises ValueError
     if they must not be drawn: a summary that does not report in full or no longer matches
-    the runs, a drawn run that does not count, no calls, or no catch-up by snapshot."""
+    the runs (so the drawn run counts), no calls, or no catch-up by snapshot."""
     with open(os.path.join(results, "summary.json"), encoding="utf-8") as f:
         s = json.load(f)
     if s.get("problems") or s.get("target_met") is None or "drawn" not in s:
         raise ValueError(f"the summary does not report in full: {s.get('problems')}")
+    # A summary that still matches the runs names a drawn run that counts.
     if json.loads(json.dumps(summarize(results))) != s:
         raise ValueError("summary.json does not match the runs: summarize them again")
     run_dir = os.path.join(results, f"run{s['drawn']}")
-    p = problems(run_dir)
-    if p:
-        raise ValueError(f"the drawn run does not count: {p}")
     with open(os.path.join(run_dir, REPORT), encoding="utf-8") as f:
         rep = json.load(f)
     with open(os.path.join(run_dir, OPS), encoding="utf-8", newline="") as f:
