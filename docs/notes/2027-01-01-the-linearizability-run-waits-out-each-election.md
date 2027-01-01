@@ -8,8 +8,9 @@ has to meet a change of leader or term, which the replica answers as "the leader
 the proposal's outcome is unknown" (`changed`). After the stall fix (#49), it sometimes
 failed with "no try saw the leader or the term change: the run did not fail over". The AI
 tool found it while merging `main` into the failure test's branch (#21), and ran it on my
-laptop (WSL, 16 logical CPUs, under the race detector, four CPUs per run, with other runs
-on the other CPUs). Every run below passed the sleep check: each run's elapsed time on
+laptop (WSL, 16 logical CPUs, under the race detector, each set of runs on four CPUs of
+its own, with other runs on the other CPUs; in the 96 runs after the second review, 16 ran
+one after another on each of three sets of four CPUs at once). Every run below passed the sleep check: each run's elapsed time on
 WSL's clock, on Linux's monotonic clock and on Windows' clock agreed within 2 s, and a
 heartbeat written every 10 s beside it had no gap over 30 s, so the laptop did not sleep
 during it.
@@ -48,18 +49,19 @@ on together, so the six clients end up waiting on one replica, and a change on a
 replica, or in the 10 ms pause between tries, meets none.
 
 Each of the six failing runs with Raft's log on, from the replicas' and the test's own logs
-(one clock). In every one, the leader's kill was followed by no change that a try met:
+(one clock). In every one, the leader's kill was followed by no change that a try met.
+The last column is what I infer from each row, not something the runs show:
 
-| Run | What happened after the leader's kill | Which fix alone would have been enough |
+| Run | What happened after the leader's kill | Which fix alone would likely have been enough |
 |---|---|---|
-| Raft's log, b1 | the leader was killed last; the first pre-vote came 2.44 s after, 0.06 s before the end | the longer wait |
+| Raft's log, b1 | the leader was killed last; the first pre-vote came 2.44 s after, 0.06 s before the end: a change inside the run, which tries still in flight could have met. The tries were not logged | not known; likely either |
 | Raft's log, a4 | the leader was killed first; there was no leader until 3.55 s after, 1.04 s after the next kill, inside the run. The tries were not logged, so why none met it is not known; it fits herding | not known |
-| every try, a6 | the leader was killed last; replica 2's pre-vote came 2.17 s after, 0.33 s before the end, and no new term came before the end (the lines kept show only the changes of role, not why replica 1 gave no vote in time). All six tries in flight were waiting on replica 1 | likely either: a longer wait lets the election finish; spread clients would have had tries on replica 2 at its pre-vote |
-| every try, b4 | the leader was killed second; replica 1's pre-vote came 2.52 s after, 17 ms after the next kill, when all six tries had just failed together on that replica and were in their pause | the longer wait (the election well before the next kill) |
+| every try, a6 | the leader was killed last; replica 2's pre-vote came 2.17 s after, 0.33 s before the end, and no new term came before the end (why the pre-vote led to no new term is not known: no vote messages were kept). All six tries in flight were waiting on replica 1 | likely either: a longer wait lets the election finish; spread clients would have had tries on replica 2 at its pre-vote |
+| every try, b4 | the leader was killed second; replica 1's pre-vote came 2.52 s after, 17 ms after the next kill (of replica 3), when all six tries had just failed together on replica 3 and were in their pause; replica 1 won a new term 9 ms later, 2.49 s before the end, with replica 2 already at that term; no later change came | likely the longer wait (the election well before the next kill), or the random pause added later |
 | every try, b5 | the leader was killed last; replica 1 won a new term with replica 3's vote 1.98 s after, 0.53 s before the end, while all six tries were waiting on replica 2, which learned of the term 1 ms after their deadline | spreading the clients |
 | every try, b7 | the leader was killed last; no pre-vote came in the 2.5 s before the end | the longer wait |
 
-So neither fix alone covers every run: b5 needs the spreading, b7 and b1 the longer wait.
+So neither fix alone covers every run: b5 needs the spreading, b7 the longer wait.
 
 ### The fixes
 
@@ -77,9 +79,11 @@ fail together spread out. A client still stays on a replica that answered it.
 **After a failed try, a client pauses 10 ms and up to 100 ms more, at random,** where it
 paused 10 ms. Picking a replica at random spreads the clients over the replicas but not
 over time: tries that fail together, at a kill or at their 1 s deadline, would otherwise
-start and end together from then on, and b4 (all six in their pause) and b5 (all six just
-past their deadline) are misses of that kind. This was added after the 48 runs on
-de30c03 below, whose fewest changes in a run was 1.
+start and end together from then on. b4 (all six in their pause) and b5 (all six just past
+their deadline) were misses in time as well as on one replica, under the old step to the
+next replica, so they do not show what is left once clients pick replicas at random. The
+pause was added because of the 48 runs on de30c03 below, in which one run had only 1 try
+that saw a change, and another 2.
 
 What is left to chance: the fixes make a miss less likely, not impossible. The longer wait
 makes the election after a kill of the leader come inside the run, if no replica stalls
@@ -87,7 +91,9 @@ longer than the margin; but a try still has to be waiting on a replica at the mo
 leader or term changes, and six clients spread at random can still all be on another
 replica, or all between tries, at that moment. `changed > 0` still depends on chance. How
 likely a miss is, is only bounded by the runs below: with none failing in n runs, the
-failure rate is under about 3/n, with 95% confidence.
+failure rate is under about 3/n, with 95% confidence. These bounds are for this laptop and
+the way the runs were made, not for CI, and they treat the runs as independent, which runs
+sharing a machine at the same time are not quite.
 
 Checks:
 
@@ -124,8 +130,9 @@ saw a change in a run was 1, and the next fewest 2; the other 46 had 6 to 18. A 
 was one try away from failing, so a miss was still likely enough to matter, and the random
 pause above was added.
 
-With the pause, before its commit, 48 runs the same way, on exactly the commit's tree (the
-copy was compared with the file committed): all 48 passed, with 4 to 18 tries that saw a
+With the pause, before its commit, 48 runs the same way, on a clean copy of de30c03 with
+the pause's diff applied (it changes only the test file, and the copied test file was
+compared with the one committed): all 48 passed, with 4 to 18 tries that saw a
 change in each run, 7 to 23 that found a replica down, and as many calls, assignments and
 conflicts as without it (means of 630 assignments and 2051 conflicts a run, against 613 and
 2020). 48 runs cannot show that the pause lowers the failure rate; they show the fewest

@@ -30,18 +30,22 @@ import (
 // from a killed leader has started an election, and twice the worst stall seen on CI
 // (worstStall) more. The timeout is counted in ticks, and a stalled replica counts its
 // ticks late, so in wall time the election can come later than the timeout; the margin
-// covers a stall as long as worstStall on the way, twice over. At a shorter wait, a kill of
-// the leader could end the run before the election, and the run would show no failover.
+// covers a stall as long as worstStall on the way, twice over. At a shorter wait, the last
+// kill, if of the leader, could end the run before the election, and the run would show no
+// failover; and an earlier one could be followed by the next kill just as the election
+// came, with every try just failed on the replica killed and in its pause (run b4 in the
+// notes).
 const afterEachKill = 2*testReplicaElectionTicks*testReplicaTick + 2*worstStall
 
 // The kills leave time for an election, and the run still ends within a lease: every
 // assignment is made with a 30 s lease, which the model leaves out. The run is the 1.5 s
-// before the kills, the three kills' waits, and the last tries' 1 s deadline.
+// before the kills, the three kills' waits, and the last tries' 1 s deadline with the
+// pause of up to 110 ms after a failed one.
 func TestTheKillsLeaveTimeForAnElection(t *testing.T) {
 	if longest := 2 * testReplicaElectionTicks * testReplicaTick; afterEachKill < longest+2*worstStall {
 		t.Fatalf("the load stays on for %v after each kill, under the test replicas' longest election timeout (%v) and twice the worst stall seen on CI (%v)", afterEachKill, longest, worstStall)
 	}
-	if run := 1500*time.Millisecond + 3*afterEachKill + time.Second; run >= 30*time.Second {
+	if run := 1500*time.Millisecond + 3*afterEachKill + time.Second + 110*time.Millisecond; run >= 30*time.Second {
 		t.Fatalf("the kills and the last tries take %v, as long as a lease", run)
 	}
 }
