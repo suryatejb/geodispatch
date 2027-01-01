@@ -274,7 +274,8 @@ func TestMaxElectionTicksIsTheOwnersLimit(t *testing.T) {
 func TestStartAcceptsTheMostElectionTicks(t *testing.T) {
 	dir := t.TempDir()
 	n, err := Start(Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: time.Millisecond, ElectionTicks: MaxElectionTicks, ExpireEvery: never})
+		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: time.Millisecond, ElectionTicks: MaxElectionTicks, ExpireEvery: never,
+		NoBatch: batchOff()})
 	if err != nil {
 		t.Fatalf("ElectionTicks %d, the most allowed, was refused: %v", MaxElectionTicks, err)
 	}
@@ -290,7 +291,8 @@ func TestStartAcceptsTheMostElectionTicks(t *testing.T) {
 func TestStartAcceptsTwoElectionTicks(t *testing.T) {
 	dir := t.TempDir()
 	n, err := Start(Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: 2, ExpireEvery: never})
+		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: 2, ExpireEvery: never,
+		NoBatch: batchOff()})
 	if err != nil {
 		t.Fatalf("ElectionTicks 2, the documented minimum, was refused: %v", err)
 	}

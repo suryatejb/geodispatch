@@ -75,6 +75,7 @@ func serverInfo(o options) prometheus.Gauge {
 			"expire_every":   o.expireEvery.String(),
 			"snapshot_every": strconv.FormatUint(o.snapshotEvery, 10),
 			"keep_entries":   strconv.FormatUint(o.keepEntries, 10),
+			"batch":          strconv.FormatBool(o.batch),
 			"faults":         faults(),
 			"gomaxprocs":     strconv.Itoa(runtime.GOMAXPROCS(0)),
 			"cpus":           buildinfo.CPUAffinity(),
