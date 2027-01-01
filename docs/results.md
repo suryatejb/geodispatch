@@ -8,8 +8,8 @@ produced. Nothing here ran on AWS.
 
 | Phase | Result | Where it ran | Target |
 |---|---|---|---|
-| 0 | Nearest-k p99 1.47 ms, p99.9 1.82 ms at 2,000 queries/s, k = 10, with 10,000 updates/s (open loop, from each request's scheduled time) | One process, local (WSL), 4 server CPUs | p99 under 20 ms, p99.9 under 50 ms (revision proposed, waiting for approval) |
-| 0 | One index process kept up with 1,280,000 updates/s; at 2,560,000 it no longer did | Same | 10,000 updates/s |
+| 0 | Nearest-k p99 1.47 ms, p99.9 1.82 ms at 2,000 queries/s, k = 10, with 10,000 updates/s (open loop, from each request's scheduled time) | One process, local (WSL), 4 server CPUs | Phase 0's: p99 under 20 ms, p99.9 under 50 ms (revised after Phase 0: under 10 ms and 25 ms, end to end through the gateway) |
+| 0 | One index process kept up with 1,280,000 updates/s; at 2,560,000 it no longer did | Same | Phase 0's: 10,000 updates/s (revised after Phase 0: the index tier keeps up with 100,000) |
 | 0 | The single index lock stays: updates were not slower with queries (ratio 0.31; the rule needed above 3 and above 5 ms) | Same, on 2 and 4 server CPUs | A rule written before the runs |
 
 ## Phase 0: skeleton and baseline
@@ -20,8 +20,9 @@ vehicle's `seq`), and `cmd/loadgen`, an open-loop load generator with rush-hour 
 demand. Malformed and out-of-order updates are rejected or dropped, and counted. CI runs
 the tests with the race detector, the fuzz targets, lint, a secret scan and govulncheck.
 
-**Status:** done, except the owner's approval of the revised targets, which are proposed
-in the [engineering notes](notes/2026-12-22-the-baseline-results.md#proposed-revised-targets).
+**Status:** done. The revised targets it proposed in the
+[engineering notes](notes/2026-12-22-the-baseline-results.md#proposed-revised-targets): I
+approved them on 2027-01-01, and they are now in the [outline](outline.md#2-goals-targets-and-non-goals).
 
 **How it was measured:** `bench/baseline.sh` ran 22 settings, 64 runs (three per setting,
 one for a check that needed only one): 70 s, of which the first 10 s are a warm-up; 10,000 vehicles; updates in batches of 100; at most
