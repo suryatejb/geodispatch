@@ -45,6 +45,9 @@ out="$GEODISPATCH_FAILURE_OUT"
 n="${out##*/run}"
 case "$PWD" in */cmd/assignd) ;; *) echo "fake: run from $PWD, not cmd/assignd" >&2; exit 9 ;; esac
 if [ "${GEODISPATCH_FAILURE_TICK:-}" != production ]; then echo "fake: GEODISPATCH_FAILURE_TICK is '${GEODISPATCH_FAILURE_TICK:-}'" >&2; exit 9; fi
+# A measurement runs the replicas batched: the tests' switch for batching off must not
+# reach the test binary, however the runner came to set it.
+if [ -n "${GEODISPATCH_TEST_BATCH+set}" ]; then echo "fake: GEODISPATCH_TEST_BATCH is set ('${GEODISPATCH_TEST_BATCH}')" >&2; exit 9; fi
 case " $* " in *" -test.run ^TestFailureLeaderKilledUnderLoad\$/^leader_killed\$ "*) ;; *) echo "fake: asked for $*" >&2; exit 9 ;; esac
 root="$(git rev-parse --show-toplevel)"
 [ "${FAKE_KILL_RUNNER:-}" = "$n" ] && { kill -9 "$(ps -o ppid= -p "$PPID" | tr -d ' ')" 2> /dev/null; kill -9 "$PPID"; exit 1; }
