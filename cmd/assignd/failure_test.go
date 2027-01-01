@@ -754,8 +754,10 @@ func saveReport(t *testing.T, name string, run history.Run, rep history.Report, 
 	// The installs' times come from the replica's log, which has the wall clock only, so
 	// the catch-up's other times are taken by the wall clock too (Round(0) drops the
 	// monotonic reading), to keep its marks on one clock: a step of the wall clock during
-	// the run moves them all, and the clocks check bounds that step.
-	wall := func(at time.Time) float64 { return float64(at.Round(0).Sub(run.KilledAt.Round(0)).Microseconds()) / 1000 }
+	// the run would shift the marks after it, and the clocks check bounds that step.
+	wall := func(at time.Time) float64 {
+		return float64(at.Round(0).Sub(run.KilledAt.Round(0)).Microseconds()) / 1000
+	}
 	catch := struct {
 		RestartedMs, SentMs, AnsweredMs float64
 		Installs                        []install
