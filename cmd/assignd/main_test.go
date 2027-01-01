@@ -184,8 +184,12 @@ func (r *replica) start(t *testing.T, extra ...string) {
 	// limit kills is never recorded as living less than the limit.
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
-	args := append([]string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
-		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", testReplicaTick.String(), "-expire-every", "200ms", "-election-ticks", fmt.Sprint(testReplicaElectionTicks)}, extra...)
+	args := []string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
+		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", testReplicaTick.String(), "-expire-every", "200ms", "-election-ticks", fmt.Sprint(testReplicaElectionTicks)}
+	if batchOff() {
+		args = append(args, "-batch=false")
+	}
+	args = append(args, extra...)
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
 	if r.cwd == "" {
 		r.cwd = t.TempDir() // so that a relative path stays out of the source tree
@@ -232,6 +236,17 @@ func (r *replica) start(t *testing.T, extra ...string) {
 		if hit && !r.limitWanted {
 			t.Errorf("replica %d %s", r.id, limitNote(limit, ended.Sub(started)))
 		}
+		// A replica that started ran in the mode the tests run in: its flag says so, and
+		// so does the line raftnode writes when it starts, from the Config it was given
+		// (the start line comes after raftnode has started).
+		if s := out.String(); strings.Contains(s, "assignd: id=") {
+			if !strings.Contains(s, fmt.Sprintf(" batch=%v ", !batchOff())) {
+				t.Errorf("replica %d did not run with batch=%v:\n%s", r.id, !batchOff(), s)
+			}
+			if !strings.Contains(s, fmt.Sprintf("replica %d starts: proposals batched=%v\n", r.id, !batchOff())) {
+				t.Errorf("replica %d's raftnode did not start with proposals batched=%v:\n%s", r.id, !batchOff(), s)
+			}
+		}
 		report := t.Logf
 		if r.reportf != nil {
 			report = r.reportf
@@ -242,6 +257,20 @@ func (r *replica) start(t *testing.T, extra ...string) {
 			}
 		}
 	})
+}
+
+// batchOff reports whether the tests run their replicas with batching off
+// (GEODISPATCH_TEST_BATCH=off). Any other value but empty fails the test run, so that a
+// misspelt mode can't pass for the default.
+func batchOff() bool {
+	switch v := os.Getenv("GEODISPATCH_TEST_BATCH"); v {
+	case "":
+		return false
+	case "off":
+		return true
+	default:
+		panic("GEODISPATCH_TEST_BATCH must be empty or off, not " + v)
+	}
 }
 
 // limitNote says that a replica's process was killed by its limit, and how long it ran.

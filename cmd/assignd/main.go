@@ -52,7 +52,7 @@ type options struct {
 	peers             string
 	listen            string
 	data, tmpfs       string
-	isNew             bool
+	isNew, batch      bool
 	tick, expireEvery time.Duration
 	electionTicks     int
 	snapshotEvery     uint64
@@ -72,6 +72,7 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.DurationVar(&o.tick, "tick", 100*time.Millisecond, "Raft's tick: the leader's heartbeat")
 	fs.IntVar(&o.electionTicks, "election-ticks", raftnode.DefaultElectionTicks, "Raft's election timeout in ticks: a follower that hears no leader for this many ticks to twice as many less one starts an election; 2 to 100 (a failover waits for it)")
 	fs.DurationVar(&o.expireEvery, "expire-every", time.Second, "how often the leader ends leases that were not renewed")
+	fs.BoolVar(&o.batch, "batch", true, "propose the writes waiting together in one Raft Ready, sharing one log write and sync; false: one Ready for each")
 	fs.Uint64Var(&o.snapshotEvery, "snapshot-every", 0, "Raft entries applied between snapshots of the state machine (0: 10,000)")
 	fs.Uint64Var(&o.keepEntries, "keep-entries", 0, "entries before a snapshot kept in memory for a follower a little behind (0: 5,000)")
 	fs.BoolVar(&o.raftLog, "raft-log", false, "write etcd Raft's own log to standard error (elections, votes, and why a proposal was dropped), and a line a second on the replica's state and its links to the others")
@@ -241,7 +242,7 @@ func run(ctx context.Context, o options) int {
 	n, err := raftnode.Start(raftnode.Config{
 		ID: o.id, Peers: ids, New: o.isNew, LogDir: logDir, StateDir: stateDir,
 		FS: logFS(wal.OS{}), Rules: assign.DefaultConfig, Transport: tr,
-		Tick: o.tick, ElectionTicks: o.electionTicks, ExpireEvery: o.expireEvery, Logf: logf,
+		Tick: o.tick, ElectionTicks: o.electionTicks, ExpireEvery: o.expireEvery, Logf: logf, NoBatch: !o.batch,
 		SnapshotEvery: o.snapshotEvery, KeepEntries: o.keepEntries, RaftLog: raftLog,
 		OnCommitted: m.committed, OnSnapshot: m.snapshotTaken,
 	})
@@ -299,7 +300,7 @@ func run(ctx context.Context, o options) int {
 		go func() { errs <- metricsSrv.Serve(metricsLis) }()
 		metricsAddr = metricsLis.Addr().String()
 	}
-	fmt.Printf("assignd: id=%d raft=%s listen=%s metrics=%s tick=%v election-ticks=%d\n", o.id, raftLis.Addr(), apiLis.Addr(), metricsAddr, o.tick, o.electionTicks)
+	fmt.Printf("assignd: id=%d raft=%s listen=%s metrics=%s batch=%v tick=%v election-ticks=%d\n", o.id, raftLis.Addr(), apiLis.Addr(), metricsAddr, o.batch, o.tick, o.electionTicks)
 
 	status := 0
 	select {
