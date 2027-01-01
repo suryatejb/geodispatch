@@ -3,13 +3,16 @@
     python3 bench/summarize_phase1.py --settings        # one line per setting: name, then assignd flags | assignload flags
     python3 bench/summarize_phase1.py --placement       # the replicas' CPU lists, then the generator's
     python3 bench/summarize_phase1.py --check <runN.json> <setting>
+    python3 bench/summarize_phase1.py --attempts <root> [<reported>]  # every whole call's attempt, as Markdown
     python3 bench/summarize_phase1.py [results dir]     # writes summary.md and summary.json there
 
 The rules were written down before the runs, in
 docs/notes/2026-12-24-phase-1-measurements-decided-before-the-runs.md. A run counts only
 if every check below passes; a setting is reported only if all three of its runs count.
 Beside each runN.json, bench/phase1.sh writes runN.status: how tools/assigntest.sh ended
-("exit 0" if it ended cleanly). A run without "exit 0" there does not count.
+("exit 0" if it ended cleanly). A run without "exit 0" there does not count. It also
+writes runN.memory: the memory available before the run, and where that figure came from.
+A run whose figure did not come from /proc/meminfo (a test's hook) does not count.
 """
 
 import json
@@ -75,6 +78,19 @@ def read_status(path):
             return f.read().strip()
     except OSError:
         return None
+
+
+def memory_problem(path):
+    """Why the memory figure recorded before the run whose result is at <path> can't stand
+    for the machine's, or None: it must come from /proc/meminfo."""
+    try:
+        with open(path[:-len(".json")] + ".memory", encoding="utf-8") as f:
+            m = f.read().strip()
+    except OSError:
+        m = ""
+    if not m.endswith(", from /proc/meminfo"):
+        return f"the memory figure before the run is not from /proc/meminfo: {m or 'not recorded'}"
+    return None
 
 
 def run_problem(d, setting, run, status):
@@ -205,7 +221,7 @@ def summarize(results):
             try:
                 with open(path, encoding="utf-8") as f:
                     d = json.load(f)
-                problem = run_problem(d, setting, run, status)
+                problem = run_problem(d, setting, run, status) or memory_problem(path)
                 if not problem:
                     runs.append(figures(d))
                     counted.append(run)
@@ -486,6 +502,38 @@ def markdown(s):
     return "\n".join(lines)
 
 
+def attempts(root, reported=""):
+    """Every whole call's attempt under <root> (one folder per commit, as bench/phase1.sh
+    keeps them), in the order they started, with how many of its runs count and the
+    target's verdict, as Markdown; the one named <reported> is marked."""
+    total = RUNS * len(settings())
+    lines = ["# Every attempt at the Phase 1 measurements", "",
+             "One line per commit a whole call ran at, in the order the attempts started; "
+             "the measurements reported are the ones in this folder, marked.", "",
+             "| Commit | Started (UTC) | Runs that count | Target |", "|---|---|---|---|"]
+    rows = []
+    for name in os.listdir(root):
+        d = os.path.join(root, name)
+        if not os.path.isdir(d):
+            continue
+        s = summarize(d)
+        if s["mixed"]:
+            counted = "not counted: runs from more than one commit or machine set-up"
+        else:
+            n = sum(len(v["runs"]) if v["reported"] else len(v.get("counted_runs", [])) for v in s["settings"].values())
+            counted = f"{n} of {total}"
+        try:
+            with open(os.path.join(d, "attempt-started"), encoding="utf-8") as f:
+                started = f.read().strip()
+        except OSError:
+            started = ""  # none recorded: sorted first, as "unknown"
+        mark = " (reported here)" if name == reported else ""
+        verdict = {True: "met", False: "not met", None: "not reported"}[s["target"]]
+        rows.append((started, name, f"| {name}{mark} | {started or 'unknown'} | {counted} | {verdict} |"))
+    lines += [r for *_, r in sorted(rows)]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv):
     if argv[1:2] == ["--settings"]:
         for name, (server, loadgen) in settings().items():
@@ -495,12 +543,15 @@ def main(argv):
         print(" ".join(REPLICA_CPUS))
         print(LOADGEN_CPUS)
         return 0
+    if argv[1:2] == ["--attempts"] and len(argv) in (3, 4):
+        sys.stdout.write(attempts(argv[2], argv[3] if len(argv) == 4 else ""))
+        return 0
     if argv[1:2] == ["--check"]:
         path, setting = argv[2], argv[3]
         run = int(os.path.basename(path).removeprefix("run").removesuffix(".json"))
         try:
             with open(path, encoding="utf-8") as f:
-                problem = run_problem(json.load(f), setting, run, read_status(path))
+                problem = run_problem(json.load(f), setting, run, read_status(path)) or memory_problem(path)
         except FileNotFoundError:
             problem = f"no result ({read_status(path) or 'no exit status recorded'})"
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:

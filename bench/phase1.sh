@@ -9,11 +9,12 @@
 # of their own, which nothing copies into the repo, and a whole call never reuses them. A
 # call without prefixes stages its runs in the records folder, copies them into
 # bench/results/phase1 at the end, to be committed as they are, and writes the summary
-# there.
+# there, with a list of every whole call's attempt, at every commit (attempts.md).
 #
 # Every run is made at most once per commit in its folder (once as a trial, once in the
 # records, which only a whole call makes), never again. Before it starts, the script writes
-# runN.status ("started; did not finish") in its folder, and after it, how
+# runN.status ("started; did not finish") in its folder, and runN.memory (the memory
+# available before it, and where that figure came from), and after it, how
 # tools/assigntest.sh ended ("exit 0" if cleanly); the result, if there is one, goes
 # beside it as runN.json, whether it counts or not. A later call skips every run that has
 # a runN.status, and lists again the ones that did not count. So a run that left no
@@ -45,7 +46,13 @@ if ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
   exit 1
 fi
 # PHASE1_EVIDENCE replaces the evidence folder, and PHASE1_MEMINFO /proc/meminfo, for the
-# script's own tests.
+# script's own tests. PHASE1_MEMINFO is refused without PHASE1_EVIDENCE, and each run
+# records where its memory figure came from: a run counts only if it came from
+# /proc/meminfo (bench/summarize_phase1.py).
+if [ -z "${PHASE1_EVIDENCE:-}" ] && [ -n "${PHASE1_MEMINFO:-}" ]; then
+  echo "phase1.sh: PHASE1_MEMINFO is for the script's tests, with PHASE1_EVIDENCE; unset it" >&2
+  exit 1
+fi
 if [ -n "${PHASE1_EVIDENCE:-}" ]; then
   base="$PHASE1_EVIDENCE"
 else
@@ -60,7 +67,9 @@ if [ $# = 0 ]; then
 else
   results="$base/phase1-trials/${head:0:12}"
 fi
-mkdir -p "$results" "$evidence"
+# The results folder is made only just before its first run (see below), so that a call
+# refused before it runs nothing leaves no attempt behind.
+mkdir -p "$evidence"
 # One call at a time on this machine, whatever its commit: a second one would share the
 # CPUs (and, at the same commit, the staging folder).
 exec 9> "$base/phase1.lock"
@@ -112,8 +121,14 @@ for run in $(seq "$runs"); do
     # The log is named relative to the evidence base, so that no local path is written.
     logname="${evidence#"$base"/}/$name-run$run.out"
     echo "phase1.sh: $name run $run ($(date -u +%H:%M:%S), load average $(cut -d' ' -f1-3 /proc/loadavg)): assignd $server_flags; assignload $loadgen_flags -seed $run" | tee "$log"
+    if [ ! -e "$results/attempt-started" ]; then
+      mkdir -p "$results"
+      date -u +%Y-%m-%dT%H:%M:%SZ > "$results/attempt-started"
+    fi
     mkdir -p "$results/$name"
     echo "started; did not finish" > "$status_file"
+    if [ "$meminfo" = /proc/meminfo ]; then from=/proc/meminfo; else from="PHASE1_MEMINFO (a test)"; fi
+    echo "MemAvailable $avail MiB before the run, from $from" > "$results/$name/run$run.memory"
     status=0
     # shellcheck disable=SC2086 # the flags are lists of words
     env -u ASSIGNTEST_BIN_DIR GEODISPATCH_EVIDENCE="$evidence" SERVER_FLAGS="$server_flags" \
@@ -145,6 +160,8 @@ if [ ${#only[@]} = 0 ]; then
   mkdir -p bench/results/phase1
   cp -r "$results"/. bench/results/phase1/
   python3 bench/summarize_phase1.py bench/results/phase1 || true
+  # Every whole call's attempt, at every commit, so that the one reported can't hide another.
+  python3 bench/summarize_phase1.py --attempts "$base/phase1-results" "${head:0:12}" > bench/results/phase1/attempts.md
 fi
 if [ ${#failed[@]} != 0 ]; then
   printf 'phase1.sh: did not count: %s\n' "${failed[@]}" >&2

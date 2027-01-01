@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Tests of bench/phase1.sh, in a throwaway clone of the current commit, with a fake
 # tools/assigntest.sh that writes a result at once, stamped the way a Go build of the tree
-# would be. No replica, no generator, no network.
+# would be, and a cmd.exe first on PATH that answers nothing, so that no case, even with a
+# fault planted in the script, can find the real evidence folder (it stops at "not in
+# WSL"). No replica, no generator, no network.
 #
 #   bash bench/test_phase1.sh
 #
@@ -77,6 +79,11 @@ commit -am "fake assigntest"
 git update-ref refs/remotes/origin/main HEAD
 fake="$(git rev-parse HEAD)"
 
+mkdir -p "$work/bin"
+printf '#!/usr/bin/env bash\n# Fake cmd.exe: answers nothing, as outside WSL.\nexit 0\n' > "$work/bin/cmd.exe"
+chmod +x "$work/bin/cmd.exe"
+export PATH="$work/bin:$PATH"
+
 fails=0
 run() { # run <name> [prefix...]: the script, output in $work/<name>.txt; prints its exit status
   local name=$1; shift
@@ -111,6 +118,8 @@ verdict "a trial's runs go to the trials folder, not the records" $? trial
 s=$(run whole)
 [ "$s" = 0 ] && [ "$(staged phase1-results)" = 24 ] && [ "$(ran whole)" = 24 ] && [ "$(staged)" = 3 ] && [ "$(find bench/results/phase1 -name 'run*.json' | wc -l)" = 24 ] &&
   [ "$(find bench/results/phase1 -name 'run*.status' | wc -l)" = 24 ] && ! grep -rqF "$work" bench/results/phase1 &&
+  [ "$(sed 's/.*, from //' bench/results/phase1/*/run*.memory | sort | uniq -c | sed 's/^ *//')" = "24 /proc/meminfo" ] &&
+  grep -q "^| ${fake:0:12} (reported here) | [0-9T:Z-]* | 24 of 24 | met |$" bench/results/phase1/attempts.md &&
   python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if not s["problems"] and s["target"] is True and s["highest_rate"] == {"on": 2000, "off": 2000} else 1)' bench/results/phase1/summary.json &&
   [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | head -8 | sort -u)" = " run 1 (" ] &&
   [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | sed -n '9,16p' | sort -u)" = " run 2 (" ]
@@ -121,6 +130,18 @@ s=$(run whole-again)
 [ "$s" = 0 ] && [ "$(ran whole-again)" = 0 ] && [ "$(grep -c 'recorded before (exit 0); not run again' "$work/whole-again.txt")" = 24 ]
 verdict "a whole call runs none again of the runs a whole call recorded before" $? whole-again
 git checkout -q -- . && git clean -qfd bench/results
+# A whole call at a second commit: its attempts.md lists both attempts, in the order they
+# started, the second marked as the one reported.
+commit --allow-empty -m "a second attempt" && git update-ref refs/remotes/origin/main HEAD
+sleep 1 # so that the second attempt starts a second later
+s=$(run whole-2)
+a=bench/results/phase1/attempts.md
+[ "$s" = 0 ] && [ "$(grep -c '^| [0-9a-f]\{12\}' "$a")" = 2 ] &&
+  grep -q "^| ${fake:0:12} | [0-9T:Z-]* | 24 of 24 | met |$" "$a" &&
+  grep -q "^| $(git rev-parse HEAD | cut -c1-12) (reported here) | [0-9T:Z-]* | 24 of 24 | met |$" "$a" &&
+  [ "$(grep -n "^| ${fake:0:12} " "$a" | cut -d: -f1)" -lt "$(grep -n "(reported here)" "$a" | cut -d: -f1)" ]
+verdict "every whole call's attempt, at every commit, is listed in the order they started, the reported one marked" $? whole-2
+git checkout -q -- . && git clean -qfd bench/results && git reset -q --hard "$fake" && git update-ref refs/remotes/origin/main "$fake"
 
 ev="$work/ev-whole-cut"
 # A whole call that was cut off left "started; did not finish" in the records: the next
@@ -183,8 +204,25 @@ ev="$work/ev-memory"
 # Under 3 GB available: stop before the run.
 printf 'MemTotal: 16000000 kB\nMemAvailable: 2000000 kB\n' > "$work/meminfo"
 s=$(PHASE1_MEMINFO="$work/meminfo" run memory batch-on-250)
-[ "$s" = 1 ] && grep -q 'under 3 GB; stopping' "$work/memory.txt" && [ "$(ran memory)" = 0 ]
-verdict "too little memory stops the script before a run" $? memory
+[ "$s" = 1 ] && grep -q 'under 3 GB; stopping' "$work/memory.txt" && [ "$(ran memory)" = 0 ] && [ -z "$(ls "$ev/phase1-trials" 2>/dev/null)" ]
+verdict "too little memory stops the script before a run, and leaves no attempt" $? memory
+
+ev="$work/ev-memory-test"
+# A memory figure from the tests' hook: the runs are made, and none counts.
+printf 'MemTotal: 16000000 kB\nMemAvailable: 8000000 kB\n' > "$work/meminfo-big"
+s=$(PHASE1_MEMINFO="$work/meminfo-big" run memory-test batch-on-250)
+[ "$s" = 1 ] && [ "$(ran memory-test)" = 3 ] && [ "$(grep -c 'the memory figure before the run is not from /proc/meminfo' "$work/memory-test.txt")" = 3 ]
+verdict "runs whose memory figure came from the tests' hook do not count" $? memory-test
+
+# The memory hook left set in a shell, without PHASE1_EVIDENCE: refused before anything runs.
+PHASE1_MEMINFO="$work/meminfo" timeout 300 bash bench/phase1.sh batch-on-250 > "$work/hooks.txt" 2>&1; s=$?
+[ "$s" = 1 ] && grep -q 'PHASE1_MEMINFO is for the script.s tests, with PHASE1_EVIDENCE' "$work/hooks.txt" && [ "$(ran hooks)" = 0 ]
+verdict "the memory hook without PHASE1_EVIDENCE is refused" $? hooks
+
+# Without PHASE1_EVIDENCE, outside WSL (cmd.exe answers nothing): it stops before it writes anything.
+timeout 300 bash bench/phase1.sh batch-on-250 > "$work/nowsl.txt" 2>&1; s=$?
+[ "$s" = 1 ] && grep -q 'not in WSL; set PHASE1_EVIDENCE' "$work/nowsl.txt" && [ "$(ran nowsl)" = 0 ]
+verdict "without PHASE1_EVIDENCE outside WSL, nothing is written" $? nowsl
 
 ev="$work/ev-dirty"
 # A tree that isn't clean is refused before any run.
@@ -223,8 +261,8 @@ exec 8> "$ev/phase1.lock"
 flock -n 8
 s=$(run lock batch-on-250)
 exec 8>&-
-[ "$s" = 1 ] && grep -q 'another call is running' "$work/lock.txt" && [ "$(ran lock)" = 0 ]
-verdict "a second call beside a running one is refused" $? lock
+[ "$s" = 1 ] && grep -q 'another call is running' "$work/lock.txt" && [ "$(ran lock)" = 0 ] && [ ! -e "$ev/phase1-trials" ]
+verdict "a second call beside a running one is refused, and leaves no attempt" $? lock
 
 ev="$work/ev-bindir"
 # Prebuilt binaries are for tools/test_assigntest.sh only: phase1.sh does not pass them on.
