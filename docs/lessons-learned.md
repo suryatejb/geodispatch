@@ -35,7 +35,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   it: they compare the index with a brute-force search on random and crowded fleets, with
   query points on the corners and edges of cells.
 - **Fix:** the search stops only when no unsearched cell can hold a closer vehicle. The
-  bound is derived in the [engineering notes](engineering-notes.md#when-a-nearest-k-search-may-stop).
+  bound is derived in the [engineering notes](notes/2026-12-20-phase-0-the-spatial-index.md#when-a-nearest-k-search-may-stop).
 - **Prevention:** the brute-force comparison runs in CI on every push.
 - **Who did what:** I chose H3, required a conservative bound with a safety margin, and
   required the planted-bug proof. An AI tool wrote the nearest-k search and its tests.
@@ -282,18 +282,26 @@ drafts of these documents. From the first pull request of Phase 0 on, each was m
 after an automated review and a fixed merge gate (CI green, a check of the outline's
 requirements, a planted fault for every new check, and an independent automated review),
 without review by me. The outline says that the core distributed-systems code is written
-by hand; the code that falls under that so far is listed in each pull request. In Phase 1,
-that is the assignment state machine (`internal/assign`) and the replication code: the
+by hand; the code that falls under that so far is listed in each pull request. In Phase
+1, that is the assignment state machine (`internal/assign`) and the replication code: the
 replica's write-ahead log (`internal/raftnode/wal`), the boot-ID marker that keeps it
-closed after a failed write (`internal/raftnode/bootmark`), Raft's storage on the
-log, the replica's loop, the transport between replicas and its snapshots and
-compaction (`internal/raftnode`), and the replica's process (`cmd/assignd`). An AI tool
-wrote all of them. It also wrote the Phase 1 checks, in pull requests still open on
-2026-12-23: the failure test and its checks (`check/history`, #21), the Porcupine model
-(`check/linear`, #22) and the TLA+ model (`spec/Assign.tla`, #23). I decided on
-2026-12-23 that these are not the outline's hand-written simulation harness, which
-belongs to Phase 4. Whether `internal/assign` is kept as it is, although an AI tool
-wrote it, is still my decision to make.
+closed after a failed write (`internal/raftnode/bootmark`), Raft's storage on the log,
+the replica's loop, the transport between replicas and its snapshots and compaction
+(`internal/raftnode`), and the replica's process (`cmd/assignd`). An AI tool wrote all of
+them, and the fix to the replica's loop for a write waiting on a replica that installs a
+snapshot (#28), the replica's measures of its commits and snapshots (`internal/raftnode`
+and `cmd/assignd`, #30), the election timeout as a setting with its upper limit (#40 and
+#50). In a pull request still open on 2026-12-31 it also wrote proposal
+batching with a switch to turn it off (`internal/raftnode` and `cmd/assignd`, #29). It
+also wrote the Phase 1 checks: the Porcupine model (`check/linear`, #22), the TLA+ model
+(`spec/Assign.tla`, #23), and, open on 2026-12-31, the failure test and its checks
+(`check/history`, #21), and the Phase 1 measurement scripts (#47). I decided on
+2026-12-23 that these are not the outline's hand-written simulation harness, which belongs
+to Phase 4. I decided on 2026-12-23 that each pull request's notes go in a dated file of
+their own; an AI tool moved the earlier notes into `docs/notes/` and wrote the script
+that checked the move, run once on the commit that made it and not kept on main. Whether
+`internal/assign` is
+kept as it is, although an AI tool wrote it, is still my decision to make.
 
 ## What I'd do next
 

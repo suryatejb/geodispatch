@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -33,6 +34,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	pb "go.etcd.io/raft/v3/raftpb"
 	"google.golang.org/grpc"
 
 	geov1 "github.com/suryatejb/geodispatch/api/geodispatch/v1"
@@ -49,6 +54,11 @@ type options struct {
 	data, tmpfs       string
 	isNew, batch      bool
 	tick, expireEvery time.Duration
+	electionTicks     int
+	snapshotEvery     uint64
+	keepEntries       uint64
+	raftLog           bool
+	metrics           string
 }
 
 func defineFlags(fs *flag.FlagSet) *options {
@@ -59,9 +69,14 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.StringVar(&o.data, "data", "", "the replica's data directory: the log in wal/, the state in state/; on a local disk, with wal/ not the root of a volume")
 	fs.StringVar(&o.tmpfs, "tmpfs-dir", "/dev/shm/geodispatch", "a directory on a tmpfs, for the marker that outlives the process but not the machine")
 	fs.BoolVar(&o.isNew, "new", false, "create the group: only at the replica's first start")
-	fs.DurationVar(&o.tick, "tick", 100*time.Millisecond, "Raft's tick; an election takes 10 to 20 ticks")
+	fs.DurationVar(&o.tick, "tick", 100*time.Millisecond, "Raft's tick: the leader's heartbeat")
+	fs.IntVar(&o.electionTicks, "election-ticks", raftnode.DefaultElectionTicks, "Raft's election timeout in ticks: a follower that hears no leader for this many ticks to twice as many less one starts an election; 2 to 100 (a failover waits for it)")
 	fs.DurationVar(&o.expireEvery, "expire-every", time.Second, "how often the leader ends leases that were not renewed")
 	fs.BoolVar(&o.batch, "batch", true, "propose the writes waiting together in one Raft Ready, sharing one log write and sync; false: one Ready for each")
+	fs.Uint64Var(&o.snapshotEvery, "snapshot-every", 0, "Raft entries applied between snapshots of the state machine (0: 10,000)")
+	fs.Uint64Var(&o.keepEntries, "keep-entries", 0, "entries before a snapshot kept in memory for a follower a little behind (0: 5,000)")
+	fs.BoolVar(&o.raftLog, "raft-log", false, "write etcd Raft's own log to standard error (elections, votes, and why a proposal was dropped), and a line a second on the replica's state and its links to the others")
+	fs.StringVar(&o.metrics, "metrics", "", "HTTP address for /metrics: call, commit and snapshot times, the Raft term and leadership, and how the replica was started; a loopback IP until TLS is built; empty: none")
 	return o
 }
 
@@ -115,13 +130,7 @@ func hostPort(addr string) bool {
 // may listen or connect beyond the machine. A name is refused even if it is
 // "localhost", since a name can resolve to any address.
 func loopbackOnly(listen string, peers map[uint64]string) error {
-	check := func(what, addr string) error {
-		host, _, err := net.SplitHostPort(addr)
-		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-			return fmt.Errorf("%s %q is not a loopback address (127.x.x.x or ::1, written as an IP): without TLS, which is not built yet, a replica must not listen or connect beyond this machine", what, addr)
-		}
-		return nil
-	}
+	check := loopback
 	if err := check("-listen", listen); err != nil {
 		return err
 	}
@@ -134,6 +143,15 @@ func loopbackOnly(listen string, peers map[uint64]string) error {
 		if err := check(fmt.Sprintf("-peers: replica %d's address", id), peers[id]); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// loopback refuses addr, named what in the error, unless it is a loopback IP.
+func loopback(what, addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("%s %q is not a loopback address (127.x.x.x or ::1, written as an IP): without TLS, which is not built yet, a replica must not listen or connect beyond this machine", what, addr)
 	}
 	return nil
 }
@@ -159,6 +177,14 @@ func run(ctx context.Context, o options) int {
 	if err := loopbackOnly(o.listen, peers); err != nil {
 		logf("%v", err)
 		return 1
+	}
+	// The metrics say how busy the replica is and how fast its disk is: loopback only too
+	// (which also refuses an address with no host).
+	if o.metrics != "" {
+		if err := loopback("-metrics", o.metrics); err != nil {
+			logf("%v", err)
+			return 1
+		}
 	}
 	if !filepath.IsAbs(o.data) {
 		logf("-data must be an absolute path")
@@ -205,10 +231,20 @@ func run(ctx context.Context, o options) int {
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	tr := raftnode.NewGRPCTransport(others)
 	defer tr.Close()
+	var raftLog *log.Logger // nil: raftnode discards Raft's own log
+	if o.raftLog {
+		raftLog = log.New(os.Stderr, fmt.Sprintf("raft %d: ", o.id), log.LstdFlags|log.Lmicroseconds)
+	}
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	reg.MustRegister(serverInfo(o))
+	m := newMetrics(reg)
 	n, err := raftnode.Start(raftnode.Config{
 		ID: o.id, Peers: ids, New: o.isNew, LogDir: logDir, StateDir: stateDir,
 		FS: logFS(wal.OS{}), Rules: assign.DefaultConfig, Transport: tr,
-		Tick: o.tick, ExpireEvery: o.expireEvery, Logf: logf, NoBatch: !o.batch,
+		Tick: o.tick, ElectionTicks: o.electionTicks, ExpireEvery: o.expireEvery, Logf: logf, NoBatch: !o.batch,
+		SnapshotEvery: o.snapshotEvery, KeepEntries: o.keepEntries, RaftLog: raftLog,
+		OnCommitted: m.committed, OnSnapshot: m.snapshotTaken,
 	})
 	if err != nil {
 		logf("%v", err)
@@ -217,6 +253,8 @@ func run(ctx context.Context, o options) int {
 		}
 		return 1
 	}
+
+	registerRaftGauges(reg, n.Status)
 
 	unsafe := func(cause error) int { return marker.Exit(bootID, cause, os.Stderr) }
 	stop := func(status int) int { return stopReplica(n, status, unsafe, logf) }
@@ -231,12 +269,38 @@ func run(ctx context.Context, o options) int {
 		_ = raftLis.Close()
 		return stop(1)
 	}
-	raftSrv, apiSrv := raftnode.NewRaftServer(o.id, n.Step), grpc.NewServer()
+	step := n.Step
+	if o.raftLog { // count what each peer sends, for the status lines (watch.go)
+		recv := newReceived()
+		step = func(m *pb.Message) { recv.add(m.GetFrom()); n.Step(m) }
+		done := make(chan struct{})
+		defer close(done)
+		go watch(done, time.Second, func() string { return replicaStatus(o.id, n, tr, recv) }, logf)
+	}
+	var metricsSrv *http.Server
+	var metricsLis net.Listener
+	if o.metrics != "" {
+		if metricsLis, err = net.Listen("tcp", o.metrics); err != nil {
+			logf("%v", err)
+			_ = raftLis.Close()
+			_ = apiLis.Close()
+			return stop(1)
+		}
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+		metricsSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	}
+	raftSrv, apiSrv := raftnode.NewRaftServer(o.id, step), grpc.NewServer(grpc.StatsHandler(statsHandler{m}))
 	geov1.RegisterAssignmentServiceServer(apiSrv, &service{node: n})
-	errs := make(chan error, 2)
+	errs := make(chan error, 3)
 	go func() { errs <- raftSrv.Serve(raftLis) }()
 	go func() { errs <- apiSrv.Serve(apiLis) }()
-	fmt.Printf("assignd: id=%d raft=%s listen=%s batch=%v\n", o.id, raftLis.Addr(), apiLis.Addr(), o.batch)
+	metricsAddr := "none"
+	if metricsSrv != nil {
+		go func() { errs <- metricsSrv.Serve(metricsLis) }()
+		metricsAddr = metricsLis.Addr().String()
+	}
+	fmt.Printf("assignd: id=%d raft=%s listen=%s metrics=%s batch=%v tick=%v election-ticks=%d\n", o.id, raftLis.Addr(), apiLis.Addr(), metricsAddr, o.batch, o.tick, o.electionTicks)
 
 	status := 0
 	select {
@@ -255,11 +319,32 @@ func run(ctx context.Context, o options) int {
 		return unsafe(cause)
 	}
 	fmt.Println("assignd: stopping")
+	if metricsSrv != nil {
+		_ = metricsSrv.Close()
+	}
 	apiSrv.Stop()
 	raftSrv.Stop()
 	status = stop(status)
+	fmt.Printf("assignd: stalls: %s\n", stallsLine(n.Stalls()))
 	fmt.Println("assignd: stopped")
 	return status
+}
+
+// stallsLine says how long the replica went without a tick, and without a message of
+// one term from each other replica, at the longest (raftnode.Stalls), on one line: the
+// tests report it.
+func stallsLine(s raftnode.Stalls) string {
+	from := make([]uint64, 0, len(s.From))
+	for id := range s.From {
+		from = append(from, id)
+	}
+	sort.Slice(from, func(i, j int) bool { return from[i] < from[j] })
+	var b strings.Builder
+	fmt.Fprintf(&b, "the longest gap between two ticks %v", s.Tick.Round(time.Millisecond))
+	for _, id := range from {
+		fmt.Fprintf(&b, "; between two messages from replica %d %v", id, s.From[id].Round(time.Millisecond))
+	}
+	return b.String()
 }
 
 // stopper is the part of raftnode.Node that stopping it uses.

@@ -11,6 +11,14 @@
 #   proto     lint the API and the replicas' internal service, check each for breaking
 #             changes, check that the committed Go code is what buf generates from them,
 #             and that the vendored etcd Raft messages match the Go module's
+#   spec      TLC on the assign protocol's TLA+ model: no violation as built (one
+#             vehicle; two or three in one Raft group; two in two groups, with one or
+#             two rides each; three in two groups; and the settling step Phase 2
+#             needs, in three configurations), and each known-bad
+#             input found (the planted flaw, no version check; a client that gives up
+#             with a try open; a client that tries another group too soon); the TLA+
+#             tools jar is checked against its pinned SHA-256 before it runs (and an
+#             altered jar must be refused)
 #   lint      golangci-lint, go.mod and go.sum are tidy, and nothing needs cgo (the
 #             race detector in the test job still uses it)
 #   security  secret scan of the whole history (gitleaks), known vulnerabilities the
@@ -18,13 +26,19 @@
 #             every commit checked was made with the owner's noreply address
 #             (tools/commitemails)
 #   docs      Markdown links, and a lint of this workflow (actionlint)
-#   bench     the tests of the baseline's summary rules and of its runner, shellcheck on
-#             the runner, and a check that the committed summary is what summarize.py makes
-#             from the committed run files
+#   bench     the tests of the baseline's and Phase 1's summary rules and of their runners
+#             (with fake run scripts), shellcheck on the runners, and a check that the
+#             committed baseline summary is what summarize.py makes from the committed
+#             run files
+#   e2e       the tests of the result checker and of the end-to-end script (with a fake
+#             run script), shellcheck on both, then one short assignload run against a
+#             real three-replica assignd group built from the checkout
+#             (tools/e2e_assign.sh), failed unless the run counts and every check
+#             assignload makes ran (tools/e2e_check.py)
 #
 # Actions are pinned to commit SHAs. Go comes from .github/actions/go, at the version in
 # go.mod, checked against tools/go.sha256. Other tools come from tools/install-tools.sh,
-# which pins their versions and checksums.
+# which pins their versions and checksums; the TLA+ tools jar's checksum is in tools/tlc.sh.
 name: CI
 
 # Every pull request, whatever its base: stacked pull requests don't target main.
@@ -158,6 +172,65 @@ jobs:
       - name: Vendored etcd Raft messages match the Go module
         run: bash tools/check-vendored.sh
 
+  spec:
+    name: TLA+ model (TLC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: TLA+ tools
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          # The runner image has Java 21 (fail if it has gone); tools/tlc.sh checks the
+          # jar's SHA-256, which is pinned there rather than in tools/install-tools.sh.
+          echo "${JAVA_HOME_21_X64:?no Java 21 on this runner}/bin" >> "$GITHUB_PATH"
+      - name: Java version
+        run: java -version 2>&1 | grep 'version "21'
+      - name: tools/tlc.sh refuses a jar that is not the pinned one
+        run: |
+          cp "$RUNNER_TEMP/tla2tools.jar" "$RUNNER_TEMP/other.jar"
+          printf x >> "$RUNNER_TEMP/other.jar"
+          if bash tools/tlc.sh "$RUNNER_TEMP/other.jar" Assign.cfg > "$RUNNER_TEMP/other.txt" 2>&1; then exit 1; fi
+          grep 'not the pinned' "$RUNNER_TEMP/other.txt"
+      - name: The protocol as built, three vehicles in two Raft groups (two and one), has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignMixedGroups.cfg
+      - name: The protocol as built, two vehicles in two Raft groups, has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroups.cfg
+      - name: The protocol as built, two vehicles in two Raft groups and two rides each, has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroupsThreeKeys.cfg
+      - name: The protocol as built, three vehicles in one Raft group, has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignThreeVehicles.cfg
+      - name: The protocol as built, two vehicles in one Raft group, has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoVehicles.cfg
+      - name: The protocol as built has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" Assign.cfg
+      - name: The settling step Phase 2 requires, two vehicles in two Raft groups, has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroupsSettle.cfg
+      - name: The settling step, three vehicles in two Raft groups (two and one), has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignMixedGroupsSettle.cfg
+      - name: The settling step over whole rides, one rider, has no violation
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroupsSettleOneRider.cfg
+      - name: The planted flaw is found
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignNoVersionCheck.cfg expect-violation NoOrphan
+      - name: A client that gives up with a try open is found unsafe
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignEagerGiveUp.cfg expect-violation NoOrphan
+      - name: A client that tries another Raft group with a try open is found unsafe
+        timeout-minutes: 12
+        run: bash tools/tlc.sh "$RUNNER_TEMP/tla2tools.jar" AssignTwoGroupsNoWait.cfg expect-violation OneVehiclePerKey
+
   lint:
     name: Go lint
     runs-on: ubuntu-24.04
@@ -255,9 +328,46 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           shellcheck --version
-          shellcheck bench/baseline.sh bench/test_baseline.sh
+          shellcheck bench/baseline.sh bench/test_baseline.sh bench/phase1.sh bench/test_phase1.sh tools/assigntest.sh tools/test_assigntest.sh
       - name: Tests of the runner (fake load test)
         if: ${{ !cancelled() }}
         run: |
           [ -x /usr/bin/time ] || { sudo apt-get update -q && sudo apt-get install -y -q time; }
           bash bench/test_baseline.sh
+      - name: Tests of the Phase 1 runner (fake run script)
+        if: ${{ !cancelled() }}
+        run: bash bench/test_phase1.sh
+      - name: Tests of the one-run script (fake assignd and assignload)
+        if: ${{ !cancelled() }}
+        run: bash tools/test_assigntest.sh
+
+  e2e:
+    name: End-to-end test of assignments
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Tests of the result checker (fails if none run)
+        run: python3 -m unittest discover -v -s tools -p "test_e2e_check.py"
+      - name: Tests of the end-to-end script (fake run script)
+        if: ${{ !cancelled() }}
+        run: bash tools/test_e2e_assign.sh
+      - name: Shellcheck the end-to-end script and its test
+        if: ${{ !cancelled() }}
+        run: shellcheck tools/e2e_assign.sh tools/test_e2e_assign.sh
+      - name: One short run against a real three-replica assignd group
+        if: ${{ !cancelled() }}
+        run: E2E_KEEP="$RUNNER_TEMP/e2e" bash tools/e2e_assign.sh
+      - name: Keep the run's result and the replicas' logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: ignore

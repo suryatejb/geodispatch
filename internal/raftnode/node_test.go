@@ -2,7 +2,6 @@ package raftnode
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,8 +40,49 @@ type transportFunc func([]*pb.Message)
 func (f transportFunc) Send(m []*pb.Message) { f(m) }
 
 // The node tests run three replicas in one process, on real logs in temporary
-// directories, over a MemNet behind a Faults. Times are kept short: a tick of 10 ms.
-const testTick = 10 * time.Millisecond
+// directories, over a MemNet behind a Faults.
+//
+// Their timing is set so that the worst stall seen on the CI runner can't end a
+// leadership (#42). A replica's loop that stalls takes no tick and sends nothing: a
+// leader that hears from no quorum for an election timeout of its ticks steps down
+// (CheckQuorum), and a follower that hears nothing from the leader for its own timeout
+// campaigns, the shortest of which is about ElectionTicks-2 ticks (Config.ElectionTicks).
+// The rule: that shortest wait, at the test tick, is at least twice worstStall, the
+// longest gap between two ticks recorded on CI that is not shown to be at a replica's
+// snapshot install (900 ms, #21's CI run 51401152202; the notes give each source, and why
+// the gaps shown to be at an install, up to 2.36 s, are left out). The twice is the
+// margin #40's rule against slow syncs has, as a stall longer than any recorded yet may
+// come. cmd/assignd's test replicas keep the same value (its worstStall).
+const worstStall = 900 * time.Millisecond
+
+// testTick is the tick of every test replica but those of the tests about elections:
+// at testElectionTicks, a follower waits at least about 48 ticks, 1.92 s, over twice
+// worstStall (TestTheTestTimingWithstandsTheWorstStall).
+const testTick = 40 * time.Millisecond
+
+// testElectionTicks is the election timeout of every test replica but those of the
+// tests about elections (productionTimeout): 50 ticks, so a follower waits about 1.92 to
+// 3.96 s at the test tick. The rule against slow syncs (Config.ElectionTicks) is met too:
+// twice the slowest log write and sync seen on the CI runner, 203 ms, is 406 ms. The
+// production timeout's 10 ticks, at this tick, are a wait of about 320 to 760 ms:
+// TestSlowSyncsStartNoElection shows that 50 ticks keep the leadership under 900 ms
+// syncs, and its planted fault short-timeout-slow-syncs that 10 ticks lose it.
+const testElectionTicks = 50
+
+// electionTestTick is the tick of the tests about elections, which keep the production
+// election timeout, DefaultElectionTicks (productionTimeout): at 10 ticks a follower
+// waits at least about 8 ticks, 2 s, over twice worstStall. At the tick they had
+// before, 10 ms, that wait was 80 ms, and a stall of a follower of 260 ms (seen on CI,
+// #42) ended a leadership: TestAStalledFollowerKeepsTheLeader, and its planted fault
+// old-election-timing.
+const electionTestTick = 250 * time.Millisecond
+
+// productionTimeout gives a cluster's replicas the production election timeout,
+// DefaultElectionTicks, for the tests about elections: what they check is when an
+// election timeout fires (a leader's step-down, a pre-vote), and they keep the timeout
+// replicas run with, in ticks. Their tick is electionTestTick, so that the worst stall
+// seen on CI can't end a leadership.
+func productionTimeout(c *cluster) { c.electionTicks, c.tick = DefaultElectionTicks, electionTestTick }
 
 type cluster struct {
 	t      *testing.T
@@ -51,9 +91,13 @@ type cluster struct {
 	faults *Faults
 	rules  assign.Config
 	expire time.Duration
-	nodes  map[uint64]*Node
-	dirs   map[uint64]string
-	fs     map[uint64]wal.FS
+	// electionTicks and tick are the replicas' ElectionTicks and Tick: testElectionTicks
+	// and testTick, or the production timeout at electionTestTick (productionTimeout).
+	electionTicks int
+	tick          time.Duration
+	nodes         map[uint64]*Node
+	dirs          map[uint64]string
+	fs            map[uint64]wal.FS
 
 	proposeTimeout time.Duration // for replicas started from now on; 0: the default
 	// snapshotEvery and keepEntries are the replicas' SnapshotEvery and KeepEntries;
@@ -63,16 +107,68 @@ type cluster struct {
 	// noBatch is the replicas' NoBatch: set for every test when GEODISPATCH_TEST_BATCH
 	// is "off", so that the package's tests run in both modes.
 	noBatch bool
-	tick    time.Duration // the replicas' Tick; 0: testTick
-	checked bool          // checkMode has been called for the cluster's test
+	checked bool // checkMode has been called for the cluster's test
+	logf                       func(format string, args ...any) // the replicas' Logf; nil: t.Logf
+
+	started []*Node // every replica the cluster started, restarts too: reportStalls reads them
+	// reportf, if set, takes reportStalls's line in place of the test's log (for the test of
+	// the report itself).
+	reportf func(format string, args ...any)
+}
+
+// logfOrT is the replicas' Logf: c.logf, or the test's log.
+func (c *cluster) logfOrT() func(format string, args ...any) {
+	if c.logf != nil {
+		return c.logf
+	}
+	return c.t.Logf
+}
+
+// reportStalls logs, as a report line (which CI's testgate prints whether the test passes
+// or not), the longest gap between two ticks of any replica the cluster started and the
+// longest between two messages of one term from one replica to another, with the
+// timing they are to be read against. A message gap also counts the time a test stopped
+// a replica or cut its links on purpose, within one term.
+func (c *cluster) reportStalls() {
+	var tick, msg time.Duration
+	var tickAt, msgFrom, msgTo uint64
+	for _, n := range c.started {
+		s := n.Stalls()
+		if s.Tick > tick {
+			tick, tickAt = s.Tick, n.cfg.ID
+		}
+		for from, d := range s.From {
+			if d > msg {
+				msg, msgFrom, msgTo = d, from, n.cfg.ID
+			}
+		}
+	}
+	if len(c.started) == 0 {
+		return
+	}
+	m := "no message"
+	if msgTo != 0 {
+		m = fmt.Sprintf("%v (from replica %d to %d)", msg.Round(time.Millisecond), msgFrom, msgTo)
+	}
+	tg := "no tick gap"
+	if tickAt != 0 {
+		tg = fmt.Sprintf("%v (replica %d)", tick.Round(time.Millisecond), tickAt)
+	}
+	cfg := c.started[0].cfg
+	logf := c.t.Logf
+	if c.reportf != nil {
+		logf = c.reportf
+	}
+	logf("report: stalls: the longest gap between two ticks %s, between two messages %s; the tick is %v, ElectionTicks %d",
+		tg, m, cfg.Tick, cfg.ElectionTicks)
 }
 
 // newCluster starts three new replicas. expire is how often the leader proposes an
 // Expire command; tests that compare the machines at the end set it long, so that the
 // replicas stop at the same command.
-func newCluster(t *testing.T, seed uint64, rules assign.Config, expire time.Duration) *cluster {
+func newCluster(t *testing.T, seed uint64, rules assign.Config, expire time.Duration, opts ...func(*cluster)) *cluster {
 	t.Helper()
-	return newClusterOn(t, seed, rules, expire, func(uint64) wal.FS { return wal.OS{} })
+	return newClusterOn(t, seed, rules, expire, func(uint64) wal.FS { return wal.OS{} }, opts...)
 }
 
 // newClusterOn is newCluster with each replica's log on the file system fs gives.
@@ -80,7 +176,7 @@ func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Du
 	t.Helper()
 	net := NewMemNet()
 	c := &cluster{t: t, ids: []uint64{1, 2, 3}, net: net, faults: NewFaults(net, seed), rules: rules, expire: expire,
-		nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}, noBatch: batchOff()}
+		electionTicks: testElectionTicks, tick: testTick, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}, noBatch: batchOff()}
 	for _, id := range c.ids {
 		c.dirs[id] = t.TempDir()
 		c.fs[id] = fs(id)
@@ -95,6 +191,7 @@ func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Du
 			}
 		}
 		c.faults.Wait()
+		c.reportStalls()
 	})
 	for _, id := range c.ids {
 		if err := c.start(id, true); err != nil {
@@ -111,7 +208,7 @@ func (c *cluster) config(id uint64, isNew bool) Config {
 	}
 	return Config{ID: id, Peers: c.ids, New: isNew, LogDir: filepath.Join(c.dirs[id], "wal"),
 		StateDir: filepath.Join(c.dirs[id], "state"), FS: c.fs[id], Rules: c.rules, Transport: tr,
-		Tick: cmp.Or(c.tick, testTick), ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.t.Logf,
+		Tick: c.tick, ElectionTicks: c.electionTicks, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.logfOrT(),
 		SnapshotEvery: c.snapshotEvery, KeepEntries: c.keepEntries, NoBatch: c.noBatch}
 }
 
@@ -139,6 +236,7 @@ func (c *cluster) start(id uint64, isNew bool) error {
 		return err
 	}
 	c.nodes[id] = n
+	c.started = append(c.started, n)
 	c.net.Join(id, n)
 	return nil
 }
@@ -164,7 +262,9 @@ func (c *cluster) running() []uint64 {
 	return out
 }
 
-// leader waits until one of the given replicas leads and the others follow it.
+// leader waits until one of the given replicas leads and every one of them, the leader
+// too, names it the leader. It reads every status first and compares them after, so a
+// replica read before the leader is held to the same leader as one read after it.
 func (c *cluster) leader(among ...uint64) uint64 {
 	c.t.Helper()
 	if len(among) == 0 {
@@ -173,7 +273,7 @@ func (c *cluster) leader(among ...uint64) uint64 {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		var lead uint64
-		agree := true
+		named := make([]uint64, 0, len(among))
 		for _, id := range among {
 			s, ok := c.nodes[id].Status()
 			if !ok {
@@ -182,11 +282,15 @@ func (c *cluster) leader(among ...uint64) uint64 {
 			if s.IsLeader {
 				lead = id
 			}
-			if s.Lead == 0 || (lead != 0 && s.Lead != lead) {
+			named = append(named, s.Lead)
+		}
+		agree := lead != 0
+		for _, l := range named {
+			if l != lead {
 				agree = false
 			}
 		}
-		if lead != 0 && agree {
+		if agree {
 			return lead
 		}
 		time.Sleep(testTick)
@@ -483,7 +587,7 @@ func TestFailedSyncStopsTheReplica(t *testing.T) {
 	failing := map[uint64]*atomic.Bool{1: {}, 2: {}, 3: {}}
 	net := NewMemNet()
 	c := &cluster{t: t, ids: []uint64{1, 2, 3}, net: net, faults: NewFaults(net, 7), rules: assign.DefaultConfig,
-		expire: never, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}, noBatch: batchOff()}
+		expire: never, electionTicks: testElectionTicks, tick: testTick, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}, noBatch: batchOff()}
 	for _, id := range c.ids {
 		c.dirs[id] = t.TempDir()
 		c.fs[id] = syncFailFS{failing: failing[id]}
@@ -495,6 +599,7 @@ func TestFailedSyncStopsTheReplica(t *testing.T) {
 			}
 		}
 		c.faults.Wait()
+		c.reportStalls()
 	})
 	for _, id := range c.ids {
 		if err := c.start(id, true); err != nil {
@@ -533,7 +638,7 @@ func TestStartRefusals(t *testing.T) {
 	t.Chdir(t.TempDir()) // the relative directories below must not reach the source tree
 	dir := t.TempDir()
 	cfg := Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ExpireEvery: never, NoBatch: batchOff()}
+		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: testElectionTicks, ExpireEvery: never, NoBatch: batchOff()}
 	checkMode(t)
 	n, err := Start(cfg)
 	if err != nil {
@@ -630,12 +735,23 @@ func TestStartRefusals(t *testing.T) {
 		{"the state dir in the log dir", func(c *Config) { c.StateDir = filepath.Join(c.LogDir, "state") }},
 		{"the log dir in the state dir", func(c *Config) { c.LogDir = filepath.Join(c.StateDir, "wal") }},
 		{"the same dir", func(c *Config) { c.StateDir = c.LogDir }},
+		{"no election timeout", func(c *Config) { c.ElectionTicks = 0 }},
+		{"an election timeout of one tick", func(c *Config) { c.ElectionTicks = 1 }},
+		{"a negative election timeout", func(c *Config) { c.ElectionTicks = -10 }},
+		{"an election timeout over the most allowed", func(c *Config) { c.ElectionTicks = MaxElectionTicks + 1 }},
+		{"an election timeout far over the most allowed", func(c *Config) { c.ElectionTicks = 1000 }},
 	} {
 		b := cfg
 		bad.edit(&b)
 		if _, err := Start(b); !errors.Is(err, ErrBadConfig) {
 			t.Fatalf("%s: %v, want ErrBadConfig", bad.name, err)
 		}
+	}
+	// The refusal of a timeout over the limit says why: the time a failover takes.
+	over := cfg
+	over.ElectionTicks = MaxElectionTicks + 1
+	if _, err := Start(over); err == nil || !strings.Contains(err.Error(), "ElectionTicks is 101, over the most allowed, 100: a failover waits for a follower's election timeout") {
+		t.Fatalf("an election timeout of 101 ticks: %v, want a refusal that names the limit and the failover", err)
 	}
 	n, err = Start(cfg)
 	if err != nil {
@@ -791,10 +907,30 @@ func TestFaults(t *testing.T) {
 // follower acknowledges, and the vote it grants. Send runs on the replica's own loop,
 // so reading its storage there does not race.
 type checked struct {
-	t    *testing.T
-	node *atomic.Pointer[Node]
-	next Transport
-	seen *atomic.Int64 // acknowledgements and votes checked
+	t     *testing.T
+	node  *atomic.Pointer[Node]
+	next  Transport
+	seen  *atomic.Int64 // acknowledgements and votes checked
+	votes *atomic.Int64 // votes checked
+	terms *termSet      // the terms of the votes checked: one per election
+}
+
+// termSet is a set of terms that several replicas' transports add to.
+type termSet struct {
+	mu sync.Mutex
+	in map[uint64]bool
+}
+
+func (s *termSet) add(term uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.in[term] = true
+}
+
+func (s *termSet) len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.in)
 }
 
 func (c checked) Send(msgs []*pb.Message) {
@@ -814,48 +950,89 @@ func (c checked) Send(msgs []*pb.Message) {
 				c.t.Errorf("replica %d granted a vote to %d in term %d with %+v on disk", m.GetFrom(), m.GetTo(), m.GetTerm(), hs)
 			}
 			c.seen.Add(1)
+			c.votes.Add(1)
+			c.terms.add(m.GetTerm())
 		}
 	}
 	c.next.Send(msgs)
 }
 
 // A replica tells the others only what its log holds: it acknowledges entries and
-// grants votes once they are durable.
+// grants votes once they are durable. Besides the first election, the test forces
+// elections (forcedElections), as etcd Raft's leadership transfer does (MsgTimeoutNow to
+// a follower, which campaigns at once), while links lose messages, so that votes of
+// several elections are checked, each with the log of a replica that has taken entries;
+// at 50 ticks there are few elections otherwise. It counts the elections whose votes it
+// checked, one per term, and fails if they are fewer than the first one and those forced
+// (a lost vote can make an election take more than one term, so there may be more).
 func TestMessagesFollowTheLog(t *testing.T) {
 	checkMode(t)
+	const forcedElections = 3
 	net := NewMemNet()
 	faults := NewFaults(net, 10)
-	var seen atomic.Int64
+	var seen, votes atomic.Int64
+	terms := &termSet{in: map[uint64]bool{}}
 	ids := []uint64{1, 2, 3}
 	ptrs := map[uint64]*atomic.Pointer[Node]{}
 	nodes := map[uint64]*Node{}
+	c := &cluster{t: t, ids: ids, net: net, faults: faults, nodes: nodes}
 	t.Cleanup(func() {
 		for _, n := range nodes {
 			_ = n.Stop()
 		}
 		faults.Wait()
+		c.reportStalls()
 	})
 	for _, id := range ids {
 		ptrs[id] = &atomic.Pointer[Node]{}
 		dir := t.TempDir()
 		n, err := Start(Config{ID: id, Peers: ids, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: checked{t, ptrs[id], faults, &seen}, Tick: testTick, ExpireEvery: never, NoBatch: batchOff()})
+			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: checked{t, ptrs[id], faults, &seen, &votes, terms}, Tick: testTick,
+			ElectionTicks: testElectionTicks, ExpireEvery: never, NoBatch: batchOff()})
 		if err != nil {
 			t.Fatal(err)
 		}
 		ptrs[id].Store(n)
 		nodes[id] = n
+		c.started = append(c.started, n)
 		net.Join(id, n)
 	}
-	c := &cluster{t: t, ids: ids, net: net, faults: faults, nodes: nodes}
+	// force makes a follower campaign, and waits for a leader of a later term. Its
+	// MsgTimeoutNow, handed to Step as from the leader, counts in the follower's stalls
+	// as a message from the leader.
+	force := func() {
+		lead := c.leader()
+		was, _ := c.nodes[lead].Status()
+		f := follower(c, lead)
+		s, _ := c.nodes[f].Status()
+		c.nodes[f].Step(&pb.Message{Type: pb.MessageType_MsgTimeoutNow.Enum(), From: proto.Uint64(lead), To: proto.Uint64(f), Term: proto.Uint64(s.Term)})
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(testTick) {
+			if s, _ := c.nodes[c.leader()].Status(); s.Term > was.Term {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no election within 20 s of a MsgTimeoutNow to replica %d (leader %d at term %d)", f, lead, was.Term)
+			}
+		}
+	}
 	faults.Drop(0.1)
 	for i := range 20 {
+		if i%5 == 4 && i/5 < forcedElections {
+			force()
+		}
 		c.proposeRetrying(update(fmt.Sprint("v", i)))
 	}
 	faults.Heal()
 	c.settle(20)
 	if seen.Load() < 20 {
 		t.Fatalf("%d acknowledgements and votes checked; the test needs more", seen.Load())
+	}
+	if votes.Load() == 0 {
+		t.Fatal("no vote was checked; the test needs at least one")
+	}
+	t.Logf("%d votes checked, in %d elections (terms)", votes.Load(), terms.len())
+	if got := terms.len(); got < 1+forcedElections {
+		t.Fatalf("votes checked in %d elections, fewer than the first and the %d forced", got, forcedElections)
 	}
 }
 
@@ -882,15 +1059,16 @@ func TestTooBigIsRefused(t *testing.T) {
 }
 
 // A proposal whose caller stopped waiting is forgotten. The proposals are a follower's,
-// forwarded to the leader over a link that loses them: the leader does not change, so
-// only the expire tick's sweep can forget them.
+// forwarded over links that lose them (to every other replica, so that a leader change
+// cannot carry them): the leader does not change, so only the expire tick's sweep can
+// forget them.
 func TestAbandonedProposalsAreForgotten(t *testing.T) {
 	c := newCluster(t, 12, assign.DefaultConfig, 20*testTick)
 	lead := c.leader()
 	c.propose(lead, update("first"))
 	c.settle(1)
 	f := follower(c, lead)
-	c.faults.Cut(f, lead)
+	c.cutOff(f)
 	for i := range 5 {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*testTick)
 		if _, err := c.nodes[f].Propose(ctx, update(fmt.Sprint("lost", i))); !errors.Is(err, context.DeadlineExceeded) {
@@ -907,6 +1085,52 @@ func TestAbandonedProposalsAreForgotten(t *testing.T) {
 	}
 }
 
+// A follower cut off from every other replica loses the proposals it forwards whichever
+// replica leads. Here the leadership moves to the third replica first (as etcd Raft's
+// leadership transfer does it, with MsgTimeoutNow), so the follower forwards to a replica
+// other than the leader it had when it was cut off; its proposals still end at their
+// deadline. (That they are then forgotten is the test above's.)
+func TestForwardsAreLostWhicheverReplicaLeads(t *testing.T) {
+	c := newCluster(t, 14, assign.DefaultConfig, never)
+	lead := c.leader()
+	c.propose(lead, update("first"))
+	c.settle(1) // the same log everywhere, so the third replica can win the election
+	f := follower(c, lead)
+	var other uint64
+	for _, id := range c.ids {
+		if id != lead && id != f {
+			other = id
+		}
+	}
+	c.cutOff(f)
+	s, _ := c.nodes[other].Status()
+	c.nodes[other].Step(&pb.Message{Type: pb.MessageType_MsgTimeoutNow.Enum(), From: proto.Uint64(lead),
+		To: proto.Uint64(other), Term: proto.Uint64(s.Term)})
+	moved := func() bool { s, _ := c.nodes[other].Status(); return s.IsLeader }
+	for deadline := time.Now().Add(10 * time.Second); !moved(); time.Sleep(testTick) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the leadership did not move to replica %d within 10 s", other)
+		}
+	}
+	if got := c.leader(); got != other { // every replica, the cut one too, names the new leader
+		t.Fatalf("replica %d leads after the move, not %d", got, other)
+	}
+	for i := range 5 {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*testTick)
+		_, err := c.nodes[f].Propose(ctx, update(fmt.Sprint("lost", i)))
+		switch {
+		case err == nil:
+			t.Fatal("a proposal forwarded to the new leader over a cut link was committed, want the deadline")
+		case !errors.Is(err, context.DeadlineExceeded):
+			t.Fatalf("a proposal over a cut link ended with %v, want the deadline (a leader change or a drop, not a leak)", err)
+		}
+		cancel()
+	}
+	if s, _ := c.nodes[f].Status(); s.Lead != other {
+		t.Fatalf("the leader changed again (to %d) between or after the proposals", s.Lead)
+	}
+}
+
 // follower returns a running replica other than lead.
 func follower(c *cluster, lead uint64) uint64 {
 	for _, id := range c.running() {
@@ -918,8 +1142,20 @@ func follower(c *cluster, lead uint64) uint64 {
 	return 0
 }
 
+// cutOff loses everything f sends to every other replica, whichever of them leads, so
+// that a proposal f forwards is lost even if the leader changes. f still hears the
+// others, so it knows who leads. Cutting only the link to the leader of the moment is not
+// enough: after a leader change, f forwards to the new leader over a link that works.
+func (c *cluster) cutOff(f uint64) {
+	for _, id := range c.ids {
+		if id != f {
+			c.faults.Cut(f, id)
+		}
+	}
+}
+
 // A proposal with no deadline of its own ends after ProposeTimeout: here a follower's,
-// forwarded over a link that loses it.
+// forwarded over links that lose it (cutOff).
 func TestProposeTimeoutBoundsAWait(t *testing.T) {
 	c := newCluster(t, 13, assign.DefaultConfig, never)
 	lead := c.leader()
@@ -930,7 +1166,7 @@ func TestProposeTimeoutBoundsAWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.leader()
-	c.faults.Cut(f, lead)
+	c.cutOff(f)
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() {
@@ -955,7 +1191,8 @@ func TestProposeTimeoutBoundsAWait(t *testing.T) {
 // through the new leader with the same command, it is applied; a first retry that
 // finds it applied already (STALE_SEQ) fails the test.
 func TestCutOffLeaderStepsDown(t *testing.T) {
-	c := newCluster(t, 14, assign.DefaultConfig, never)
+	c := newCluster(t, 14, assign.DefaultConfig, never, productionTimeout)
+	requireProductionTimeout(t, c)
 	old := c.leader()
 	c.propose(old, update("first"))
 	c.settle(1)
@@ -968,8 +1205,11 @@ func TestCutOffLeaderStepsDown(t *testing.T) {
 	if !errors.Is(err, ErrOutcomeUnknown) {
 		t.Fatalf("a proposal to a cut-off leader: %v, want ErrOutcomeUnknown", err)
 	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Fatalf("the cut-off leader took %v to give up", took)
+	// CheckQuorum steps the leader down at the end of the first election timeout of its
+	// ticks it spends cut off, which ends within two of them; three is the bound (at the
+	// 10 ms tick this test had before #42, it was 3 s, 300 ticks).
+	if took, bound := time.Since(start), 3*time.Duration(c.electionTicks)*c.tick; took > bound {
+		t.Fatalf("the cut-off leader took %v to give up, over three election timeouts (%v)", took, bound)
 	}
 	if s, _ := c.nodes[old].Status(); s.IsLeader {
 		t.Fatal("the cut-off leader still leads")
@@ -999,14 +1239,15 @@ func TestCutOffLeaderStepsDown(t *testing.T) {
 // more on purpose it is refused, and every replica holds the vehicle as one update
 // leaves it.
 func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
-	c := newCluster(t, 15, assign.DefaultConfig, never)
+	c := newCluster(t, 15, assign.DefaultConfig, never, productionTimeout)
+	requireProductionTimeout(t, c)
 	lead := c.leader()
 	c.propose(lead, update("first"))
 	c.settle(1)
 	before, _ := c.nodes[lead].Status()
 	f := follower(c, lead)
 	c.faults.Isolate(f, c.ids)
-	time.Sleep(100 * testTick) // five to ten election timeouts
+	time.Sleep(100 * c.tick) // five to ten election timeouts
 	cut, _ := c.nodes[f].Status()
 	c.faults.Heal()
 	if cut.Term != before.Term {
@@ -1036,7 +1277,7 @@ func TestRejoiningReplicaKeepsTheTerm(t *testing.T) {
 		}
 	}
 	c.settle(2)
-	time.Sleep(30 * testTick)
+	time.Sleep(30 * c.tick)
 	var all []string
 	changed := false
 	for _, id := range c.ids {
@@ -1235,15 +1476,25 @@ func snapshotted(c *cluster) { c.snapshotEvery, c.keepEntries = 20, 5 }
 
 // lagBehindASnapshot stops a follower, then commits 100 updates without it, until the
 // leader's log no longer holds the entries it lacks. It returns the follower.
+//
+// Each update is proposed once, and sent again only if Raft dropped it, which leaves
+// no entry: so the log then holds exactly 100 commands, which the lagging-snapshot test
+// checks. A try sent again after its time ran out (as proposeRetrying does) can find
+// the first one already in the leader's log: both entries can then be committed, the
+// second applied as a refusal (STALE_SEQ), and the replicas apply 101 commands. A try
+// whose outcome is unknown fails the test here instead.
 func lagBehindASnapshot(t *testing.T, c *cluster) uint64 {
 	t.Helper()
-	lag := follower(c, c.leader())
+	lead := c.leader()
+	lag := follower(c, lead)
 	c.stop(lag)
 	for i := range 100 {
-		c.proposeRetrying(update(fmt.Sprint("v", i)))
+		if res := c.propose(lead, update(fmt.Sprint("v", i))); res.Code != assign.OK {
+			t.Fatalf("update %d: %+v", i, res)
+		}
 	}
 	c.settle(100)
-	lead := c.leader()
+	lead = c.leader()
 	if s, _ := c.nodes[lead].Status(); s.Snapshot < 80 {
 		t.Fatalf("after 100 commands the leader's latest snapshot is at %d", s.Snapshot)
 	}
@@ -1287,6 +1538,90 @@ func TestLaggingReplicaCatchesUpFromASnapshot(t *testing.T) {
 	c.proposeRetrying(update("after"))
 	c.settle(101)
 	c.stopAndCompare()
+}
+
+// A try whose caller gives up after it reached the leader's log can still be
+// committed. The same update sent again is a second entry, applied as a refusal
+// (STALE_SEQ), so the vehicle is updated once and the replicas apply one command more
+// than the updates that took effect. That is how a test that sends such a try again
+// counts 101 commands for 100 updates (see lagBehindASnapshot). Here the commit is held
+// up by dropping the followers' acknowledgements of appends, while their heartbeats
+// keep the leader in place, and the caller gives up only once the leader holds the try
+// as a proposal it waits on (a replica waits on a proposal once Raft took it, which on
+// the leader means into its log; the check that the leader, term and applied count did
+// not change, read once just after the leader waits on the try, confirms it stayed the
+// leader with nothing applied), so no timing decides the outcome. On a slow machine a
+// log sync or the scheduler can hold the commit up past a try's time just the same.
+func TestAnUpdateSentAgainWhileInFlightIsAppliedOnce(t *testing.T) {
+	var holding atomic.Bool // while set, no acknowledgement of an append reaches anyone
+	hold := func(next Transport) Transport {
+		return transportFunc(func(msgs []*pb.Message) {
+			kept := msgs[:0:0]
+			for _, m := range msgs {
+				if !holding.Load() || m.GetType() != pb.MessageType_MsgAppResp {
+					kept = append(kept, m)
+				}
+			}
+			next.Send(kept)
+		})
+	}
+	c := newClusterOn(t, 24, assign.DefaultConfig, never, func(uint64) wal.FS { return wal.OS{} }, func(c *cluster) { c.wrap = hold })
+	lead := c.leader()
+	if res := c.propose(lead, update("first")); res.Code != assign.OK {
+		t.Fatalf("the first update: %+v", res)
+	}
+	c.settle(1)
+	before, _ := c.nodes[lead].Status()
+
+	// The first try: proposed, and given up once the leader waits on it, which it does
+	// only after Raft took it into the leader's log.
+	cmd := update("car")
+	holding.Store(true)
+	// Its own deadline, well past the wait below: the try ends only when given up, not
+	// after the cluster's ProposeTimeout, however slow the machine.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	tried := make(chan error, 1)
+	go func() {
+		_, err := c.nodes[lead].Propose(ctx, cmd)
+		tried <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(testTick) {
+		if s, _ := c.nodes[lead].Status(); s.Waiting == before.Waiting+1 {
+			break
+		}
+		select {
+		case err := <-tried:
+			cancel()
+			t.Fatalf("the first try ended before the leader waited on it: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("the leader did not take the first try within 10 s: %v", <-tried)
+		}
+	}
+	if s, _ := c.nodes[lead].Status(); s.Lead != lead || s.Term != before.Term || s.Applied != before.Applied {
+		cancel()
+		t.Fatalf("while the acknowledgements were held: %+v; before: %+v", s, before)
+	}
+	cancel()
+	if err := <-tried; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the first try, given up with no append acknowledged, ended with %v; want it canceled", err)
+	}
+	holding.Store(false)
+	if res := c.propose(lead, cmd); res.Code != assign.StaleSeq {
+		t.Fatalf("the same update sent again gave %v, want STALE_SEQ: %+v", res.Code, res)
+	}
+	c.settle(before.Applied + 2)
+	for _, m := range c.stopAndCompare() {
+		if m.AppliedIndex() != before.Applied+2 {
+			t.Fatalf("%d commands applied, want %d: %d before, then the try and the update sent again", m.AppliedIndex(), before.Applied+2, before.Applied)
+		}
+		want := assign.Vehicle{ID: "car", Status: assign.Available, Version: 1, LastSeq: 1, Reported: assign.Available}
+		if v, ok := m.Vehicle("car"); !ok || v != want {
+			t.Fatalf("vehicle car is held as %+v (present: %v), want %+v", v, ok, want)
+		}
+	}
 }
 
 // A follower that installs a snapshot answers the proposals it still waits on. Their
@@ -1447,7 +1782,7 @@ func TestLostSnapshotIsSentAgain(t *testing.T) {
 func TestCutShortNewStartCanBeRedone(t *testing.T) {
 	newConfig := func(dir string) Config {
 		return Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ExpireEvery: never, NoBatch: batchOff()}
+			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: testElectionTicks, ExpireEvery: never, NoBatch: batchOff()}
 	}
 	checkMode(t)
 	startAndLead := func(cfg Config) {

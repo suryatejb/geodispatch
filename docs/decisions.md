@@ -6,10 +6,10 @@ the phase that will. Numbers link to where they were produced.
 
 | # | Decision | Tested in | Status |
 |---|---|---|---|
-| D1 | Two tiers: soft spatial index plus Raft assignment tier | Phases 0 to 3 | Index tier built; assignment tier not yet |
-| D2 | etcd's Raft library | Phase 1 | Not yet tested |
+| D1 | Two tiers: soft spatial index plus Raft assignment tier | Phases 0 to 3 | Index tier built; one Raft group of the assignment tier built, not yet measured |
+| D2 | etcd's Raft library | Phase 1 | Built on; checked under faults, not yet measured |
 | D3 | Shard the index by H3 parent cell | Phases 0 and 2 | H3 index held in Phase 0; sharding not yet |
-| D4 | Conditional writes, idempotency keys and fencing tokens | Phases 1 and 3 | Not yet tested |
+| D4 | Conditional writes, idempotency keys and fencing tokens | Phases 1 and 3 | Built; checked on one group; contention at scale not yet |
 | D5 | Cached shard maps with epochs and redirects | Phase 2 | Not yet tested |
 | D6 | Hedged requests only for reads | Phase 6 | Not yet tested |
 | D7 | Three AZs | Phase 8 | Not yet tested |
@@ -25,9 +25,23 @@ update is counted and ignored, not applied
 ([lesson](lessons-learned.md#a-duplicate-and-a-late-update-are-not-errors)). The
 assignment tier begins in Phase 1, and the two meet in Phase 3.
 
+**Phase 1, so far:** one Raft group of the assignment tier, three `assignd` replicas, is
+built and on `main`, with no Phase 1 measurement yet (2026-12-31).
+
 ## D2: etcd's Raft library
 
-Not yet tested. Phase 1 builds one Raft group with it.
+**Phase 1, so far:** the replicas use `go.etcd.io/raft/v3` v3.7.0, on a write-ahead log
+of their own, with `CheckQuorum` and `PreVote` on. The library has held under the
+[fault report](fault-report.md)'s checks: lost, delayed and cut-off messages, kills,
+power cuts and a follower that catches up from a snapshot. Two things it left to the
+replica's loop were bugs or gaps there: a write waiting on a follower that installs a
+snapshot was never answered, fixed in #28
+([notes](notes/2026-12-23-a-write-waiting-on-a-replica-that-installs-a-snapshot.md)),
+and the replica's loop neither ticks nor answers messages while it installs a snapshot:
+on CI, followers installing a snapshot showed gaps of 980 ms, 1.28 s and 2.36 s
+([block 13's notes](notes/2026-12-24-block-13-the-stalls-on-ci-and-the-election-timeouts-limit.md);
+#52, open). Its commit latency
+and failover time are not measured yet; that is the rest of Phase 1.
 
 ## D3: shard the index by H3 parent cell
 
@@ -46,8 +60,14 @@ Not yet tested. Phase 1 builds one Raft group with it.
 
 ## D4: conditional writes, idempotency keys and fencing tokens
 
-Not yet tested. Phase 1 builds the state machine that holds them; Phase 3 tests them under
-contention.
+**Phase 1, so far:** the state machine that holds them is built (`internal/assign`). A
+contended history on one group, with each replica killed in turn, is checked for
+linearizability with Porcupine, and the protocol is modelled in TLA+ and checked with
+TLC ([fault report](fault-report.md)). TLC showed that idempotency keys, kept per group,
+are not enough on their own across groups: the gateway must not try a second group with
+the same key while a try in another is open, a rule for Phase 2
+([notes](notes/2026-12-23-the-tla-model-of-the-assign-protocol.md)). Phase 3 tests them
+under contention at scale.
 
 ## D5: cached shard maps with epochs and redirects
 
@@ -77,7 +97,7 @@ time it was due, so a stalled server shows up in the numbers instead of slowing 
 generator down. Shown with a planted pause of 200 ms every 5 s: the p99 from the
 scheduled time rose from 1.7 ms to 155 ms, close to the 150 ms the schedule predicts,
 while the p99 from the send time stayed at 3.5 ms
-([notes](engineering-notes.md#proof-that-it-sees-a-stalled-server)). A run that sends
+([notes](notes/2026-12-20-phase-0-the-load-generator.md#proof-that-it-sees-a-stalled-server)). A run that sends
 less than 99% of its schedule is marked invalid, and its latencies are left out of every
 median; its share sent still counts, for example in the lock rule's first condition. In the baseline, all 64 runs were judged by this rule. 62
 met it; the two that did not were at the step where the server had stopped keeping up.

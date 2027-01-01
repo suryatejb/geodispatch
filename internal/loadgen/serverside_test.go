@@ -1,12 +1,15 @@
 package loadgen
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -177,5 +180,141 @@ func TestServerProblems(t *testing.T) {
 	}
 	if p := (ServerReport{Updates: map[string]float64{"applied": 10, "rejected": 1}}).Problems(); len(p) != 1 {
 		t.Errorf("one rejected update: %q, want one problem", p)
+	}
+}
+
+// A server's other histograms are read for the window only, with their means, and its
+// gauges at both ends; a change of term or of leadership makes the run unusable. NaN
+// gauges are left out.
+func TestWatchServerReadsOtherHistogramsAndGauges(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	info := prometheus.NewGauge(prometheus.GaugeOpts{Name: serverInfo, Help: "x", ConstLabels: prometheus.Labels{"replica": "1"}})
+	info.Set(1)
+	commits := prometheus.NewHistogram(prometheus.HistogramOpts{Name: "geodispatch_commit_duration_seconds", Help: "x", Buckets: server.DurationBuckets()})
+	snaps := prometheus.NewHistogram(prometheus.HistogramOpts{Name: "geodispatch_snapshot_duration_seconds", Help: "x", Buckets: server.DurationBuckets()})
+	term := prometheus.NewGauge(prometheus.GaugeOpts{Name: "geodispatch_raft_term", Help: "x"})
+	leads := prometheus.NewGauge(prometheus.GaugeOpts{Name: "geodispatch_raft_is_leader", Help: "x"})
+	size := prometheus.NewGauge(prometheus.GaugeOpts{Name: "geodispatch_snapshot_bytes", Help: "x"})
+	reg.MustRegister(info, commits, snaps, term, leads, size)
+	scraped := make(chan struct{}, 2)
+	metrics := promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		metrics.ServeHTTP(w, r)
+		scraped <- struct{}{}
+	}))
+	defer srv.Close()
+
+	term.Set(3)
+	leads.Set(1)
+	size.Set(100)
+	for range 50 {
+		commits.Observe(1) // before the window: must not count
+	}
+	from := time.Now()
+	finish := WatchServer(srv.URL, from)
+	<-scraped
+	for range 100 {
+		commits.Observe(0.004) // 4 ms
+	}
+	snaps.Observe(0.02)
+	snaps.Observe(0.04)
+	size.Set(250)
+	finishing := time.Now()
+	report, err := finish()
+	finished := time.Now()
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-scraped // the read at the end
+	c := report.Histograms["geodispatch_commit_duration_seconds"]
+	if c.Count != 100 || math.Abs(c.Mean-4) > 1e-6 || c.P50.Low > 4 || c.P50.High == nil || *c.P50.High < 4 {
+		t.Errorf("commits in the window: %+v, want 100 of 4 ms", c)
+	}
+	if s := report.Histograms["geodispatch_snapshot_duration_seconds"]; s.Count != 2 || math.Abs(s.Mean-30) > 1e-6 {
+		t.Errorf("snapshots in the window: %+v, want 2, 30 ms on average", s)
+	}
+	want := map[string]GaugeReading{"geodispatch_raft_term": {3, 3}, "geodispatch_raft_is_leader": {1, 1}, "geodispatch_snapshot_bytes": {100, 250}}
+	for name, w := range want {
+		if g := report.Gauges[name]; g != w {
+			t.Errorf("%s: %+v, want %+v", name, g, w)
+		}
+	}
+	if p := report.Problems(); len(p) != 0 || report.RaftChecks != "done" || report.GaugeGaps != nil {
+		t.Errorf("a steady leader: problems %q, checks %q, gaps %q", p, report.RaftChecks, report.GaugeGaps)
+	}
+	// From is the time asked for; To, when finish read the server.
+	if !report.From.Equal(from.UTC()) || report.To.Before(finishing) || report.To.After(finished) {
+		t.Errorf("read from %v to %v, want from %v, and to within [%v, %v]", report.From, report.To, from.UTC(), finishing.UTC(), finished.UTC())
+	}
+
+	// Each change in the window alone: a new term, then a lost leadership.
+	window := func(change func()) ServerReport {
+		t.Helper()
+		finish := WatchServer(srv.URL, time.Now())
+		<-scraped
+		change()
+		report, err := finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-scraped // the read at the end
+		return report
+	}
+	report = window(func() { term.Set(4) })
+	if p := report.Problems(); len(p) != 1 || !strings.Contains(p[0], "Raft term went from 3 to 4") {
+		t.Errorf("a new term alone: problems %q", p)
+	}
+	report = window(func() { leads.Set(0) })
+	if p := report.Problems(); len(p) != 1 || !strings.Contains(p[0], "whether the server leads changed") {
+		t.Errorf("a lost leadership alone: problems %q", p)
+	}
+
+	// A term that can't be read at the end: the check is incomplete, and says so.
+	report = window(func() { term.Set(math.NaN()) })
+	if _, ok := report.Gauges["geodispatch_raft_term"]; ok {
+		t.Errorf("a NaN term was read: %+v", report.Gauges)
+	}
+	p := report.Problems()
+	if report.RaftChecks != "incomplete" || !slices.Equal(report.GaugeGaps, []string{"geodispatch_raft_term: 4 at the start, NaN at the end"}) ||
+		len(p) != 1 || !strings.Contains(p[0], "the election check is incomplete") {
+		t.Errorf("a NaN term: checks %q, gaps %q, problems %q", report.RaftChecks, report.GaugeGaps, p)
+	}
+	if _, err := json.Marshal(report); err != nil {
+		t.Errorf("the report can't be written: %v", err)
+	}
+}
+
+// The election check is done only with both gauges read at both ends; one served at
+// one end only leaves it incomplete.
+func TestRaftChecks(t *testing.T) {
+	both := map[string]float64{"geodispatch_raft_term": 2, "geodispatch_raft_is_leader": 1}
+	read := map[string]GaugeReading{"geodispatch_raft_term": {2, 2}, "geodispatch_raft_is_leader": {1, 1}}
+	for _, c := range []struct {
+		name       string
+		read       map[string]GaugeReading
+		start, end map[string]float64
+		want       string
+	}{
+		{"both read", read, both, both, "done"},
+		{"none served", nil, nil, nil, "not served"},
+		{"served at the start only", nil, both, nil, "incomplete"},
+		{"one gauge only", map[string]GaugeReading{"geodispatch_raft_term": {2, 2}}, map[string]float64{"geodispatch_raft_term": 2}, map[string]float64{"geodispatch_raft_term": 2}, "incomplete"},
+	} {
+		if got := raftChecks(c.read, c.start, c.end); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A server with none of the other measures, indexd, reports none.
+func TestWatchServerWithoutOtherMeasures(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("# TYPE geodispatch_server_info gauge\ngeodispatch_server_info{resolution=\"9\"} 1\n"))
+	}))
+	defer srv.Close()
+	finish := WatchServer(srv.URL, time.Now())
+	report, err := finish()
+	if err != nil || report.Histograms != nil || report.Gauges != nil || report.GaugeGaps != nil || report.RaftChecks != "not served" || len(report.Problems()) != 0 {
+		t.Errorf("a server without them: %+v, %v", report, err)
 	}
 }

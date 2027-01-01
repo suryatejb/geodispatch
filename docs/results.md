@@ -21,7 +21,7 @@ demand. Malformed and out-of-order updates are rejected or dropped, and counted.
 the tests with the race detector, the fuzz targets, lint, a secret scan and govulncheck.
 
 **Status:** done, except the owner's approval of the revised targets, which are proposed
-in the [engineering notes](engineering-notes.md#proposed-revised-targets).
+in the [engineering notes](notes/2026-12-22-the-baseline-results.md#proposed-revised-targets).
 
 **How it was measured:** `bench/baseline.sh` ran 22 settings, 64 runs (three per setting,
 one for a check that needed only one): 70 s, of which the first 10 s are a warm-up; 10,000 vehicles; updates in batches of 100; at most

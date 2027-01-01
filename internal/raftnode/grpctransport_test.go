@@ -142,18 +142,72 @@ func TestGRPCTransportSendNeverBlocks(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("Send of %d messages to an unreachable peer still blocks after 2 s", len(burst))
 	}
+	// What does not fit in the queue (1,024) is counted as lost, and the link says it is
+	// not up.
+	if p := tr.Peers()[0]; p.Lost < int64(len(burst)-1024) || p.Queued > 1024 || p.Sent != 0 || p.Conn == "READY" {
+		t.Fatalf("after %d messages to an unreachable peer: %+v", len(burst), p)
+	}
+	waitFor(t, func() bool { return tr.Peers()[0].Broken > 0 })
 }
 
-// A message carrying an entry of the log's largest size gets through: gRPC's default
-// limit of 4 MiB would refuse it at every try.
+// The transport reports each link: up and carrying what was sent, then broken once the
+// peer is gone.
+func TestGRPCTransportReportsItsLinks(t *testing.T) {
+	r2 := listen(t, 2, "")
+	tr := NewGRPCTransport(map[uint64]string{2: r2.addr})
+	defer tr.Close()
+	if ps := tr.Peers(); len(ps) != 1 || ps[0].ID != 2 {
+		t.Fatalf("peers %+v, want replica 2 alone", ps)
+	}
+	tr.Send([]*pb.Message{heartbeat(2, 1), heartbeat(2, 2), heartbeat(2, 3)})
+	waitFor(t, func() bool { return r2.count() == 3 })
+	waitFor(t, func() bool { p := tr.Peers()[0]; return p.Sent == 3 && p.Conn == "READY" })
+	if p := tr.Peers()[0]; p.Queued != 0 || p.Lost != 0 || p.Broken != 0 {
+		t.Fatalf("a link that carried 3 messages: %+v", p)
+	}
+	r2.srv.Stop()
+	waitFor(t, func() bool {
+		tr.Send([]*pb.Message{heartbeat(2, 4)})
+		time.Sleep(20 * time.Millisecond)
+		return tr.Peers()[0].Broken > 0
+	})
+}
+
+// largestBound is how long the largest entry may take to arrive.
+const largestBound = 10 * time.Second
+
+// A message carrying an entry of the log's largest size gets through, once, within
+// largestBound: gRPC's default limit of 4 MiB would refuse it at every try. So that a
+// failure says whether the message came late or not at all, the test keeps waiting up
+// to a minute after the bound, and fails either way, saying which, with the time it
+// arrived; a run that passes logs it (seen with -v). The time runs from just before
+// Send, so the copy Send makes counts against the bound. The test then waits as long
+// again, and a second more: a second copy arriving by then fails it too.
 func TestGRPCTransportCarriesTheLargestEntry(t *testing.T) {
 	r2 := listen(t, 2, "")
 	tr := NewGRPCTransport(map[uint64]string{2: r2.addr})
 	defer tr.Close()
 	app := &pb.Message{Type: pb.MessageType_MsgApp.Enum(), From: proto.Uint64(1), To: proto.Uint64(2), Term: proto.Uint64(1),
 		Entries: []*pb.Entry{{Index: proto.Uint64(1), Term: proto.Uint64(1), Type: pb.EntryType_EntryNormal.Enum(), Data: make([]byte, wal.MaxEntryData)}}}
+	start := time.Now()
 	tr.Send([]*pb.Message{app})
-	waitFor(t, func() bool { return r2.count() == 1 })
+	var took time.Duration
+	for giveUp := start.Add(largestBound + time.Minute); took == 0; time.Sleep(testTick) {
+		switch {
+		case r2.count() >= 1:
+			took = time.Since(start)
+		case time.Now().After(giveUp):
+			t.Fatalf("the largest entry never arrived: not within %v, %v past the %v bound", time.Since(start).Round(time.Millisecond), time.Minute, largestBound)
+		}
+	}
+	if took > largestBound {
+		t.Fatalf("the largest entry arrived late: after %v, over the %v bound", took.Round(time.Millisecond), largestBound)
+	}
+	t.Logf("the largest entry (%d bytes of data) arrived after %v", wal.MaxEntryData, took.Round(time.Millisecond))
+	time.Sleep(took + time.Second)
+	if n := r2.count(); n != 1 {
+		t.Fatalf("the largest entry arrived %d times, want once", n)
+	}
 	r2.mu.Lock()
 	defer r2.mu.Unlock()
 	if got := len(r2.got[0].GetEntries()[0].GetData()); got != wal.MaxEntryData {

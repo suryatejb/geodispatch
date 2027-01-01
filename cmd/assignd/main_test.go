@@ -6,11 +6,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -57,7 +61,22 @@ type replica struct {
 	out                *syncBuffer
 	exited             chan struct{}
 	exitErr            error
+	started, ended     time.Time
+	limitHit           bool          // the process was killed by its replicaLimit (read after exited)
+	past               []*syncBuffer // the output of each earlier start, oldest first
+	limit              time.Duration // the limit the current process runs under
+	limitWanted        bool          // set by a test that kills a replica with its limit on purpose
+	// reportf, if set, takes the replica's stalls line (start's cleanup) in place of the
+	// test's log (for the test of the report itself).
+	reportf func(format string, args ...any)
 }
+
+// replicaLimit is how long a replica process may run before it is killed. It must
+// outlast the longest test: under the race detector on CI, a failure-test run took over
+// a minute, and when this limit was a minute it killed two replicas mid-run, which
+// looked like a replica that could not reach its peers (CI runs 51401152202 and
+// 51410154257). A replica killed by it fails the test, saying so.
+var replicaLimit = 5 * time.Minute // a variable only so that a test can shorten it
 
 type syncBuffer struct {
 	mu sync.Mutex
@@ -71,15 +90,71 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 }
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
-// freeAddr returns a 127.0.0.1 address that was free a moment ago.
+// freeAddr returns a loopback address that was free a moment ago, with a port below the
+// machine's ephemeral range. The kernel hands out a port for ":0" from that range, and
+// outgoing connections take their source ports from it too: after the test closes its
+// listener, any connection on the machine (the tests' own gRPC clients among them) can
+// take the port before the replica binds it, and the replica then cannot listen and
+// exits at once. Below the range, only another listener can take it. A port is not
+// handed out again while the test that asked for it runs (the replicas of a group bind
+// theirs only once all are chosen); it is taken back when that test ends. So t must be
+// the test whose replicas use the address, not a subtest that ends before them.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	low := ephemeralLow(t)
+	handedOut.mu.Lock()
+	defer handedOut.mu.Unlock()
+	for range 100 {
+		port := lowestTestPort + rand.IntN(low-lowestTestPort)
+		if handedOut.ports[port] {
+			continue
+		}
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			continue // taken
+		}
+		addr := l.Addr().String()
+		_ = l.Close()
+		handedOut.ports[port] = true
+		// Taken back when the test ends, after the cleanups registered later, which stop
+		// its replicas, so that repeated runs in one process (-count) don't use them up.
+		t.Cleanup(func() {
+			handedOut.mu.Lock()
+			defer handedOut.mu.Unlock()
+			delete(handedOut.ports, port)
+		})
+		return addr
+	}
+	t.Fatalf("no free port found below %d in 100 tries", low)
+	return ""
+}
+
+// handedOut are the ports freeAddr has returned in this process and not yet taken back.
+var handedOut = struct {
+	mu    sync.Mutex
+	ports map[int]bool
+}{ports: map[int]bool{}}
+
+// lowestTestPort is the lowest port freeAddr uses: below it are the ports of common
+// services.
+const lowestTestPort = 10000
+
+// ephemeralLow returns the first port of the machine's ephemeral range.
+func ephemeralLow(t *testing.T) int {
+	t.Helper()
+	data, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().String()
+	fields := strings.Fields(string(data))
+	if len(fields) != 2 {
+		t.Fatalf("ip_local_port_range is %q, want two ports", data)
+	}
+	low, err := strconv.Atoi(fields[0])
+	if err != nil || low < lowestTestPort+1000 {
+		t.Fatalf("the ephemeral range starts at %q: the tests need it to start at %d or above, so that they have ports below it", fields[0], lowestTestPort+1000)
+	}
+	return low
 }
 
 // tmpfsDir is a directory for the boot-ID marker on /dev/shm, a tmpfs on Linux.
@@ -93,13 +168,24 @@ func tmpfsDir(t *testing.T) string {
 	return d
 }
 
-// start runs the replica, for at most a minute; the test's cleanup kills it if it is
-// still running.
+// start runs the replica, for at most replicaLimit; the test's cleanup stops it if it
+// is still running (as a signal stops it, so that it prints its stalls), and fails
+// the test if the limit killed it (whatever else failed first, so a replica gone
+// silent is never left unexplained). Its election timeout is 50 ticks of a 40 ms tick
+// (a follower waits about 1.92 to 3.96 s), as the test clusters' in internal/raftnode,
+// so that neither a leader slowed by its syncs on the CI runner nor the worst stall
+// seen there (900 ms, #42) ends a leadership: the rule is a shortest wait of at least
+// twice each (internal/raftnode's worstStall). A test about elections gives
+// "-election-ticks" and "-tick" again in extra, and the last value wins.
 func (r *replica) start(t *testing.T, extra ...string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	limit := replicaLimit
+	// The time the limit's clock starts, taken before it does, so that a replica the
+	// limit kills is never recorded as living less than the limit.
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	args := []string{"-test.run=^$", "--", "-id", fmt.Sprint(r.id), "-peers", r.peers, "-listen", r.apiAddr,
-		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", "20ms", "-expire-every", "200ms"}
+		"-data", r.data, "-tmpfs-dir", r.tmpfs, "-tick", testReplicaTick.String(), "-expire-every", "200ms", "-election-ticks", fmt.Sprint(testReplicaElectionTicks)}
 	if batchOff() {
 		args = append(args, "-batch=false")
 	}
@@ -111,32 +197,63 @@ func (r *replica) start(t *testing.T, extra ...string) {
 	cmd.Dir = r.cwd
 	cmd.Env = append(os.Environ(), asMain+"=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL} // gone with the test binary
+	if r.out != nil {
+		r.past = append(r.past, r.out)
+	}
 	r.out = &syncBuffer{}
 	cmd.Stdout, cmd.Stderr = r.out, r.out
-	out := r.out
 	if err := cmd.Start(); err != nil {
 		cancel()
 		t.Fatal(err)
 	}
 	exited := make(chan struct{})
-	r.cmd, r.exited = cmd, exited
+	r.cmd, r.exited, r.started, r.limitHit, r.limit = cmd, exited, started, false, limit
+	// This process's own end, for its cleanup, which runs after the replica may have
+	// been started again.
+	var hit bool
+	var ended time.Time
 	go func() {
-		r.exitErr = cmd.Wait()
+		err := cmd.Wait()
+		hit, ended = ctx.Err() == context.DeadlineExceeded, time.Now()
+		r.exitErr, r.limitHit, r.ended = err, hit, ended
 		cancel()
 		close(exited)
 	}()
+	out := r.out
 	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		<-exited
+		// A replica still running is stopped as a signal stops it, so that it prints its
+		// stalls (stallsLine), and killed if it has not exited within 5 s. The stalls of
+		// each run of a replica, this one's, are reported (a report line, which CI's
+		// testgate prints whether the test passes or not); a replica killed before has
+		// none to report.
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-exited
+		}
+		if hit && !r.limitWanted {
+			t.Errorf("replica %d %s", r.id, limitNote(limit, ended.Sub(started)))
+		}
 		// A replica that started ran in the mode the tests run in: its flag says so, and
 		// so does the line raftnode writes when it starts, from the Config it was given
 		// (the start line comes after raftnode has started).
 		if s := out.String(); strings.Contains(s, "assignd: id=") {
-			if !strings.Contains(s, fmt.Sprintf(" batch=%v\n", !batchOff())) {
+			if !strings.Contains(s, fmt.Sprintf(" batch=%v ", !batchOff())) {
 				t.Errorf("replica %d did not run with batch=%v:\n%s", r.id, !batchOff(), s)
 			}
 			if !strings.Contains(s, fmt.Sprintf("replica %d starts: proposals batched=%v\n", r.id, !batchOff())) {
 				t.Errorf("replica %d's raftnode did not start with proposals batched=%v:\n%s", r.id, !batchOff(), s)
+			}
+		}
+		report := t.Logf
+		if r.reportf != nil {
+			report = r.reportf
+		}
+		for _, l := range strings.Split(out.String(), "\n") {
+			if rest, ok := strings.CutPrefix(l, "assignd: stalls: "); ok {
+				report("report: stalls: replica %d: %s; the tick is %s, election ticks %s", r.id, rest, lastFlag(args, "-tick"), lastFlag(args, "-election-ticks"))
 			}
 		}
 	})
@@ -153,6 +270,47 @@ func batchOff() bool {
 		return true
 	default:
 		panic("GEODISPATCH_TEST_BATCH must be empty or off, not " + v)
+	}
+}
+
+// limitNote says that a replica's process was killed by its limit, and how long it ran.
+func limitNote(limit, lived time.Duration) string {
+	return fmt.Sprintf("was killed by its limit of %v, %v after it started: the test ran longer than a replica may", limit, lived.Round(100*time.Millisecond))
+}
+
+// endNote says how the replica's process ended, once that is recorded (after exited).
+func (r *replica) endNote() string {
+	if r.limitHit {
+		return limitNote(r.limit, r.ended.Sub(r.started))
+	}
+	return fmt.Sprintf("had exited (%v)", r.exitErr)
+}
+
+// lastFlag returns the value a flag was last given in args (the one the replica runs
+// with), or "" if it was not given. It reads "-flag value" and "-flag=value", the forms
+// the tests use, not the "--flag" forms the flag package also takes.
+func lastFlag(args []string, flag string) string {
+	v := ""
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			v = args[i+1]
+		} else if after, ok := strings.CutPrefix(a, flag+"="); ok {
+			v = after
+		}
+	}
+	return v
+}
+
+// failedKill fails the test for a kill that failed with err (most likely because the
+// replica had already exited), with how the replica exited and all it printed: the
+// output is read once the process's end is recorded, so that none is cut off.
+func (r *replica) failedKill(t *testing.T, err error) {
+	t.Helper()
+	select {
+	case <-r.exited:
+		t.Fatalf("killing replica %d: %v; it %s; its output:\n%s", r.id, err, r.endNote(), r.out)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("killing replica %d: %v; its end not recorded within 5 s; its output:\n%s", r.id, err, r.out)
 	}
 }
 
@@ -240,7 +398,7 @@ func TestThreeReplicas(t *testing.T) {
 		t.Fatalf("assign: %v", first)
 	}
 	if err := rs[0].cmd.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatal(err)
+		rs[0].failedKill(t, err)
 	}
 	rs[0].wait(t, 5*time.Second)
 	again := retry(t, func(ctx context.Context) (*geov1.UpdateVehicleResponse, error) {
@@ -253,7 +411,7 @@ func TestThreeReplicas(t *testing.T) {
 	// all three restart from their logs.
 	for _, r := range rs[1:] {
 		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
-			t.Fatal(err)
+			r.failedKill(t, err)
 		}
 		r.wait(t, 5*time.Second)
 	}
@@ -273,13 +431,68 @@ func TestThreeReplicas(t *testing.T) {
 	}
 	for _, r := range rs {
 		if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatal(err)
+			r.failedKill(t, err)
 		}
 	}
 	for _, r := range rs {
 		if code := r.wait(t, 15*time.Second); code != 0 {
 			t.Fatalf("replica %d exited with %d after SIGTERM; output:\n%s", r.id, code, r.out)
 		}
+	}
+	// A replica stopped by a signal prints its stalls, which the tests report: the
+	// longest tick gap, and a message gap for at least the leader, which every replica
+	// heard from (a follower hears from the leader alone, mostly).
+	for _, r := range rs {
+		out := r.out.String()
+		if !strings.Contains(out, "assignd: stalls: the longest gap between two ticks ") || !strings.Contains(out, "; between two messages from replica ") {
+			t.Fatalf("replica %d stopped by a signal printed no stalls, or no message gap; output:\n%s", r.id, out)
+		}
+	}
+}
+
+// A test replica still running as its test ends is stopped by a signal, and its stalls
+// are reported, with its timing.
+func TestATestReplicaReportsItsStalls(t *testing.T) {
+	var lines []string
+	t.Run("replica", func(t *testing.T) {
+		r := group(t, 1)[0]
+		r.reportf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+		r.start(t, "-new")
+		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(r.out.String(), "assignd: id="); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the replica did not start within 10 s; output:\n%s", r.out)
+			}
+		}
+		time.Sleep(3 * testReplicaTick) // a few ticks, so that there is a gap between two
+	}) // its cleanup, which stops it and reports, has run
+	want := regexp.MustCompile(`^report: stalls: replica 1: the longest gap between two ticks [0-9.]+m?s; the tick is 40ms, election ticks 50$`)
+	if len(lines) != 1 || !want.MatchString(lines[0]) {
+		t.Fatalf("the replica reported %q, want one line like %v", lines, want)
+	}
+}
+
+// stallsLine gives the tick gap, then each sender's message gap in the order of their
+// IDs, rounded to the millisecond.
+func TestStallsLine(t *testing.T) {
+	got := stallsLine(raftnode.Stalls{Tick: 25400 * time.Microsecond, From: map[uint64]time.Duration{
+		3: 40 * time.Millisecond, 1: 10 * time.Millisecond, 2: 20600 * time.Microsecond}})
+	if want := "the longest gap between two ticks 25ms; between two messages from replica 1 10ms; between two messages from replica 2 21ms; between two messages from replica 3 40ms"; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// lastFlag gives a flag's last value, in either form ("-tick 200ms" or "-tick=200ms"),
+// as the flag package takes the last one.
+func TestLastFlag(t *testing.T) {
+	args := []string{"-tick", "30ms", "-election-ticks", "50", "-tick=200ms", "-ticks", "9"}
+	if got := lastFlag(args, "-tick"); got != "200ms" {
+		t.Errorf("-tick: %q, want the last value, 200ms", got)
+	}
+	if got := lastFlag(args, "-election-ticks"); got != "50" {
+		t.Errorf("-election-ticks: %q, want 50", got)
+	}
+	if got := lastFlag(args, "-new"); got != "" {
+		t.Errorf("-new, not given: %q, want none", got)
 	}
 }
 
@@ -293,8 +506,10 @@ func TestLostLogRefusesTheStart(t *testing.T) {
 }
 
 // The process refuses to start with an -id not in -peers, a relative -data, a -data
-// on a memory file system, a relative -tmpfs-dir, or a -tmpfs-dir on a disk (the
-// marker's own check); the first four before it touches the directory refused.
+// on a memory file system, a relative -tmpfs-dir, a -tmpfs-dir on a disk (the
+// marker's own check), or an -election-ticks under 2 or over 100 (the replica's own
+// check, which names the value it was given, so it shows that the flag reaches the
+// replica); the first four before it touches the directory refused.
 func TestStartRefusesBadArguments(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -305,6 +520,8 @@ func TestStartRefusesBadArguments(t *testing.T) {
 		{[]string{"-data", tmpfsDir(t)}, "not a local disk"},
 		{[]string{"-tmpfs-dir", "relative/shm"}, "-tmpfs-dir must be an absolute path"},
 		{[]string{"-tmpfs-dir", diskTempDir(t)}, "not on a tmpfs"},
+		{[]string{"-election-ticks", "1"}, "ElectionTicks is 1;"},
+		{[]string{"-election-ticks", "101"}, "ElectionTicks is 101, over the most allowed, 100: a failover waits"},
 	} {
 		r := group(t, 1)[0]
 		r.start(t, append([]string{"-new"}, c.args...)...)
@@ -474,6 +691,18 @@ func diskTempDir(t *testing.T) string {
 	return ""
 }
 
+// A replica started without -election-ticks runs with the production timeout.
+func TestElectionTicksFlagDefault(t *testing.T) {
+	fs := flag.NewFlagSet("assignd", flag.ContinueOnError)
+	o := defineFlags(fs)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if o.electionTicks != raftnode.DefaultElectionTicks {
+		t.Fatalf("-election-ticks defaults to %d, not raftnode.DefaultElectionTicks (%d)", o.electionTicks, raftnode.DefaultElectionTicks)
+	}
+}
+
 // A bad flag is refused with status 1, not the flag package's 2.
 func TestBadFlagExitsWith1(t *testing.T) {
 	r := group(t, 1)[0]
@@ -493,14 +722,16 @@ func TestBadListenAddressIsRefused(t *testing.T) {
 	}
 }
 
-// Without TLS, the process refuses an address beyond the machine, -listen's or a
-// peer's, before it touches its data directory.
+// Without TLS, the process refuses an address beyond the machine, -listen's, a peer's
+// or -metrics', before it touches its data directory.
 func TestNonLoopbackAddressIsRefused(t *testing.T) {
 	for _, args := range [][]string{
 		{"-listen", net.JoinHostPort(net.IPv6unspecified.String(), "50061")}, // built: see v4
 		{"-listen", net.JoinHostPort(net.IPv4zero.String(), "50061")},
 		{"-peers", "1=127.0.0.1:50071,2=example.test:50072"},
 		{"-peers", "1=" + net.JoinHostPort(net.IPv4zero.String(), "50071")}, // its own Raft address
+		{"-metrics", net.JoinHostPort(net.IPv4zero.String(), "50081")},
+		{"-metrics", "localhost:50081"},
 	} {
 		r := group(t, 1)[0]
 		r.start(t, append([]string{"-new"}, args...)...)
@@ -564,5 +795,123 @@ func TestStopRoutesUnsafeThroughTheMarker(t *testing.T) {
 		if got != c.want || called != c.marker {
 			t.Errorf("%s: status %d, marker %v; want %d, %v", c.name, got, called, c.want, c.marker)
 		}
+	}
+}
+
+// The replicas' ports are below the machine's ephemeral range, where no outgoing
+// connection takes one, and at or above lowestTestPort. The range is read here on its
+// own, not through ephemeralLow, so that a wrong reading there is caught.
+func TestReplicaPortsAreBelowTheEphemeralRange(t *testing.T) {
+	data, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var low, high int
+	if n, err := fmt.Sscan(string(data), &low, &high); n != 2 || err != nil {
+		t.Fatalf("ip_local_port_range is %q: %v", data, err)
+	}
+	// 1,000 ports out of about 22,000: chosen at random with no check, two would be the
+	// same in all but fewer than one run in a billion (e^-21).
+	seen := map[int]bool{}
+	for range 1000 {
+		addr := freeAddr(t)
+		_, p, err := net.SplitHostPort(addr)
+		port, _ := strconv.Atoi(p)
+		if err != nil || port < lowestTestPort || port >= low {
+			t.Fatalf("freeAddr gave %s: want a port from %d to %d, below the ephemeral range", addr, lowestTestPort, low-1)
+		}
+		if seen[port] {
+			t.Fatalf("freeAddr gave port %d twice", port)
+		}
+		seen[port] = true
+	}
+}
+
+// A port is held while the test that asked for it runs, and taken back when it ends.
+func TestReplicaPortsAreTakenBackWhenTheTestEnds(t *testing.T) {
+	var port int
+	held := func() bool {
+		handedOut.mu.Lock()
+		defer handedOut.mu.Unlock()
+		return handedOut.ports[port]
+	}
+	t.Run("asks", func(t *testing.T) {
+		_, p, err := net.SplitHostPort(freeAddr(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if port, err = strconv.Atoi(p); err != nil {
+			t.Fatal(err)
+		}
+		if !held() {
+			t.Fatalf("port %d is not held while its test runs", port)
+		}
+	})
+	if held() {
+		t.Fatalf("port %d is still held after its test ended", port)
+	}
+}
+
+// A replica past its limit is killed, and that is recorded, so that the test fails
+// saying so instead of showing a replica that went silent.
+func TestAReplicaPastItsLimitIsRecorded(t *testing.T) {
+	defer func(d time.Duration) { replicaLimit = d }(replicaLimit)
+	replicaLimit = 2 * time.Second
+	r := group(t, 1)[0]
+	r.limitWanted = true // this test wants the kill: the cleanup is not to fail it
+	r.start(t, "-new")
+	select {
+	case <-r.exited:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("replica %d still runs 15 s after its limit of %v", r.id, replicaLimit)
+	}
+	if !r.limitHit {
+		t.Fatalf("replica %d ended (%v) without its limit being recorded", r.id, r.exitErr)
+	}
+	if note := r.endNote(); !strings.Contains(note, "was killed by its limit of 2s") {
+		t.Fatalf("how it ended, as a failed kill would say: %q", note)
+	}
+	if lived := r.ended.Sub(r.started); lived < 2*time.Second || lived > 10*time.Second {
+		t.Fatalf("recorded as running %v under a 2 s limit", lived)
+	}
+}
+
+// The test replicas' timing (replica.start). worstStall is internal/raftnode's: the
+// worst stall seen on the CI runner (#42), which the timing must withstand twice over.
+// The two packages cannot share a test constant, so each keeps its own; the notes of
+// #42's fix give its source.
+const (
+	testReplicaTick          = 40 * time.Millisecond
+	testReplicaElectionTicks = 50
+	worstStall               = 900 * time.Millisecond
+	// electionTestTick is the tick of the tests about elections, which run at production's
+	// 10 ticks (productionTicks), as internal/raftnode's electionTestTick.
+	electionTestTick = 250 * time.Millisecond
+)
+
+// The tests about elections run at production's 10 ticks of electionTestTick: a
+// follower's shortest wait, about ElectionTicks-2 ticks, is at least twice worstStall.
+func TestTheElectionTestsWithstandTheWorstStall(t *testing.T) {
+	if wait := (raftnode.DefaultElectionTicks - 2) * electionTestTick; wait < 2*worstStall {
+		t.Fatalf("the tests about elections' shortest wait, %v, is under twice the worst stall seen on CI (%v)", wait, worstStall)
+	}
+}
+
+// The test replicas run at 50 ticks of 40 ms (replica.start), not the production 10, as
+// the tests that are not about elections must: a replica says its timing as it starts.
+// A follower's shortest wait, about ElectionTicks-2 ticks, is at least twice worstStall.
+func TestTestReplicasRunAtFiftyTicks(t *testing.T) {
+	if wait := (testReplicaElectionTicks - 2) * testReplicaTick; wait < 2*worstStall {
+		t.Fatalf("the test replicas' shortest wait, %v, is under twice the worst stall seen on CI (%v)", wait, worstStall)
+	}
+	r := group(t, 1)[0]
+	r.start(t, "-new")
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(r.out.String(), "assignd: id="); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the replica did not start within 10 s; output:\n%s", r.out)
+		}
+	}
+	if !strings.Contains(r.out.String(), " tick=40ms election-ticks=50\n") {
+		t.Fatalf("a test replica does not run at the test tick and 50 ticks; output:\n%s", r.out)
 	}
 }
