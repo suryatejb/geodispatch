@@ -146,3 +146,13 @@ summary checks against the mode each run asked for, and `main`'s tests in
 `internal/raftnode` that start a replica from a `Config` of their own (two election
 tests and the metrics tests) now run in the tests' mode too. This entry moved from the
 single engineering notes file to its own, as `main`'s notes now are.
+
+The replica that exited on its own (the second item under "Not yet checked"), and the
+same failure in CI's race job on this branch (`TestThreeReplicas`, "os: process already
+finished"), were most likely the tests' port choice: a replica's port, taken from the
+ephemeral range, could be taken by an outgoing connection before the replica bound it.
+`main` changed that
+([the test ports' notes](2026-12-23-replica-test-ports-below-the-ephemeral-range.md)),
+and the merge brings it here. The cause is still not shown, but a kill of a replica that
+has already exited now fails the test with the replica's output, so a recurrence would
+show it.
