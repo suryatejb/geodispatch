@@ -4,6 +4,7 @@
 # left no result or more than one, a result with a valid verdict that does not pass
 # tools/e2e_check.py, a run past its limit and a run stopped by SIGTERM or SIGQUIT (each of
 # which must leave nothing running, and let the run script's own EXIT trap clean up), a
+# signal to the script's process group, which must not stop its watchdog, a
 # signal before the run's leader has written its session down, and a keep directory that
 # is not empty, or a limit that is not a whole number; a second signal during the cleanup
 # must not cut it short; a run that left processes behind is reported; a watchdog that
@@ -127,6 +128,30 @@ HANG_PID="$work/hang2.pid" HANG_DIR="$work/hang2" E2E_TIMEOUT=300 OUTER=3 case_ 
 gone_ "the run stopped by a signal" "$work/hang2.pid" "$work/hang2"
 HANG_PID="$work/hang8.pid" HANG_DIR="$work/hang8" E2E_TIMEOUT=300 OUTER=3 SIG=QUIT case_ "a run stopped by SIGQUIT fails" hang 131 "FAKE RUN SCRIPT"
 gone_ "the run stopped by SIGQUIT" "$work/hang8.pid" "$work/hang8"
+# A signal to the script's process group (GNU timeout sends one) reaches the watchdog too,
+# which must ignore it: had it ended at the moment the same signal's trap took the script out
+# of its wait, bash could lose its exit status, and the cleanup would wait for the run. Here
+# every process of the group but timeout and the script gets HUP, INT, QUIT and TERM; the
+# watchdog must still stop the run at its limit.
+HANG_PID="$work/hang9.pid" HANG_DIR="$work/hang9" FAKE=hang E2E_ASSIGNTEST="$work/fake.sh" E2E_TIMEOUT=3 \
+  timeout -k 5 20 bash tools/e2e_assign.sh > "$work/group.txt" 2>&1 &
+grp=$! # timeout leads a process group of its own
+sleep 1
+script="$(pgrep -P "$grp" -x bash)"
+for sig in HUP INT QUIT TERM; do
+  for p in $(pgrep -g "$grp"); do
+    if [ "$p" != "$grp" ] && [ "$p" != "$script" ]; then kill -s "$sig" "$p" 2> /dev/null; fi
+  done
+done
+s=0
+wait "$grp" || s=$?
+if [ "$s" = 1 ] && grep -q "timed out after 3 s" "$work/group.txt"; then
+  echo "ok: a signal to the script's process group leaves its watchdog running"
+else
+  echo "FAILED: a signal to the script's process group stopped its watchdog (exit $s, want 1 and a timeout at 3 s)"
+  cat "$work/group.txt"; fails=$((fails + 1))
+fi
+gone_ "the run whose watchdog got the group's signals" "$work/hang9.pid" "$work/hang9"
 # A signal before the run's leader has written its session down: a ps that takes 3 s to
 # give a session keeps the file empty. The script must still stop the run, so the fake
 # never starts.

@@ -85,8 +85,9 @@ stop_watchdog() { # once; a watchdog that timed out is let finish, and its stop 
     wait "$watchdog" 2>/dev/null || true # it is stopping the session: let it finish
     stopped=1 # it emptied the session, whose number may be reused from now on
   else
-    pkill -P "$watchdog" 2>/dev/null || true
-    kill "$watchdog" 2>/dev/null || true # a child not yet waited for: its PID is not reused
+    # SIGKILL: the watchdog and its children ignore the other signals (see the watchdog).
+    pkill -KILL -P "$watchdog" 2>/dev/null || true
+    kill -KILL "$watchdog" 2>/dev/null || true # a child not yet waited for: its PID is not reused
     wait "$watchdog" 2>/dev/null || true
   fi
   watchdog=""
@@ -116,11 +117,18 @@ GEODISPATCH_EVIDENCE="$out" REPLICA_CPUS="${E2E_REPLICA_CPUS:-0-1 2-3 0-1}" LOAD
 run=$!
 # The watchdog acts only while this script is its parent: if the script was killed before
 # its trap could stop the watchdog, the watchdog is reparented, and the session number may
-# by then be another session's.
+# by then be another session's. It ignores the signals this script traps, and so does its
+# sleep: a signal sent to this script's process group (GNU timeout sends one) must not end the
+# watchdog at the moment the same signal's trap takes this script out of its wait for the
+# run. When both happened at once, bash could lose the watchdog's exit status: the watchdog
+# was gone, but the cleanup's wait for it blocked until the run ended, and the run went on
+# (once in CI; about 1 run in 100 in a local sweep of the signal's timing). The cleanup
+# stops the watchdog with SIGKILL.
 (
+  trap '' TERM INT HUP QUIT
   me=$BASHPID # here, not inside $( ), where BASHPID is that subshell's own
-  # Stopped by the cleanup, the sleep ends by SIGTERM: its shell's "Terminated" notice goes
-  # to /dev/null, where it cannot pass for a failure in the log.
+  # Stopped by the cleanup, the sleep ends by SIGKILL: its shell's "Killed" notice goes to
+  # /dev/null, where it cannot pass for a failure in the log.
   { sleep "$limit"; } 2> /dev/null || exit 0
   if [ ! -d "$ctl" ] || [ "$(ps -o ppid= -p "$me" 2> /dev/null | tr -d ' ')" != "$$" ]; then exit 0; fi
   touch "$ctl/timedout"
