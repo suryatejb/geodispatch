@@ -103,8 +103,9 @@ run=$!
 # its trap could stop the watchdog, the watchdog is reparented, and the session number may
 # by then be another session's.
 (
+  me=$BASHPID # here, not inside $( ), where BASHPID is that subshell's own
   sleep "$limit" || exit 0
-  if [ ! -d "$ctl" ] || [ "$(ps -o ppid= -p "$BASHPID" | tr -d ' ')" != "$$" ]; then exit 0; fi
+  if [ ! -d "$ctl" ] || [ "$(ps -o ppid= -p "$me" 2> /dev/null | tr -d ' ')" != "$$" ]; then exit 0; fi
   touch "$ctl/timedout"
   stop_session
 ) &
