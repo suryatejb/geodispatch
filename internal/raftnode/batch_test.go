@@ -129,7 +129,7 @@ func oneReplica(t *testing.T, noBatch bool) (*Node, *heldFS) {
 	fs := &heldFS{FS: wal.OS{}}
 	node, err := Start(Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"),
 		StateDir: filepath.Join(dir, "state"), FS: fs, Rules: assign.DefaultConfig, Transport: NewMemNet(),
-		Tick: testTick, ExpireEvery: never, NoBatch: noBatch, Logf: t.Logf})
+		Tick: testTick, ElectionTicks: testElectionTicks, ExpireEvery: never, NoBatch: noBatch, Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}
