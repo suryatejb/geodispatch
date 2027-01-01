@@ -2,6 +2,7 @@ package raftnode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"go.etcd.io/raft/v3"
 	pb "go.etcd.io/raft/v3/raftpb"
 
 	"github.com/suryatejb/geodispatch/internal/assign"
@@ -310,5 +312,46 @@ func TestATakeGoesToEachFollowerInOneAppend(t *testing.T) {
 				t.Fatalf("with batching, %d proposals that waited together took %d append messages to 2 followers, over 16", n, apps.Load())
 			}
 		})
+	}
+}
+
+// A proposal message Raft drops counts each of its proposals as one dropped proposal:
+// the first is logged, and the others are counted in the next line, so that a batch of
+// many shows as many. Here Raft is a follower with no leader, which drops every proposal.
+func TestADroppedTakeCountsEachProposal(t *testing.T) {
+	rn, err := raft.NewRawNode(&raft.Config{ID: 1, ElectionTick: 10, HeartbeatTick: 1, Storage: raft.NewMemoryStorage(),
+		MaxSizePerMsg: maxSizePerMsg, MaxInflightMsgs: 256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rn.Bootstrap([]raft.Peer{{ID: 1}, {ID: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	got := &logLines{}
+	n := &Node{cfg: Config{ID: 1, Logf: got.logf}, rn: rn, waiting: map[uint64]*proposal{}}
+	take := func(k int) []*proposal {
+		var ps []*proposal
+		var ents []*pb.Entry
+		for range k {
+			ps = append(ps, &proposal{raw: []byte("entry"), result: make(chan proposalResult, 1)})
+			ents = append(ents, &pb.Entry{Data: []byte("entry")})
+		}
+		n.step(ps, ents)
+		for i, p := range ps {
+			if r := <-p.result; !errors.Is(r.err, ErrDropped) {
+				t.Fatalf("proposal %d of a take of %d on a follower with no leader: %v, want ErrDropped", i, k, r.err)
+			}
+		}
+		return ps
+	}
+	take(5)
+	if ls := got.matching(dropLine); len(ls) != 1 || strings.Contains(ls[0], "more since") {
+		t.Fatalf("a dropped take of 5 gave the lines %q, want one line, for its first", ls)
+	}
+	n.drops.last = n.drops.last.Add(-2 * time.Second) // the next drop is logged
+	take(1)
+	ls := got.matching(dropLine)
+	if len(ls) != 2 || !strings.HasSuffix(ls[1], "; 4 more since the last such line") {
+		t.Fatalf("after a dropped take of 5 and one more, the lines are %q; the second must count the take's other 4", ls)
 	}
 }
