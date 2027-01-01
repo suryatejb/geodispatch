@@ -234,6 +234,18 @@ class Drawable(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
             sf.drawable(self.base)
 
+    def test_a_drawn_run_whose_write_was_sent_before_its_install_is_not_drawn(self):
+        s = self.full()
+        self.change_report(s["drawn"], lambda r: r["CatchUp"].update(SentMs=r["CatchUp"]["Installs"][0]["AtMs"] - 1))
+        with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
+            sf.drawable(self.base)
+
+    def test_a_drawn_run_with_a_malformed_install_is_not_drawn(self):
+        s = self.full()
+        self.change_report(s["drawn"], lambda r: r["CatchUp"].update(Installs=[{"Index": 7}]))
+        with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
+            sf.drawable(self.base)
+
     def test_a_drawn_run_without_calls_is_not_drawn(self):
         s = self.full()
         with open(os.path.join(self.base, f"run{s['drawn']}", sf.OPS), "w") as f:

@@ -115,8 +115,6 @@ for run in $(seq "$runs"); do
   echo "$built" > "$dir/binary"
   echo "load average before the run: $load" > "$dir/load"
   # Where it ran, in words that name no local path: the kernel, the CPU model, the memory,
-  # the CPUs given and the disk type under the replicas' data (the test's temporary folder).
-  # Where it ran, in words that name no local path: the kernel, the CPU model, the memory,
   # the CPUs given, and the Go that built the binary. The file system of the replicas'
   # data is in the test's own report (DataFS), from the folder it used.
   printf 'kernel %s; %s; %s MiB memory; CPUs %s of %s; %s, GOFLAGS=%s\n' "$(uname -r)" \

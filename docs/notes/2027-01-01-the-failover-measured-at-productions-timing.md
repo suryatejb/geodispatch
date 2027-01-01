@@ -81,7 +81,8 @@ ticks of 100 ms (#66).
 - **The run drawn**, in both charts, is the lower of the two middle runs by time to
   writable again (the earlier on a tie). The charts are drawn only if the summary reports
   in full and still matches the runs, and the drawn run counts, has calls, and its
-  follower installed at least one snapshot and answered a write after its restart.
+  follower installed a snapshot after its restart and before the test sent its first
+  write, which it answered no earlier than it was sent.
 - **Idle machine:** the call is made with nothing else running, under the sleep check,
   and the load average before each run is recorded. It is not judged: I set no threshold.
 - A try that is not answered within 300 ms is given up and sent to another replica, so a
@@ -133,7 +134,8 @@ What is measured, what counts as writable again, and the target are as first wri
   - every attempt is listed with its verdict;
   - the charts are not drawn from a summary that does not report in full or no longer
     matches the runs, nor if the drawn run has no calls, its follower installed no
-    snapshot or never answered, or the sending time is missing.
+    snapshot, or none before the first write was sent, or a malformed one, or never
+    answered, or the sending time is missing.
 - `bench/test_failover.sh`, with a fake test binary that refuses to run unless it is asked
   for the good case at production's tick:
   - a failed run and a run at the test tick do not count, and neither does a run with a
@@ -144,6 +146,8 @@ What is measured, what counts as writable again, and the target are as first wri
     runs, a commit not on `main`, the lock held, and a test hook set outside the tests
     all stop it;
   - a run during which the tree changed is not credited to the commit;
+  - a tree that changes while the binary is built stops it, and each run records who
+    built the binary;
   - an attempt at a second commit is listed beside the first.
 - `bench/check_plot_failover.py` (by hand, since CI's bench job has no matplotlib): both
   charts are drawn, the catch-up chart marks the write sent and the write answered and

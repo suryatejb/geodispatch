@@ -177,7 +177,8 @@ def summarize(results: str) -> dict:
 def drawable(results: str):
     """The summary, and the drawn run's report and calls, for the charts; raises ValueError
     if they must not be drawn: a summary that does not report in full or no longer matches
-    the runs (so the drawn run counts), no calls, or no catch-up by snapshot."""
+    the runs (so the drawn run counts), no calls, or no catch-up by snapshot: an install
+    between the restart and the first write's sending, and an answer no earlier than that."""
     with open(os.path.join(results, "summary.json"), encoding="utf-8") as f:
         s = json.load(f)
     if s.get("problems") or s.get("target_met") is None or "drawn" not in s:
@@ -192,10 +193,14 @@ def drawable(results: str):
         ops = list(csv.DictReader(f))
     if not ops:
         raise ValueError("the drawn run has no calls")
+    # The test sends the first write only once it has seen an install, so the first install
+    # comes after the restart and before the write is sent.
     cu = rep.get("CatchUp")
-    if not isinstance(cu, dict) or not cu.get("Installs") or not all(
-            isinstance(cu.get(k), (int, float)) for k in ("RestartedMs", "SentMs", "AnsweredMs")) \
-            or not cu["RestartedMs"] < cu["SentMs"] <= cu["AnsweredMs"]:
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    if not isinstance(cu, dict) or not isinstance(cu.get("Installs"), list) or not cu["Installs"] \
+            or not all(isinstance(i, dict) and number(i.get("AtMs")) for i in cu["Installs"]) \
+            or not all(number(cu.get(k)) for k in ("RestartedMs", "SentMs", "AnsweredMs")) \
+            or not cu["RestartedMs"] < min(i["AtMs"] for i in cu["Installs"]) < cu["SentMs"] <= cu["AnsweredMs"]:
         raise ValueError(f"the drawn run has no snapshot catch-up to draw: {cu!r}")
     return s, rep, ops
 
