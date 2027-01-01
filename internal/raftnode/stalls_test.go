@@ -56,7 +56,7 @@ func TestTheClusterReportsItsStalls(t *testing.T) {
 	var lines []string
 	t.Run("cluster", func(t *testing.T) {
 		c := newCluster(t, 21, assign.DefaultConfig, never, func(c *cluster) {
-			c.logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+			c.reportf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 		})
 		c.propose(c.leader(), update("first"))
 		c.settle(1)

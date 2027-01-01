@@ -104,11 +104,20 @@ type cluster struct {
 	// 0: the defaults. wrap, if set, wraps each replica's transport.
 	snapshotEvery, keepEntries uint64
 	wrap                       func(Transport) Transport
+	logf                       func(format string, args ...any) // the replicas' Logf; nil: t.Logf
 
 	started []*Node // every replica the cluster started, restarts too: reportStalls reads them
-	// logf, if set, takes reportStalls's line in place of the test's log (for the test of
+	// reportf, if set, takes reportStalls's line in place of the test's log (for the test of
 	// the report itself).
-	logf func(format string, args ...any)
+	reportf func(format string, args ...any)
+}
+
+// logfOrT is the replicas' Logf: c.logf, or the test's log.
+func (c *cluster) logfOrT() func(format string, args ...any) {
+	if c.logf != nil {
+		return c.logf
+	}
+	return c.t.Logf
 }
 
 // reportStalls logs, as a report line (which CI's testgate prints whether the test passes
@@ -143,8 +152,8 @@ func (c *cluster) reportStalls() {
 	}
 	cfg := c.started[0].cfg
 	logf := c.t.Logf
-	if c.logf != nil {
-		logf = c.logf
+	if c.reportf != nil {
+		logf = c.reportf
 	}
 	logf("report: stalls: the longest gap between two ticks %s, between two messages %s; the tick is %v, ElectionTicks %d",
 		tg, m, cfg.Tick, cfg.ElectionTicks)
@@ -195,7 +204,7 @@ func (c *cluster) config(id uint64, isNew bool) Config {
 	}
 	return Config{ID: id, Peers: c.ids, New: isNew, LogDir: filepath.Join(c.dirs[id], "wal"),
 		StateDir: filepath.Join(c.dirs[id], "state"), FS: c.fs[id], Rules: c.rules, Transport: tr,
-		Tick: c.tick, ElectionTicks: c.electionTicks, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.t.Logf,
+		Tick: c.tick, ElectionTicks: c.electionTicks, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.logfOrT(),
 		SnapshotEvery: c.snapshotEvery, KeepEntries: c.keepEntries}
 }
 

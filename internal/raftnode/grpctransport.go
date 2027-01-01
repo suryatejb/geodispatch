@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pb "go.etcd.io/raft/v3/raftpb"
@@ -80,8 +82,40 @@ type GRPCTransport struct {
 }
 
 type peer struct {
+	id   uint64
 	addr string
 	ch   chan *pb.Message
+	// For PeerState: the connection once made, and counts kept as the peer's goroutine
+	// and Send go.
+	conn               atomic.Pointer[grpc.ClientConn]
+	lost, sent, broken atomic.Int64
+}
+
+// PeerState is what the transport knows of its link to one peer. It is for diagnostics:
+// telling a link that carries nothing from a peer that is down.
+type PeerState struct {
+	ID uint64
+	// Conn is the gRPC connection's state: IDLE, CONNECTING, READY, TRANSIENT_FAILURE or
+	// SHUTDOWN; "none" before the connection exists.
+	Conn   string
+	Queued int   // messages waiting to be sent
+	Lost   int64 // messages dropped so far because the queue was full
+	Sent   int64 // messages written to a stream so far
+	Broken int64 // streams that failed to open or ended with an error, so far
+}
+
+// Peers reports each peer's link, in order of ID.
+func (t *GRPCTransport) Peers() []PeerState {
+	out := make([]PeerState, 0, len(t.peers))
+	for _, p := range t.peers {
+		s := PeerState{ID: p.id, Conn: "none", Queued: len(p.ch), Lost: p.lost.Load(), Sent: p.sent.Load(), Broken: p.broken.Load()}
+		if c := p.conn.Load(); c != nil {
+			s.Conn = c.GetState().String()
+		}
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 // NewGRPCTransport starts the senders to the given peers (ID to address), which must
@@ -90,7 +124,7 @@ func NewGRPCTransport(peers map[uint64]string) *GRPCTransport {
 	ctx, cancel := context.WithCancel(context.Background())
 	t := &GRPCTransport{peers: map[uint64]*peer{}, stop: cancel}
 	for id, addr := range peers {
-		p := &peer{addr: addr, ch: make(chan *pb.Message, 1024)}
+		p := &peer{id: id, addr: addr, ch: make(chan *pb.Message, 1024)}
 		t.peers[id] = p
 		t.wg.Add(1)
 		go func() {
@@ -112,6 +146,7 @@ func (t *GRPCTransport) Send(msgs []*pb.Message) {
 		select {
 		case p.ch <- proto.Clone(m).(*pb.Message):
 		default:
+			p.lost.Add(1)
 		}
 	}
 }
@@ -137,6 +172,7 @@ func (p *peer) run(ctx context.Context) {
 		return // a bad address: nothing will ever reach this peer
 	}
 	defer func() { _ = conn.Close() }()
+	p.conn.Store(conn)
 	for ctx.Err() == nil {
 		p.stream(ctx, conn)
 		select {
@@ -151,6 +187,7 @@ func (p *peer) stream(ctx context.Context, conn *grpc.ClientConn) {
 	defer cancel()
 	s, err := raftnodev1.NewRaftServiceClient(conn).Send(sctx)
 	if err != nil {
+		p.broken.Add(1)
 		return
 	}
 	for {
@@ -159,8 +196,10 @@ func (p *peer) stream(ctx context.Context, conn *grpc.ClientConn) {
 			return
 		case m := <-p.ch:
 			if err := s.Send(&raftnodev1.SendRequest{Message: m}); err != nil {
+				p.broken.Add(1)
 				return // the message is lost with the stream; Raft sends again
 			}
+			p.sent.Add(1)
 		}
 	}
 }

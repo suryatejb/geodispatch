@@ -162,12 +162,13 @@ type Node struct {
 	installed           int
 	skipped             uint64 // the index of the last snapshot not taken, the state being too large
 
-	propc  chan *proposal
-	recvc  chan *pb.Message
-	statec chan chan Status
-	stopc  chan struct{}
-	donec  chan struct{}
-	stop   sync.Once
+	propc     chan *proposal
+	recvc     chan *pb.Message
+	recvcLost atomic.Int64 // messages Step dropped, finding recvc full
+	statec    chan chan Status
+	stopc     chan struct{}
+	donec     chan struct{}
+	stop      sync.Once
 
 	mu       sync.Mutex
 	err      error // why the replica stopped by itself; nil while it runs, or after Stop
@@ -184,12 +185,44 @@ type Node struct {
 
 	lead, term uint64 // as of the last Ready: a change ends the waiting proposals
 
+	// What a replica that loses its leader under load needs to show: ticks that came
+	// late (the loop was busy, or the machine was), log writes slower than a tick, and
+	// proposals Raft dropped. Each is logged at most once a second.
+	lastTick                    time.Time
+	lateTicks, slowSyncs, drops rateLine
 	// What Stalls reports: the loop's ticks, and the messages Step was handed.
 	tickAt      time.Time    // when the loop last took a tick; the loop's own
 	longestTick atomic.Int64 // nanoseconds
 	fromMu      sync.Mutex
 	fromAt      map[uint64]heard         // by sender: the last message Step was handed from it
 	longestFrom map[uint64]time.Duration // by sender
+}
+
+// rateLine logs one kind of event at most once a second, saying how many were left out
+// since its last line and, for events that take time, the longest of them.
+type rateLine struct {
+	last   time.Time
+	missed int
+	worst  time.Duration
+}
+
+// note records an event that took d (0 for one that takes no time, such as a dropped
+// proposal), and returns the suffix of its line, or false if the line is left out.
+func (r *rateLine) note(now time.Time, d time.Duration) (string, bool) {
+	r.worst = max(r.worst, d)
+	if !r.last.IsZero() && now.Sub(r.last) < time.Second {
+		r.missed++
+		return "", false
+	}
+	suffix := ""
+	switch {
+	case r.missed > 0 && r.worst > 0:
+		suffix = fmt.Sprintf("; %d more since the last such line, the longest %v", r.missed, r.worst)
+	case r.missed > 0:
+		suffix = fmt.Sprintf("; %d more since the last such line", r.missed)
+	}
+	r.last, r.missed, r.worst = now, 0, 0
+	return suffix, true
 }
 
 // heard is when Step was handed a message from a sender, and the message's term.
@@ -525,7 +558,15 @@ func (n *Node) Step(m *pb.Message) {
 	select {
 	case n.recvc <- m:
 	default:
+		n.recvcLost.Add(1)
 	}
+}
+
+// Inbox reports how many received messages wait for the replica's loop, and how many
+// Step has dropped so far because there was no room for them. It never waits for the
+// loop: it is for telling a busy or stuck replica from an idle one.
+func (n *Node) Inbox() (waiting int, dropped int64) {
+	return len(n.recvc), n.recvcLost.Load()
 }
 
 // Propose proposes a command, dated now by this replica's clock, and waits until it is
@@ -586,6 +627,23 @@ func (n *Node) Status() (Status, bool) {
 	}
 }
 
+// StatusWithin is Status, giving up after d: false if the replica has stopped, or if its
+// loop did not take the request within d (it is busy, or stuck). A loop that takes the
+// request answers at once, into a channel with room, so only the handing over can wait.
+func (n *Node) StatusWithin(d time.Duration) (Status, bool) {
+	c := make(chan Status, 1)
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case n.statec <- c:
+		return <-c, true
+	case <-n.donec:
+		return Status{}, false
+	case <-t.C:
+		return Status{}, false
+	}
+}
+
 // Done is closed when the replica stops, by Stop or by itself.
 func (n *Node) Done() <-chan struct{} { return n.donec }
 
@@ -630,8 +688,17 @@ func (n *Node) run() {
 		select {
 		case <-n.stopc:
 			return
-		case <-tick.C:
+		case now := <-tick.C:
 			n.noteTick(time.Now())
+			// The ticker drops the ticks a busy loop misses, so a gap of more than two
+			// ticks means Raft's clock fell behind: the election timeout and the
+			// heartbeats are counted in ticks.
+			if gap := now.Sub(n.lastTick); !n.lastTick.IsZero() && gap > 2*n.cfg.Tick {
+				if suffix, ok := n.lateTicks.note(now, gap); ok {
+					n.cfg.Logf("replica %d: %v between two ticks (the tick is %v)%s", n.cfg.ID, gap.Round(time.Millisecond), n.cfg.Tick, suffix)
+				}
+			}
+			n.lastTick = now
 			n.rn.Tick()
 		case <-expire.C:
 			n.forget()
@@ -674,14 +741,21 @@ func (n *Node) ready() error {
 			return err
 		}
 	}
+	began := time.Now()
 	if err := n.st.Persist(rd); err != nil {
 		return err
+	}
+	if took := time.Since(began); took > n.cfg.Tick {
+		if suffix, ok := n.slowSyncs.note(time.Now(), took); ok {
+			n.cfg.Logf("replica %d: a log write and sync took %v (the tick is %v)%s", n.cfg.ID, took.Round(time.Millisecond), n.cfg.Tick, suffix)
+		}
 	}
 	if restored != nil {
 		md := rd.Snapshot.GetMetadata()
 		n.sm, n.applied, n.cs = restored, restored.AppliedIndex(), md.GetConfState()
 		n.appliedIdx, n.snapIdx = md.GetIndex(), md.GetIndex()
 		n.installed++
+		n.cfg.Logf("replica %d installed a snapshot at index %d", n.cfg.ID, md.GetIndex())
 		// The proposals still waiting may be in the snapshot, whose entries this replica
 		// never applies one by one: they would wait until their callers gave up. (Raft
 		// hands no committed entries with a snapshot, so none of them is answered by
@@ -717,6 +791,17 @@ func (n *Node) ready() error {
 		term = hs.GetTerm()
 	}
 	if lead != n.lead || term != n.term {
+		// What the failure test reads to know who led when: every term, every replica
+		// that becomes the leader, and every leader that stops being one.
+		if term != n.term {
+			n.cfg.Logf("replica %d is at term %d", n.cfg.ID, term)
+		}
+		if lead == n.cfg.ID && lead != n.lead {
+			n.cfg.Logf("replica %d is the leader at term %d", n.cfg.ID, term)
+		}
+		if n.lead == n.cfg.ID && lead != n.cfg.ID {
+			n.cfg.Logf("replica %d is no longer the leader at term %d", n.cfg.ID, term)
+		}
 		n.lead, n.term = lead, term
 		for seq, p := range n.waiting {
 			delete(n.waiting, seq)
@@ -878,6 +963,12 @@ func (n *Node) propose(p *proposal) {
 		return
 	}
 	if err := n.rn.Propose(data); err != nil {
+		if suffix, ok := n.drops.note(time.Now(), 0); ok {
+			s := n.rn.BasicStatus()
+			// GetTerm: the hard state's fields are pointers (proto2), and s.Term would
+			// print an address.
+			n.cfg.Logf("replica %d dropped a proposal: %v (as %v, leader %d, term %d)%s", n.cfg.ID, err, s.RaftState, s.Lead, s.GetTerm(), suffix)
+		}
 		p.reply(assign.Result{}, fmt.Errorf("%w: %w", ErrDropped, err))
 		return
 	}
