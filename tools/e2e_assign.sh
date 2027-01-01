@@ -104,7 +104,9 @@ run=$!
 # by then be another session's.
 (
   me=$BASHPID # here, not inside $( ), where BASHPID is that subshell's own
-  sleep "$limit" || exit 0
+  # Stopped by the cleanup, the sleep ends by SIGTERM: its shell's "Terminated" notice goes
+  # to /dev/null, where it cannot pass for a failure in the log.
+  { sleep "$limit"; } 2> /dev/null || exit 0
   if [ ! -d "$ctl" ] || [ "$(ps -o ppid= -p "$me" 2> /dev/null | tr -d ' ')" != "$$" ]; then exit 0; fi
   touch "$ctl/timedout"
   stop_session

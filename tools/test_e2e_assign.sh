@@ -87,6 +87,14 @@ case_ "a run that left no result fails" none 1 "left no result"
 case_ "a run that left two results fails" two 1 "expected one result, found 2"
 case_ "a valid verdict with a check not recorded fails" unchecked 1 "the election check's state"
 case_ "a fake run script is said to be one" good 0 "FAKE RUN SCRIPT"
+# A stopped watchdog must not leave a "Terminated" notice, which would pass for a failure.
+if grep -q "Terminated" "$work/a run that counts passes.txt"; then
+  echo "FAILED: a run that counts prints no 'Terminated' notice"
+  cat "$work/a run that counts passes.txt"
+  fails=$((fails + 1))
+else
+  echo "ok: a run that counts prints no 'Terminated' notice"
+fi
 # gone_ <what> <pid file> <folder>: only the process the fake recorded is checked, never a
 # process found by name; a process killed but not yet reaped is given up to 2 s.
 gone_() {
