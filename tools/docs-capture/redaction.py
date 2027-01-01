@@ -5,10 +5,13 @@ nothing, or the capture fails.
 
 Private values (AWS account ID, your IP, your email) are read at run time from
 git-ignored local files, so they never appear in this repository:
-  infra/terraform/aws/backend.hcl              -> account ID (state bucket name)
-  infra/terraform/aws/terraform.tfvars         -> IP addresses (api_allowed_cidrs)
-  infra/terraform/aws/bootstrap/terraform.tfvars -> budget email
+  deploy/terraform/backend.hcl                 -> account ID (state bucket name)
+  deploy/terraform/terraform.tfvars            -> IP addresses (api_allowed_cidrs)
+  deploy/terraform/bootstrap/terraform.tfvars  -> budget email
   git config user.email                        -> commit email
+The Terraform files do not exist yet: the outline puts Terraform under deploy/, and these
+paths are placeholders until Phase 8 lays it out (check the names then). Until then only
+the generic rules and the environment variables below apply.
 Extra values can be added with comma-separated environment variables:
   DOCS_CAPTURE_ACCOUNT_IDS, DOCS_CAPTURE_IPS, DOCS_CAPTURE_EMAILS
 """
@@ -47,7 +50,7 @@ def _env_list(name: str) -> set[str]:
 
 def load_private_values() -> PrivateValues:
     values = PrivateValues()
-    tf = REPO_ROOT / "infra" / "terraform" / "aws"
+    tf = REPO_ROOT / "deploy" / "terraform"  # a placeholder until Phase 8 (see above)
     values.account_ids.update(re.findall(r"geodispatch-tfstate-(\d{12})", _read(tf / "backend.hcl")))
     values.ips.update(
         re.findall(r'"(\d{1,3}(?:\.\d{1,3}){3})/\d{1,2}"', _read(tf / "terraform.tfvars"))
@@ -102,11 +105,16 @@ HEX32_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
 IAM_ID_RE = re.compile(r"\b(?:AIDA|AROA|AKIA|ASIA|ANPA|AGPA|AIPA)[A-Z0-9]{12,20}\b")
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 IPV4_RE = re.compile(r"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])")
-URL_CREDS_RE = re.compile(r"(\b[a-z][a-z0-9+.-]*://)(?!<user>:<password>@)[^/\s:@]+:[^@\s/]+@", re.I)
+# The user may be empty (a password with no user name before it).
+URL_CREDS_RE = re.compile(r"(\b[a-z][a-z0-9+.-]*://)(?!<user>:<password>@)[^/\s:@]*:[^@\s/]+@", re.I)
 # A whole temp-folder path (it can contain session numbers that look like account IDs).
 TEMP_PATH_RE = re.compile(
     r"(?i)\b[A-Z]:[\\/]+Users[\\/]+[^\\/\s\"']+[\\/]+AppData[\\/]+Local[\\/]+Temp(?:[\\/]+[^\s\"';|]*)?")
 WIN_USER_PATH_RE = re.compile(r"(?i)\b([A-Z]:[\\/]+Users[\\/]+)(?!<user>)[^\\/\s\"']+")
+# Linux and WSL home folders, and the Windows users folder seen from WSL: the name in them
+# may differ from the Windows user name, so any name is taken out.
+HOME_PATH_RE = re.compile(r"(?<![\w.~-])(/home/)(?!<user>)[^/\s\"'`:;,)]+")
+WSL_USERS_RE = re.compile(r"(?i)(/mnt/[a-z]/Users/)(?!<user>)[^/\s\"'`:;,)]+")
 PASSWORD_ASSIGN_RE = re.compile(r"(?i)password[\"']?\s*[:=]\s*[\"']?(?![<$\[(@])[^\s\"',]{6,}")
 PUBLIC_AWS_HOSTS = {"checkip.amazonaws.com"}
 
@@ -171,6 +179,8 @@ def redact(text: str, values: PrivateValues | None = None, numberer: _Numberer |
     text = _sub(IPV4_RE, lambda m: "<public-ip>" if _is_public_ipv4(m) else m.group(0), text)
     text = _sub(TEMP_PATH_RE, "<temp-dir>", text)
     text = _sub(WIN_USER_PATH_RE, r"\1<user>", text)
+    text = _sub(HOME_PATH_RE, r"\1<user>", text)
+    text = _sub(WSL_USERS_RE, r"\1<user>", text)
     # Longest first, so a computer name that contains the user name is replaced whole.
     for name in sorted(values.computer_names, key=len, reverse=True):
         text = _sub(re.compile(rf"(?i)(?<![\w-]){re.escape(name)}(?![\w-])"), "<computer>", text)
@@ -207,6 +217,8 @@ def find_leaks(text: str, values: PrivateValues | None = None) -> list[Leak]:
         ("credentials in URL", URL_CREDS_RE),
         ("password value", PASSWORD_ASSIGN_RE),
         ("Windows user path", WIN_USER_PATH_RE),
+        ("Linux user path", HOME_PATH_RE),
+        ("WSL user path", WSL_USERS_RE),
     ]
     leaks: list[Leak] = []
     for line_no, line in enumerate(text.splitlines(), 1):

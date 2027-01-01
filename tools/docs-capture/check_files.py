@@ -32,7 +32,7 @@ def main() -> int:
         sys.exit(__doc__)
     values = load_private_values()
     if not values.account_ids:
-        print("warning: account ID unknown (infra/terraform/aws/backend.hcl missing); generic checks only")
+        print("warning: account ID unknown (deploy/terraform/backend.hcl missing); generic checks only")
     failures = 0
     checked = 0
     for path in iter_files([Path(p) for p in sys.argv[1:]]):

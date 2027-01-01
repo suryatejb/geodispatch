@@ -3,11 +3,13 @@
   python tools/docs-capture/selftest.py [--keep <folder for the test images>]
 
 Every made-up value that looks private (an account ID, a user path, an email address, an
-ARN, a resource ID, a key or password, an address outside the IPv4 documentation ranges)
-is built at run time from short pieces, so none of them appears whole in this file: the
-repository's leak scan and secret scan would refuse the file, and they must keep refusing
-such values when they are real. Addresses come from the documentation ranges
-(192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) wherever the rule under test allows it.
+ARN, a resource ID, a key or password, an image tag, the two addresses below) is built at
+run time from short pieces, so none of them appears whole in this file: the repository's
+leak scan and secret scan would refuse the file, and they must keep refusing such values
+when they are real. Addresses, node host names included, come from the documentation
+ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24), except two that a rule under test
+needs from outside them: a public address (the rule that takes public addresses out) and
+a private one (the rule that keeps private addresses). No documentation address is either.
 """
 
 from __future__ import annotations
@@ -33,6 +35,11 @@ def _dots(*octets: int) -> str:
     return ".".join(str(o) for o in octets)
 
 
+def _one_line(stderr: str) -> str:
+    """The end of a child's error output, on one line, so a failure names its reason."""
+    return " | ".join(stderr.strip().splitlines())[-300:]
+
+
 ACCOUNT = _cat("1111", "2222", "3333")          # a 12-digit account ID
 OTHER_NUMBER = _cat("9876", "5432", "1098")     # another 12-digit number, in a temp path
 UNKNOWN_ACCOUNT = _cat("4444", "5555", "6666")  # a 12-digit number not in the private values
@@ -40,6 +47,10 @@ MY_IP = "198.51.100.23"                         # documentation range: "your IP"
 PUBLIC_IP = _dots(8, 8, 8, 8)                   # a public address: must become <public-ip>
 PRIVATE_IP = _dots(10, 40, 7, 126)              # a private address: kept as it is
 PRIVATE_IP_2 = _dots(10, 40, 9, 3)
+LINUX_USER = "wsluser"                          # a WSL user name that is not the Windows one
+OTHER_USER = "otheruser"                        # a Windows user name not among the private values
+WSL_WIN_USER = "otherwinuser"                   # the same, in the Windows users folder seen from WSL
+WSL_USERS_DIR = _cat("/mnt/c", "/Users/")        # the Windows users folder seen from WSL
 EMAIL = _cat("someone", "@", "example", ".com")
 USER = "testuser"
 COMPUTER = "DESKTOP-TEST01"
@@ -59,6 +70,7 @@ EIP = _cat("eipalloc", "-", "0123456789abcdef0")
 NAT = _cat("nat", "-", "0123456789abcdef0")
 IMAGE_TAG = _cat("abc123", "def456")             # reads as a key to the secret scan
 DB_URL = _cat("postgresql", "://", "geodispatch", ":", PASSWORD, "@geodispatch-db:5432/geodispatch")
+REDIS_URL = _cat("redis", "://", ":", PASSWORD, "@cache:6379")  # a password with no user name
 
 FAKE = PrivateValues(
     account_ids={ACCOUNT},
@@ -76,7 +88,7 @@ https://ABCDEF0123456789ABCDEF0123456789.gr7.us-east-1.eks.amazonaws.com
 https://ec2.us-east-1.amazonaws.com
 {VPC} {SUBNET} {SG} {VOL}
 {INSTANCE} {ENI} {LAUNCH_TEMPLATE} {EIP} {NAT}
-ip-10-40-7-126.ec2.internal   Ready    ip-10-40-7-126   ip-10-40-9-3.ec2.internal
+ip-192-0-2-10.ec2.internal   Ready    ip-192-0-2-10   ip-192-0-2-20.ec2.internal
 geodispatch:core-cefc6708445d0de835df032982  core-eks-node-group-5f6ab62ab9d13bdefa452947a0
 eks-core-cefc6708445d0de835df032982-6ad13b44-fc1d-341b-2ca4-d5b8c9b23d7f
 pvc-1bf8d89f-ebcd-43e8-88c9-50d5425ebbf8
@@ -85,6 +97,9 @@ pvc-1bf8d89f-ebcd-43e8-88c9-50d5425ebbf8
 api_allowed_cidrs = ["{MY_IP}/32"]   public {PUBLIC_IP}   private {PRIVATE_IP}
 budget_email = "{EMAIL}"
 {DB_URL}
+{REDIS_URL}
+/home/{LINUX_USER}/geodispatch-work/run and {WSL_USERS_DIR}{WSL_WIN_USER}/AppData
+{USERS_DIR}{OTHER_USER}\\Documents\\notes.txt
 {USERS_DIR}{USER}\\AppData\\Local\\Temp\\x.txt
 {USERS_DIR}{USER}\\.kube\\config and {USERS_DIR_FWD}{USER}/AppData/Local/Temp/tool/s/{OTHER_NUMBER}/work
 """
@@ -92,14 +107,15 @@ budget_email = "{EMAIL}"
 MUST_NOT_REMAIN = [
     ACCOUNT, MY_IP, EMAIL, PUBLIC_IP, ARN_PREFIX,
     "elb.amazonaws.com", "eks.amazonaws.com", "ec2.us-east-1", VPC[:8], VOL[:8],
-    "ip-10-40", "cefc6708", "5f6ab62a", "6ad13b44", "1bf8d89f", "947c11e9", "0123456789abcdef0123",
-    IAM_ID[:11], PASSWORD, USER, OTHER_NUMBER,
+    "ip-192-0-2", "cefc6708", "5f6ab62a", "6ad13b44", "1bf8d89f", "947c11e9", "0123456789abcdef0123",
+    IAM_ID[:11], PASSWORD, USER, OTHER_NUMBER, LINUX_USER, OTHER_USER, WSL_WIN_USER,
 ]
 MUST_APPEAR = [
     "<arn>", "<account-id>.dkr.ecr.us-east-1.amazonaws.com", "<alb-dns-name>", "<eks-endpoint>",
     "<aws-endpoint>", "<vpc-id-1>", "<volume-id-1>", "<node-1>", "<node-2>", "<my-ip>",
     "<public-ip>", "<email>", "<user>:<password>@", "core-<suffix>", "pvc-<uuid-", "<request-id>",
-    "<iam-id>", PRIVATE_IP, USERS_DIR + "<user>", "<temp-dir>",
+    "<iam-id>", PRIVATE_IP, USERS_DIR + "<user>", "<temp-dir>", "redis://<user>:<password>@cache",
+    "/home/<user>/geodispatch-work", WSL_USERS_DIR + "<user>/AppData",
 ]
 
 FAKE_ALB = "k8s-geodispatch-xxxx-1234567890.us-east-1.elb.amazonaws.com"
@@ -121,7 +137,7 @@ def terminal_capture_checks(keep: Path | None) -> list[str]:
                                "--display-cmd", f"curl http://{FAKE_ALB}/health"],
                               capture_output=True, text=True, env=env)
         if proc.returncode != 0:
-            failures.append(f"terminal capture failed: {proc.stderr.strip()[-300:]}")
+            failures.append(f"terminal capture failed: {_one_line(proc.stderr)}")
         for name in ("selftest-alb-cmd.txt", "selftest-alb-cmd.svg", "selftest-alb-cmd.png"):
             path = out / name
             if not path.exists():
@@ -141,8 +157,9 @@ def terminal_capture_checks(keep: Path | None) -> list[str]:
         proc = subprocess.run([sys.executable, str(HERE / "capture_cmd.py"), "--name", "selftest-leaky",
                                "--out-dir", str(refused_out), "--title", "leaky", "--from-file", str(leaky),
                                "--display-cmd", "cat leaky.txt"], capture_output=True, text=True, env=env)
-        if proc.returncode == 0:
-            failures.append("terminal capture: an unknown 12-digit number was not refused")
+        if proc.returncode != 2 or "12-digit number" not in proc.stderr:
+            failures.append(f"terminal capture: an unknown 12-digit number was not refused by the leak "
+                            f"check (exit {proc.returncode}): {_one_line(proc.stderr)}")
         if refused_out.exists() and any(refused_out.iterdir()):
             failures.append("terminal capture: a refused capture still wrote files")
     return failures
@@ -166,13 +183,16 @@ def main() -> int:
     leaks_before = {l.rule for l in find_leaks(SAMPLE, FAKE)}
     for rule in ("ARN", "account ID", "your IP", "your email", "resource ID", "node hostname", "UUID",
                  "amazonaws.com hostname", "public IPv4 address", "credentials in URL", "IAM ID or access key",
-                 "your Windows username"):
+                 "your Windows username", "Linux user path", "WSL user path"):
         if rule not in leaks_before:
             failures.append(f"leak check missed: {rule}")
     if not find_leaks(f"unknown account {UNKNOWN_ACCOUNT} appears here", FAKE):
         failures.append("leak check missed an unknown 12-digit number")
+    # 13-digit epoch milliseconds (as in a dashboard URL's time range) are not an account ID.
+    if find_leaks("http://127.0.0.1:3000/d/geodispatch?orgId=1&from=1797415200000&to=1797416400000", FAKE):
+        failures.append("leak check flagged 13-digit epoch milliseconds")
     # Addresses in the documentation ranges are not private: kept, and not flagged.
-    for doc in ("192.0.2.10", "203.0.113.7"):
+    for doc in ("192.0.2.10", "198.51.100.200", "203.0.113.7"):
         if redact(f"peer {doc}", FAKE, _Numberer()) != f"peer {doc}" or find_leaks(f"peer {doc}", FAKE):
             failures.append(f"a documentation address was redacted or flagged: {doc}")
     if find_leaks(f"node {PRIVATE_IP_2}", FAKE):

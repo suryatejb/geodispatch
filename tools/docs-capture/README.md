@@ -37,13 +37,18 @@ service.
 - **Titles are redacted too.** For example, an ALB address becomes `<alb-dns-name>` in the
   title bar.
 - **Private values are read at run time, never stored here.** They come from git-ignored
-  files (`infra/terraform/aws/backend.hcl`, `terraform.tfvars`, `bootstrap/terraform.tfvars`,
-  once Phase 8 adds them), from `git config user.email`, and from the user and computer
-  names in the environment. More can be given with `DOCS_CAPTURE_ACCOUNT_IDS`,
+  files under `deploy/terraform` (`backend.hcl`, `terraform.tfvars`,
+  `bootstrap/terraform.tfvars`), from `git config user.email`, and from the user and
+  computer names in the environment. The Terraform paths are placeholders: no such files
+  exist until Phase 8, whose layout may name them differently (update `redaction.py`
+  then). Until then the account ID, your IP and the budget email are not known to the
+  tool, and only its generic rules apply: a 12-digit number or a public address refuses
+  the capture instead of being redacted. More can be given with `DOCS_CAPTURE_ACCOUNT_IDS`,
   `DOCS_CAPTURE_IPS` and `DOCS_CAPTURE_EMAILS`.
 - **Made-up private-looking values are built at run time.** The self-test never writes
   one out whole, so the repository's leak scan and secret scan keep refusing real ones.
-  Its addresses come from the documentation ranges where the rule under test allows it.
+  Its addresses come from the documentation ranges, except a public and a private one
+  that the rules under test need from outside them.
 
 ## Setup
 
@@ -52,6 +57,10 @@ python -m venv tools\docs-capture\.venv          # git-ignored
 tools\docs-capture\.venv\Scripts\python -m pip install --require-hashes -r tools\docs-capture\requirements.txt
 tools\docs-capture\.venv\Scripts\python tools\docs-capture\selftest.py
 ```
+
+`requirements.txt` pins Pillow by hash for CPython 3.11, 3.12 and 3.13 on 64-bit x86
+Windows, and 3.12 on x86-64 Linux (CI). On another Python or an ARM machine the install
+fails with `--require-hashes`; add that wheel's hash from PyPI first.
 
 ## Examples
 
