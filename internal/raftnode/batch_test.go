@@ -329,7 +329,7 @@ func TestADroppedTakeCountsEachProposal(t *testing.T) {
 	}
 	got := &logLines{}
 	n := &Node{cfg: Config{ID: 1, Logf: got.logf}, rn: rn, waiting: map[uint64]*proposal{}}
-	take := func(k int) []*proposal {
+	take := func(k int) {
 		var ps []*proposal
 		var ents []*pb.Entry
 		for range k {
@@ -342,7 +342,6 @@ func TestADroppedTakeCountsEachProposal(t *testing.T) {
 				t.Fatalf("proposal %d of a take of %d on a follower with no leader: %v, want ErrDropped", i, k, r.err)
 			}
 		}
-		return ps
 	}
 	take(5)
 	if ls := got.matching(dropLine); len(ls) != 1 || strings.Contains(ls[0], "more since") {
