@@ -74,11 +74,18 @@ here are on my laptop.
 **After a failed try, a client tries one of the other replicas at random,** so clients that
 fail together spread out. A client still stays on a replica that answered it.
 
+**After a failed try, a client pauses 10 ms and up to 100 ms more, at random,** where it
+paused 10 ms. Picking a replica at random spreads the clients over the replicas but not
+over time: tries that fail together, at a kill or at their 1 s deadline, would otherwise
+start and end together from then on, and b4 (all six in their pause) and b5 (all six just
+past their deadline) are misses of that kind. This was added after the 48 runs on
+de30c03 below, whose fewest changes in a run was 1.
+
 What is left to chance: the fixes make a miss less likely, not impossible. The longer wait
 makes the election after a kill of the leader come inside the run, if no replica stalls
 longer than the margin; but a try still has to be waiting on a replica at the moment its
 leader or term changes, and six clients spread at random can still all be on another
-replica, or in their pause, at that moment. `changed > 0` still depends on chance. How
+replica, or all between tries, at that moment. `changed > 0` still depends on chance. How
 likely a miss is, is only bounded by the runs below: with none failing in n runs, the
 failure rate is under about 3/n, with 95% confidence.
 
@@ -97,8 +104,8 @@ The outcome assertions are unchanged: the run still has to see a replica down, a
 retries and stale completes, and a linearizable history; the check on the run's length
 now checks each kill's wait as well, after the check for an illegal history, so that an
 illegal history is still reported first. The spreading of the clients has no planted
-fault of its own: undone, it makes the test fail only in some runs, and the gate's faults
-must fail every run.
+fault of its own, nor has the random pause: undone, either makes the test fail only in
+some runs, and the gate's faults must fail every run.
 
 ### Runs with the fixes
 
@@ -110,3 +117,18 @@ the start of the load to the end of the halt, the 1.5 s before the kills and thr
 every run, 12 to 24 tries found a replica down and 6 to 18 saw a change of leader or term;
 Porcupine took 0.03 to 0.05 s for the longer history, against its 20 s limit; each test took
 24 to 25 s.
+
+Then 48 runs on de30c03 (the first two fixes, after the second review), from a clean copy,
+16 at a time on each of three sets of four CPUs: all 48 passed, but the fewest tries that
+saw a change in a run was 1, and the next fewest 2; the other 46 had 6 to 18. A run with 1
+was one try away from failing, so a miss was still likely enough to matter, and the random
+pause above was added.
+
+With the pause, before its commit, 48 runs the same way, on exactly the commit's tree (the
+copy was compared with the file committed): all 48 passed, with 4 to 18 tries that saw a
+change in each run, 7 to 23 that found a replica down, and as many calls, assignments and
+conflicts as without it (means of 630 assignments and 2051 conflicts a run, against 613 and
+2020). 48 runs cannot show that the pause lowers the failure rate; they show the fewest
+changes seen rose from 1 to 4 and the load did not drop. Together with the 48 before it,
+96 runs with the spreading and the longer wait passed, which bounds the failure rate at
+about 3%, if the pause does not raise it.

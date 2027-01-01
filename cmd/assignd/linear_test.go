@@ -245,7 +245,8 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 	// to the next one in turn herds the clients: the tries that fail together, at a kill
 	// or at their deadline, all move on together, so all six end up waiting on one
 	// replica, and a change of leader or term on another one meets no try (seen in the
-	// notes' runs). This makes a miss less likely, not impossible: see the notes.
+	// notes' runs). This and the random pause below make a miss less likely, not
+	// impossible: see the notes.
 	step := func() int {
 		if len(cs) < 2 {
 			return 1
@@ -301,7 +302,11 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 		if err == nil {
 			return res
 		}
-		time.Sleep(10 * time.Millisecond)
+		// A random pause, so that tries that failed together, at a kill or at their
+		// deadline, do not start and end together from then on: in step, they can all be
+		// between tries, or all just past their deadline, when a change comes (seen in the
+		// notes' runs).
+		time.Sleep(10*time.Millisecond + rand.N(100*time.Millisecond))
 	}
 	return nil
 }
