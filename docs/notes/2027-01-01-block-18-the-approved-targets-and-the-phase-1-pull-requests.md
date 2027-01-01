@@ -71,3 +71,10 @@ the fourth review's answers, as rule change 3 sets out.
 - Both of #21's fault sets run on b1f84d3, the commit that will merge, at the same time on
   separate CPUs: `fail_faults12.py` (49 faults) on CPUs 4-11 and `faildiag_faults4.py` (35)
   on CPUs 12-15.
+- CI is green on b1f84d3. On 04fb4b4 it had been red only from the flake that #67 fixed.
+
+### #73, a lesson learned
+
+While #21's faults ran, the AI tool added #67's story to the lessons learned ("A signal
+to the whole group stopped the watchdog too"), from #67's notes and its saved sweeps,
+under the docs-only gate. It merged as 5f28df9.
