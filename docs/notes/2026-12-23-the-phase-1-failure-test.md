@@ -30,7 +30,8 @@ from a snapshot." It is `TestFailureLeaderKilledUnderLoad` in
    snapshot" line, with the leader still running, and then for it to answer a write
    itself, which it does only once it has applied that write and everything before it.
 5. With all three replicas running, the leader is killed with SIGKILL, and the load
-   goes on for 2 s. The kill counts only if no replica had logged a term above the
+   goes on for `afterKill`: 12.9 s at the tick of the tests about elections (before this
+   branch took in the stall fix, 2 s; see "After merging the stall fix" below). The kill counts only if no replica had logged a term above the
    leader's, and the leader had not logged stepping down, before it. The two replicas
    left are a majority, so the time until writes are answered again is the failover
    itself.
@@ -248,19 +249,33 @@ Main's stall fix (#49) gave the tests about elections their own tick: they run a
 production 10 ticks, but at a 250 ms tick (`electionTestTick`), so that a follower's
 shortest wait, about 8 ticks or 2 s, is at least twice the worst stall seen on CI
 (900 ms), and a test checks that rule (`TestTheElectionTestsWithstandTheWorstStall`).
-Merging main into this branch, I gave this test and `TestStepDownIsLogged` the same
-timing: `productionTicks` now also sets `-tick` to `electionTestTick`, and
+Merging main into this branch, the AI tool gave this test and `TestStepDownIsLogged` the
+same timing: `productionTicks` now also sets `-tick` to `electionTestTick`, and
 `requireProductionTicks` checks both from each start line. The load after the kill ran
 for 2 s, which at a 20 ms tick was several elections long but at a 250 ms tick is under
-one; it now runs for `afterKill`, the longest election timeout (twice 10 ticks, 5 s at
-250 ms) plus the 2 s the test gave the clients before, 7 s in all, so a new leader can be
-elected and answer before the load stops. A shortest wait of 2 s is ten times the 203 ms sync the last section found too
-slow for the 20 ms tick, which is what turned this branch's CI red (issue #42).
+one. It now runs for `afterKill`: two of the longest election timeouts (twice 10 ticks,
+5 s at 250 ms, each), so that a split vote, which takes another election, still ends in
+time; one stall as long as the worst seen on CI (900 ms) on the way; and the 2 s the test
+gave the clients before: 12.9 s in all. A first version had one election timeout and the
+2 s, 7 s in all; a review found that it left a split vote or one such stall no room, so
+that a correct run could fail with a client that had no write answered after the kill.
+A shortest wait of 2 s is ten times the 203 ms sync the last section found too slow for
+the 20 ms tick. No red CI run of this branch is shown to have come from a slow sync
+(the pull request's description lists them all): two came from the replicas' one-minute
+limit
+([the notes on a replica that loses its leader](2026-12-23-what-a-replica-that-loses-its-leader-shows.md)),
+and the one on a6f90bf from an unplanned step-down at the 20 ms tick, whose only
+follower's ticks came 100 to 260 ms apart against an election timeout of about 200 ms
+(issue #42).
 
 The numbers in "Numbers from one run" were taken at the 20 ms tick, so they describe
-that timing only. At the 250 ms tick I expect the election, and with it the write
-unavailability, to take about twelve times as long (anticipated, not yet measured). They
-are not Phase 1 measurements; those come from main, with their own runs.
+that timing only. At the 250 ms tick the AI tool expects the election, and with it the
+write unavailability, to take about twelve times as long (anticipated, not yet measured).
+They are not Phase 1 measurements either way: at 10 ticks of 250 ms a follower waits at
+least about 2 s before it campaigns, so the unavailability this test measures can't be
+compared with the outline's 2 s failover target, which is for production's 10 ticks of
+100 ms. The Phase 1 measurements come from `main`, with their own runs, and need this
+test, or a run like it, at production's tick.
 
 Two of main's test fields clashed with this branch's names: `internal/raftnode`'s
 `logf` (this branch's cluster already has a `logf` for the replicas' log) and
@@ -271,6 +286,7 @@ pair). Both became `reportf`.
 `TestSlowSyncsAndLateTicksAreLogged` matched its log lines on "(the tick is 10ms)", so after
 the merge it found no line and failed; its patterns are now built from `testTick`. Its
 slowed syncs are five ticks, 200 ms now, still over the tick that makes a sync slow. The
-same run of the tests under the race detector failed `main`'s own
-`TestContendedHistoryIsLinearizable` too, which was `main`'s flaky test, fixed in #59 and
-merged here with it.
+same run of the tests under the race detector, which the AI tool made on my laptop (WSL
+2) from a clean copy of the merged tree (`race21-premerge-20270101T0034Z`), also failed
+`main`'s own `TestContendedHistoryIsLinearizable`, which was `main`'s flaky test, fixed
+in #59 and merged here with it.
