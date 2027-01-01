@@ -29,8 +29,10 @@
 # tree is not clean (untracked files included) or HEAD moved, or if less than 3 GB of
 # memory is available; it refuses any build flag in GOFLAGS but -buildvcs, and any of
 # the Go variables that change a build or a run (GOWORK, GOEXPERIMENT, CGO_ENABLED,
-# GODEBUG, GOMAXPROCS, GOGC, GOMEMLIMIT), and builds with GOWORK=off. A signal to it
-# (INT, TERM or HUP) stops the run in progress and every run after it. Nothing it copies
+# GODEBUG, GOMAXPROCS, GOGC, GOMEMLIMIT) set in the environment (not those set with
+# go env -w), and builds with GOWORK=off. A signal to it (INT, TERM or HUP, unless it was
+# started with that signal ignored, as a background job of a script ignores INT) stops
+# the run in progress and every run after it. Nothing it copies
 # into the repository names a local path. Only 127.0.0.1 is used.
 set -euo pipefail
 shopt -s nullglob
@@ -80,7 +82,7 @@ if [ -n "${FAILOVER_EVIDENCE:-}" ]; then
 else
   folder=default
   windows="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r' || true)"
-  [ -n "$windows" ] || { echo "failover.sh: not in WSL; set FAILOVER_EVIDENCE to the evidence folder" >&2; exit 1; }
+  [ -n "$windows" ] || { echo "failover.sh: not in WSL; a measurement runs in WSL (FAILOVER_EVIDENCE, another folder, is for the script's tests, and its runs are not a measurement)" >&2; exit 1; }
   base="$(wslpath "$windows")/geodispatch/evidence"
 fi
 # Absolute, so that the runs, made from cmd/assignd, write where the script does.

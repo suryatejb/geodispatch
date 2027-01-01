@@ -35,11 +35,11 @@ ticks of 100 ms (#66).
   write only after it has seen the install and waited 500 ms more. All are timed from the
   kill. The follower restarts and catches up while the load runs before the kill, so
   these times are mostly negative; the catch-up chart times them from the restart. The
-  installs' times come from the follower's log, which has only the wall clock, so the
-  catch-up's other times are taken by the wall clock too, to keep its marks on one
-  clock: a step of that clock during a run would shift the marks after it, and a run
-  counts only if its two clocks agree within 2 s. No test covers this: a test can't make
-  the two clocks disagree.
+  installs' times come from the follower's log, which has only the wall clock, so each is
+  placed at the restart plus its wall-clock interval from the restart. Every mark, and
+  the calls the chart draws, are then on the test's monotonic clock, and only a step of
+  the wall clock between the restart and an install would move that install. No test
+  covers this: a test can't make the two clocks disagree.
 - `bench/failover.sh` makes the runs. It follows `bench/phase1.sh`'s rules: only from a
   clean HEAD on `main`, the same lock (so the two never run together), at least 3 GB of
   memory before each run, each run made at most once per commit. It builds the test
@@ -50,11 +50,13 @@ ticks of 100 ms (#66).
   who built the binary, the memory available and where that figure came from, the CPUs
   it was given (in its machine file), and the load average before the run. A tree that
   is not clean includes an untracked file, even one a local setting hides from
-  `git status`. It refuses any build flag in `GOFLAGS` but `-buildvcs` (the race
-  detector, say), and any of the Go variables that change a build or a run (`GOWORK`,
-  `GOEXPERIMENT`, `CGO_ENABLED`, `GODEBUG`, `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`). A signal
-  to it (INT, TERM or HUP) stops the run in progress, which then does not count, and
-  every run after it; a run left going after its runner was killed with SIGKILL keeps
+  `git status` (not one git ignores, or a tracked file marked unchanged). It refuses any
+  build flag in `GOFLAGS` but `-buildvcs` (the race detector, say), and any of the Go
+  variables that change a build or a run (`GOWORK`, `GOEXPERIMENT`, `CGO_ENABLED`,
+  `GODEBUG`, `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`) set in the environment (not those set
+  with `go env -w`). A signal to it (INT, TERM or HUP, unless it was started with that
+  signal ignored, as a background job of a script ignores INT; only TERM is tested)
+  stops the run in progress, which then does not count, and every run after it; a run left going after its runner was killed with SIGKILL keeps
   the lock until its 300 s timeout ends it. A call fails if its runs count but the
   summary does not report them in full. Its own tests put a fake `go` first on `PATH`
   rather than hand it a binary; their other hooks, a memory figure and the CPUs, are
@@ -92,7 +94,9 @@ ticks of 100 ms (#66).
   marked. The list says which folder that was: the default one, or one set by
   `FAILOVER_EVIDENCE` (the tests, or a call outside WSL), in which case attempts recorded
   anywhere else are not listed. The measurement uses the default folder, and its list
-  must say so. A call refused before its first run leaves no attempt.
+  must say so: the script does not enforce that (its tests need another folder), so the
+  pull request that commits the results checks the list's sentence. A call refused
+  before its first run leaves no attempt.
 - **Writable again** is the time from the kill to the end of the first write started
   after the kill that the group answered with a result (the test's `FirstAnswered`).
 - **The target is met** only if all 10 runs count and each one's time to writable again
@@ -151,7 +155,8 @@ number of runs are as first written. Everything else in the revision:
   the try timeout and the data's file system in the report;
 - the conditions for drawing the charts, the 500 ms wait before the first write among
   them;
-- the catch-up's times all taken by the wall clock.
+- the installs placed on the test's monotonic clock by their interval from the
+  restart.
 
 ### The known-bad inputs
 
@@ -219,9 +224,15 @@ number of runs are as first written. Everything else in the revision:
   `phase1-failover-results` left by anything but a measurement. The pull request that
   commits its results adds a CI check that the committed summary is what the committed
   run files give, as the baseline's has.
-- The time to the new leader's line mixes two clocks: the line's time is from a log, by
-  the wall clock, and the kill's by the monotonic clock. That predates this change; it
-  is open as a separate issue.
+- The time to the new leader's line is by the wall clock (the line's time is from a log,
+  so the interval from the kill is taken on the wall clock), while the other times on the
+  timeline are by the monotonic clock. That predates this change; it is open as
+  [#79](https://github.com/suryatejb/geodispatch/issues/79).
+- The results pull request's CI check also requires `attempts.md` to say it covers the
+  default evidence folder.
+- A signal after the last run, while the results are copied into the repository, can
+  leave a partial copy there, without its summary or its list of attempts; the results
+  pull request's checks of the summary and of the list would fail on such a copy.
 - The terminal output that the outline's failover visual pairs with the chart. The tool
   for it, GeoPulse's docs-capture, is not yet in this repository (its self-test's made-up
   values need my decision on the leak scan).

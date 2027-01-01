@@ -751,19 +751,20 @@ func saveReport(t *testing.T, name string, run history.Run, rep history.Report, 
 		Index uint64
 	}
 	ms := func(at time.Time) float64 { return float64(at.Sub(run.KilledAt).Microseconds()) / 1000 }
-	// The installs' times come from the replica's log, which has the wall clock only, so
-	// the catch-up's other times are taken by the wall clock too (Round(0) drops the
-	// monotonic reading), to keep its marks on one clock: a step of the wall clock during
-	// the run would shift the marks after it, and the clocks check bounds that step.
-	wall := func(at time.Time) float64 {
-		return float64(at.Round(0).Sub(run.KilledAt.Round(0)).Microseconds()) / 1000
+	// The installs' times come from the replica's log, which has the wall clock only. Each
+	// is placed at the restart plus its wall-clock interval from the restart (Round(0)
+	// drops the restart's monotonic reading), so that every mark, like the calls in the
+	// CSV, is on the test's monotonic clock: only a step of the wall clock between the
+	// restart and an install would move that install.
+	fromRestart := func(at time.Time) float64 {
+		return ms(rec.restarted) + float64(at.Sub(rec.restarted.Round(0)).Microseconds())/1000
 	}
 	catch := struct {
 		RestartedMs, SentMs, AnsweredMs float64
 		Installs                        []install
-	}{RestartedMs: wall(rec.restarted), SentMs: wall(rec.sent), AnsweredMs: wall(rec.answered), Installs: []install{}}
+	}{RestartedMs: ms(rec.restarted), SentMs: ms(rec.sent), AnsweredMs: ms(rec.answered), Installs: []install{}}
 	for _, l := range rec.installs {
-		catch.Installs = append(catch.Installs, install{wall(l.At), l.N})
+		catch.Installs = append(catch.Installs, install{fromRestart(l.At), l.N})
 	}
 	// Tick and ElectionTicks are the replicas' timing, which a summary of the failover
 	// checks: only a run at production's counts as a measurement. The settings after them

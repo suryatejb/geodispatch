@@ -216,7 +216,7 @@ verdict "a test hook set without FAILOVER_EVIDENCE is refused" $? hooks
 # Without FAILOVER_EVIDENCE, outside WSL (cmd.exe answers nothing): it stops before it
 # writes anything.
 TMPDIR="$work/t" timeout 120 bash bench/failover.sh > "$work/nowsl.txt" 2>&1; s=$?
-[ "$s" = 1 ] && grep -q 'not in WSL; set FAILOVER_EVIDENCE' "$work/nowsl.txt" && [ "$(ran nowsl)" = 0 ]
+[ "$s" = 1 ] && grep -q 'not in WSL; a measurement runs in WSL' "$work/nowsl.txt" && [ "$(ran nowsl)" = 0 ]
 verdict "without FAILOVER_EVIDENCE outside WSL, nothing is written" $? nowsl
 
 # The CPUs hook left set, without FAILOVER_EVIDENCE: refused too.
