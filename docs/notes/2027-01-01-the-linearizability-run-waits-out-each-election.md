@@ -22,7 +22,7 @@ during it.
 | #21 with `main` merged in | 8 | 2 |
 | the same, with Raft's log on and each kill's time logged | 10 | 2 |
 | the same, with every client try logged as well | 16 | 4 |
-| a first fix (the longer wait only, 4.5 s), before its commit | 24 | 0 |
+| a first fix (the longer wait only, 4.5 s), on `main` at a6d9ca8, before its commit | 24 | 0 |
 
 So it is `main`'s, not the merge's; the test's loop is the same in the first four. The
 first fix passed 24 runs, but the first review of this pull request pointed out that its
@@ -31,29 +31,35 @@ every try, which showed the second cause below.
 
 ### The causes
 
-Two, seen in the runs with every try logged (the times are from the replicas' and the
-test's own logs, on one clock):
+Two. A try meets a change only if it is waiting on the replica the change happens on, at
+the moment it happens: a replica that loses its leader (a pre-vote sets it to none) or
+learns a new term answers the proposals waiting on it with "outcome unknown".
 
 **The run can end before the election.** #49 moved the test replicas from a 20 ms to a
 40 ms tick, at 50 election ticks, so that their shortest wait is at least twice the worst
 stall seen on CI. A follower's election timeout is then 2 to 4 s (50 to 99 ticks), where it
 was 1 to 2 s. The run's schedule was not changed with it: each kill is followed by 1 s
 down, a restart, and 1.5 s more, about 2.5 s in all before the next kill, or before the end
-of the run after the last kill. In one failing run, no election came before the end, 2.5 s
-after the last kill.
+of the run after the last kill.
 
 **The clients herd.** After a failed try, a client tried the next replica in turn. The
 tries that fail together, all at once at a kill or all at their 1 s deadline, then all move
-on together, so the six clients end up waiting on one replica. A change is seen only by
-the tries waiting on the replica it happens on, so one on another replica, or in the
-10 ms between tries, meets none:
+on together, so the six clients end up waiting on one replica, and a change on another
+replica, or in the 10 ms pause between tries, meets none.
 
-- replica 2 started a pre-vote 2.2 s after the last kill, while all six tries in flight
-  were waiting on replica 1; they ended at their deadline;
-- replica 1 started a pre-vote 17 ms after the last kill, while no try was in flight: all
-  six had just failed together on the killed replica and were in their 10 ms pause;
-- replica 1 won a new term with replica 3's vote while all six tries were waiting on
-  replica 2, which learned of the new term 1 ms after the six tries' deadline.
+Each of the six failing runs with Raft's log on, from the replicas' and the test's own logs
+(one clock). In every one, the leader's kill was followed by no change that a try met:
+
+| Run | What happened after the leader's kill | Which fix alone would have been enough |
+|---|---|---|
+| Raft's log, b1 | the leader was killed last; the first pre-vote came 2.44 s after, 0.06 s before the end | the longer wait |
+| Raft's log, a4 | the leader was killed first; there was no leader until 3.55 s after, 1.04 s after the next kill, inside the run. The tries were not logged, so why none met it is not known; it fits herding | not known |
+| every try, a6 | the leader was killed last; replica 2's pre-vote came 2.17 s after, 0.33 s before the end, and no new term came before the end (the lines kept show only the changes of role, not why replica 1 gave no vote in time). All six tries in flight were waiting on replica 1 | likely either: a longer wait lets the election finish; spread clients would have had tries on replica 2 at its pre-vote |
+| every try, b4 | the leader was killed second; replica 1's pre-vote came 2.52 s after, 17 ms after the next kill, when all six tries had just failed together on that replica and were in their pause | the longer wait (the election well before the next kill) |
+| every try, b5 | the leader was killed last; replica 1 won a new term with replica 3's vote 1.98 s after, 0.53 s before the end, while all six tries were waiting on replica 2, which learned of the term 1 ms after their deadline | spreading the clients |
+| every try, b7 | the leader was killed last; no pre-vote came in the 2.5 s before the end | the longer wait |
+
+So neither fix alone covers every run: b5 needs the spreading, b7 and b1 the longer wait.
 
 ### The fixes
 
@@ -68,6 +74,14 @@ here are on my laptop.
 **After a failed try, a client tries one of the other replicas at random,** so clients that
 fail together spread out. A client still stays on a replica that answered it.
 
+What is left to chance: the fixes make a miss less likely, not impossible. The longer wait
+makes the election after a kill of the leader come inside the run, if no replica stalls
+longer than the margin; but a try still has to be waiting on a replica at the moment its
+leader or term changes, and six clients spread at random can still all be on another
+replica, or in their pause, at that moment. `changed > 0` still depends on chance. How
+likely a miss is, is only bounded by the runs below: with none failing in n runs, the
+failure rate is under about 3/n, with 95% confidence.
+
 Checks:
 
 - `TestTheKillsLeaveTimeForAnElection` fails if `afterEachKill` is under the longest election
@@ -79,16 +93,20 @@ Checks:
 - the test now logs how long the run and Porcupine's check took, and how many tries found a
   replica down and how many saw a change.
 
-No assertion changed: the run still has to see a replica down, a failover, retries and
-stale completes, and a linearizable history. The spreading of the clients has no planted
+The outcome assertions are unchanged: the run still has to see a replica down, a failover,
+retries and stale completes, and a linearizable history; the check on the run's length
+now checks each kill's wait as well, after the check for an illegal history, so that an
+illegal history is still reported first. The spreading of the clients has no planted
 fault of its own: undone, it makes the test fail only in some runs, and the gate's faults
 must fail every run.
 
 ### Runs with the fixes
 
-Before the commit, 24 runs under race, on my laptop as above: all 24 passed. From their own
-log lines: the load ran 18.9 s in each, the 1.5 s before the kills and three waits of
+Before the commit, 24 runs under race, on my laptop as above, on exactly the tree of
+12a4bf0 (the diff they ran was compared with the commit's): all 24 passed, which bounds the
+failure rate under about 12%. From their own log lines: the run took 18.9 s in each, from
+the start of the load to the end of the halt, the 1.5 s before the kills and three waits of
 5.8 s, with each restart inside its wait (about 9 s before, in the runs with Raft's log on); in
 every run, 12 to 24 tries found a replica down and 6 to 18 saw a change of leader or term;
 Porcupine took 0.03 to 0.05 s for the longer history, against its 20 s limit; each test took
-24 to 25 s. The runs on the final commit are the planted-fault runs' baselines and CI.
+24 to 25 s.

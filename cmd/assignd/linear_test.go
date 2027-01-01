@@ -31,8 +31,7 @@ import (
 // (worstStall) more. The timeout is counted in ticks, and a stalled replica counts its
 // ticks late, so in wall time the election can come later than the timeout; the margin
 // covers a stall as long as worstStall on the way, twice over. At a shorter wait, a kill of
-// the leader could end the run, or be followed by the next kill, before the election, and
-// the run would show no failover.
+// the leader could end the run before the election, and the run would show no failover.
 const afterEachKill = 2*testReplicaElectionTicks*testReplicaTick + 2*worstStall
 
 // The kills leave time for an election, and the run still ends within a lease: every
@@ -117,18 +116,6 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	if took >= 30*time.Second {
 		t.Fatalf("the run took %v, as long as a lease: an expiry could be in it", took)
 	}
-	// Each kill waited out an election: the load stayed on for afterEachKill after it,
-	// until the next kill or the end of the load.
-	for i, k := range kills {
-		next := stopped
-		if i+1 < len(kills) {
-			next = kills[i+1]
-		}
-		if d := next.Sub(k); d < afterEachKill {
-			t.Fatalf("the load stayed on for %v after kill %d, not the %v an election needs", d.Round(time.Millisecond), i+1, afterEachKill)
-		}
-	}
-
 	history := rec.all()
 	var assigned, conflicts, unknown, retried, stale int
 	for _, c := range history {
@@ -180,6 +167,17 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	// fit to check, which matters only once it has passed.
 	if res == porcupine.Illegal {
 		t.Fatalf("the history is %s: not linearizable", res)
+	}
+	// After each kill the load stayed on for afterEachKill, until the next kill or the end
+	// of the load: long enough for an election, if the kill was of the leader.
+	for i, k := range kills {
+		next := stopped
+		if i+1 < len(kills) {
+			next = kills[i+1]
+		}
+		if d := next.Sub(k); d < afterEachKill {
+			t.Fatalf("the load stayed on for %v after kill %d, not the %v an election needs", d.Round(time.Millisecond), i+1, afterEachKill)
+		}
 	}
 	// The kills must have hit calls: some try must have found its replica down. (A try
 	// can fail without a kill too: a proposal the replica dropped is UNAVAILABLE as
@@ -247,8 +245,14 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 	// to the next one in turn herds the clients: the tries that fail together, at a kill
 	// or at their deadline, all move on together, so all six end up waiting on one
 	// replica, and a change of leader or term on another one meets no try (seen in the
-	// notes' runs).
-	for ; time.Now().Before(deadline); i += 1 + rand.IntN(len(cs)-1) {
+	// notes' runs). This makes a miss less likely, not impossible: see the notes.
+	step := func() int {
+		if len(cs) < 2 {
+			return 1
+		}
+		return 1 + rand.IntN(len(cs)-1)
+	}
+	for ; time.Now().Before(deadline); i += step() {
 		select {
 		case <-stop:
 			return nil
