@@ -59,6 +59,19 @@ get SIGTERM first, so that `tools/assigntest.sh`'s own EXIT trap stops its repli
 removes its folders (one of them in /dev/shm), and SIGKILL after 10 s if any is left. The
 script says so if processes of the run were still running when the run script ended.
 
+A flaky case, found on the way: the new case for a run stopped by a signal passed in one
+trial and failed in the next, leaving the fake's process running. GNU `timeout`, at its
+limit, sends SIGTERM to the command and then to its own process group, which holds the
+command too. With no trap for SIGTERM, the first signal ran the script's EXIT trap and the
+second could end the script inside it, after it had stopped the watchdog and before it
+had stopped the run's session. Reproduced under load: 6 of 12 runs of the script's test
+failed that way. Trapping the signals so that they exit through the EXIT trap, with the
+cleanup ignoring further signals, left 1 of 12: a second signal could still arrive
+between the first trap's start and the cleanup's first line. Each signal trap now ignores
+further signals before it exits, and 24 of 24 runs passed (which bounds the failure rate
+under about 12%, not at zero). The AI tool ran these on my laptop, with the output saved
+in my evidence folder.
+
 `tools/e2e_assign.sh` also fails if `tools/assigntest.sh` did not end cleanly (a replica
 not running at the end, or not stopping cleanly), or if the run left no result or more
 than one.
