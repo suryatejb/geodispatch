@@ -48,7 +48,7 @@ if [ -n "${E2E_KEEP:-}" ] && [ -e "$E2E_KEEP" ] && [ -n "$(ls -A "$E2E_KEEP")" ]
   exit 2
 fi
 limit="${E2E_TIMEOUT:-480}"
-[[ "$limit" =~ ^[1-9][0-9]*$ ]] || { echo "e2e_assign.sh: E2E_TIMEOUT ($limit) is not a whole number of seconds" >&2; exit 2; }
+[[ "$limit" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "e2e_assign.sh: E2E_TIMEOUT ($limit) is not a whole number of seconds from 1 to 999999" >&2; exit 2; }
 out="$(mktemp -d)"
 ctl="$(mktemp -d)"
 sid="" run="" watchdog="" stopped="" wake=""
@@ -107,6 +107,8 @@ cleanup() {
   # to this script and to its process group.
   trap '' TERM INT HUP QUIT
   stop_watchdog
+  # A watchdog that timed out while a wait for it was cut short: its stop is the stop.
+  if [ -e "$ctl/timedout" ]; then stopped=1; fi
   stop_session
   rm -rf "$out" "$ctl"
 }
@@ -148,7 +150,11 @@ wake=1
   me=$BASHPID # here, not inside $( ), where BASHPID is that subshell's own
   r=0
   read -r -t "$limit" -u 7 _ || r=$?
-  [ "$r" -gt 128 ] || exit 0 # woken by the cleanup: not the limit
+  [ "$r" != 0 ] || exit 0 # woken by the cleanup
+  if [ "$r" -le 128 ]; then # not the limit either: said, so that a lost limit shows in the log
+    echo "e2e_assign.sh: the watchdog's wait failed (read status $r): the run has no limit" >&2
+    exit 0
+  fi
   if [ ! -d "$ctl" ] || [ "$(ps -o ppid= -p "$me" 2> /dev/null | tr -d ' ')" != "$$" ]; then exit 0; fi
   touch "$ctl/timedout"
   stop_session

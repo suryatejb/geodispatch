@@ -156,9 +156,10 @@ HANG_PID="$work/hang9.pid" HANG_DIR="$work/hang9" FAKE=hang E2E_ASSIGNTEST="$wor
   timeout -k 5 20 bash tools/e2e_assign.sh > "$work/group.txt" 2>&1 &
 grp=$! # timeout leads a process group of its own
 # Sampled once the watchdog is armed, so that the script's own wait for it is over, or at
-# 2 s for a script with no such file (main's, before this check), still before the 3 s limit.
+# about 1 s for a script with no such file (main's, before this check), well before the 3 s
+# limit.
 n=0
-while [ -z "$(find "$work/tmp9" -name armed 2> /dev/null)" ] && [ "$n" -lt 20 ]; do sleep 0.1; n=$((n + 1)); done
+while [ -z "$(find "$work/tmp9" -name armed 2> /dev/null)" ] && [ "$n" -lt 10 ]; do sleep 0.1; n=$((n + 1)); done
 sleep 0.2
 script="$(pgrep -P "$grp" -x bash)"
 # The watchdog: the script's child in its process group (the run has a session of its own).
