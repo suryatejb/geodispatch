@@ -77,6 +77,12 @@ scans on it:
 - A new CI job, "Docs capture self-test", installs Pillow that way and runs the self-test.
   It then runs `check_files.py` over `docs/` and `README.md`; today neither has a private
   value in it.
+- That step runs without the user and computer name variables. The tool treats those
+  names as private, and on CI's first run they were the runner's: the user name
+  "runner", a word the docs use 65 times, failed the step. The runner's names are not
+  private, and mine are known only to a local run, which still checks them. Every pattern
+  still runs in CI. The AI tool reproduced the failure in WSL with `USER=runner`, and
+  showed that the step passes with the variables removed.
 - Before the first commit, the AI tool ran the repository's pinned gitleaks and
   actionlint on the files; both were clean. gitleaks scans every commit in CI, so a
   made-up secret must never be committed, even once.

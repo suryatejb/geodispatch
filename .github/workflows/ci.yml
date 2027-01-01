@@ -28,7 +28,7 @@
 #   docs      Markdown links, and a lint of this workflow (actionlint)
 #   capture   the docs-capture tool's self-test of its redaction rules and its terminal
 #             capture (made-up values only), with Pillow pinned by hash, and its leak
-#             check over docs/ and README.md
+#             check over docs/ and README.md (without the runner's own user and computer names)
 #   bench     the tests of the baseline's and Phase 1's summary rules and of their runners
 #             (with fake run scripts), shellcheck on the runners, and a check that the
 #             committed baseline summary is what summarize.py makes from the committed
@@ -329,9 +329,12 @@ jobs:
         run: python3 -m pip install --require-hashes --no-deps -r tools/docs-capture/requirements.txt
       - name: The redaction rules and the terminal capture
         run: python3 tools/docs-capture/selftest.py
+      # The tool also treats the user and computer names in the environment as private.
+      # Here they are the runner's ("runner" is a word the docs use), not the owner's,
+      # which only a local run knows; so they are left out, and every pattern still runs.
       - name: No private values in the docs
         if: ${{ !cancelled() }}
-        run: python3 tools/docs-capture/check_files.py docs README.md
+        run: env -u USER -u USERNAME -u HOSTNAME -u COMPUTERNAME -u USERDOMAIN python3 tools/docs-capture/check_files.py docs README.md
 
   bench:
     name: Baseline summary rules
