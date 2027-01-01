@@ -38,17 +38,21 @@ ticks of 100 ms (#66).
   installs' times come from the follower's log, which has only the wall clock, so each is
   placed at the restart plus its wall-clock interval from the restart. Every mark, and
   the calls the chart draws, are then on the test's monotonic clock, and only a step of
-  the wall clock between the restart and an install would move that install. No test
-  covers this: a test can't make the two clocks disagree.
+  the wall clock between the restart and an install would move that install. A test
+  checks the placement on its own (`TestAnInstallIsPlacedFromTheRestart`, with a restart
+  whose wall time is an hour from its time from the kill); that the report uses it is
+  checked only with clocks that agree, as a test can't make the two clocks disagree.
 - `bench/failover.sh` makes the runs. It follows `bench/phase1.sh`'s rules: only from a
   clean HEAD on `main`, the same lock (so the two never run together), at least 3 GB of
   memory before each run, each run made at most once per commit. It builds the test
-  binary once, on Linux's own disk rather than the Windows drive, with `GOWORK=off`,
-  checks that the tree and HEAD did not change while it built, and pins each run to
-  CPUs 0-7 (it refuses a machine with fewer). Each run's folder records, beside the
+  binary once, with `GOWORK=off`, under `TMPDIR` (by default `/tmp`, on Linux's own disk
+  rather than the Windows drive; a `TMPDIR` elsewhere is not refused), checks that the
+  tree and HEAD did not change while it built, and pins each run to CPUs 0-7 (it refuses
+  a machine with fewer than 8 CPUs installed). Each run's folder records, beside the
   test's report, the run's elapsed time by the wall clock and by the monotonic clock,
   who built the binary, the memory available and where that figure came from, the CPUs
-  it was given (in its machine file), and the load average before the run. A tree that
+  it was pinned to (the mask asked of `taskset`, in its machine file), and the load
+  average before the run. A tree that
   is not clean includes an untracked file, even one a local setting hides from
   `git status` (not one git ignores, or a tracked file marked unchanged). It refuses any
   build flag in `GOFLAGS` but `-buildvcs` (the race detector, say), and any of the Go
@@ -56,8 +60,9 @@ ticks of 100 ms (#66).
   `GODEBUG`, `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`) set in the environment (not those set
   with `go env -w`). A signal to it (INT, TERM or HUP, unless it was started with that
   signal ignored, as a background job of a script ignores INT; only TERM is tested)
-  stops the run in progress, which then does not count, and every run after it; a run left going after its runner was killed with SIGKILL keeps
-  the lock until its 300 s timeout ends it. A call fails if its runs count but the
+  stops the run in progress, which then does not count, and every run after it; a run
+  left going after its runner was killed with SIGKILL keeps the lock until its 300 s
+  timeout ends it. A call fails if its runs count but the
   summary does not report them in full. Its own tests put a fake `go` first on `PATH`
   rather than hand it a binary; their other hooks, a memory figure and the CPUs, are
   refused without `FAILOVER_EVIDENCE`, and a run whose memory figure came from the hook
@@ -92,10 +97,11 @@ ticks of 100 ms (#66).
   recorded in the evidence folder the call used, at every commit, in the order they
   started, with how many of its runs counted and its verdict, and the reported one
   marked. The list says which folder that was: the default one, or one set by
-  `FAILOVER_EVIDENCE` (the tests, or a call outside WSL), in which case attempts recorded
-  anywhere else are not listed. The measurement uses the default folder, and its list
-  must say so: the script does not enforce that (its tests need another folder), so the
-  pull request that commits the results checks the list's sentence. A call refused
+  `FAILOVER_EVIDENCE`, for the script's tests, whose runs are not a measurement; then
+  attempts recorded anywhere else are not listed. The measurement uses the default
+  folder, and its list must say so: the script does not enforce that (its tests need
+  another folder), so the pull request that commits the results will check the list's
+  sentence (see "Not in this change"). A call refused
   before its first run leaves no attempt.
 - **Writable again** is the time from the kill to the end of the first write started
   after the kill that the group answered with a result (the test's `FirstAnswered`).
@@ -168,6 +174,8 @@ number of runs are as first written. Everything else in the revision:
   settings, the data's file system and the catch-up's times, as the test was given them.
 - `TestTheCatchUpKeepsOnlyItsInstalls`: installs before the restart or after the first
   answer are not the catch-up's.
+- `TestAnInstallIsPlacedFromTheRestart`: an install is placed by its interval from the
+  restart, not by its wall time.
 - `bench/test_summarize_failover.py`:
   - runs at the test tick, or at other election ticks, do not count;
   - neither does a run whose checks found a problem, a failed test, a missing commit,
@@ -186,7 +194,8 @@ number of runs are as first written. Everything else in the revision:
     malformed.
 - `bench/test_failover.sh`, with a fake `go` whose test binary refuses to run unless it is
   asked for the good case at production's tick, and a fake `cmd.exe` that answers nothing,
-  so that no case can find the real evidence folder:
+  so that no case can find the real evidence folder (the script's hooks and the Go
+  variables are unset first, whatever the caller's shell has):
   - a failed run and a run at the test tick do not count, and neither does a run with a
     problem;
   - a cut-off run, or a run whose runner was killed, is not made again and does not

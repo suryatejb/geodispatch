@@ -6,8 +6,9 @@
 #   bash bench/failover.sh
 #
 # It builds the test binary once from the clean HEAD, which must be on origin/main, into a
-# folder of its own on Linux's own disk (not the Windows drive, where the replicas' code
-# would load over a network file system), and runs it from cmd/assignd, as go test does,
+# folder of its own under TMPDIR (by default /tmp, on Linux's own disk, not the Windows
+# drive, where the replicas' code would load over a network file system; a TMPDIR
+# elsewhere is not refused), and runs it from cmd/assignd, as go test does,
 # with GEODISPATCH_FAILURE_TICK=production (the test then runs the good case only), pinned
 # to CPUs 0-7, each run under a timeout. The tests' temporary files go in
 # that folder too, which the script removes at its end. Each run gets a folder of its own,
@@ -32,8 +33,8 @@
 # GODEBUG, GOMAXPROCS, GOGC, GOMEMLIMIT) set in the environment (not those set with
 # go env -w), and builds with GOWORK=off. A signal to it (INT, TERM or HUP, unless it was
 # started with that signal ignored, as a background job of a script ignores INT) stops
-# the run in progress and every run after it. Nothing it copies
-# into the repository names a local path. Only 127.0.0.1 is used.
+# the run in progress and every run after it. Nothing it copies into the repository
+# names a local path. Only 127.0.0.1 is used.
 set -euo pipefail
 shopt -s nullglob
 
@@ -54,8 +55,8 @@ fi
 # on PATH). The last two are refused without FAILOVER_EVIDENCE; each run records who
 # built its binary, where its memory figure came from, and its CPUs, and counts only if
 # the script built the binary itself and the figure came from /proc/meminfo
-# (bench/summarize_failover.py). A call with FAILOVER_EVIDENCE (the tests, or one outside
-# WSL) says so in its list of attempts, which covers only the folder it used.
+# (bench/summarize_failover.py). A call with FAILOVER_EVIDENCE is the tests', not a
+# measurement, and says so in its list of attempts, which covers only the folder it used.
 for hook in FAILOVER_MEMINFO FAILOVER_CPUS; do
   if [ -z "${FAILOVER_EVIDENCE:-}" ] && [ -n "${!hook:-}" ]; then
     echo "failover.sh: $hook is for the script's tests, with FAILOVER_EVIDENCE; unset it" >&2
@@ -171,7 +172,7 @@ for run in $(seq "$runs"); do
   echo "MemAvailable $avail MiB before the run, from $from" > "$dir/memory"
   echo "load average before the run: $load" > "$dir/load"
   # Where it ran, in words that name no local path: the kernel, the CPU model, the memory,
-  # the CPUs given, and the Go that built the binary. The file system of the replicas'
+  # the CPUs it was pinned to (the mask asked of taskset), and the Go that built the binary. The file system of the replicas'
   # data is in the test's own report (DataFS), from the folder it used.
   printf 'kernel %s; %s; %s MiB memory; CPUs %s of %s; %s, GOFLAGS=%s\n' "$(uname -r)" \
     "$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)" \

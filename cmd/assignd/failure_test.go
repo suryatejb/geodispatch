@@ -195,6 +195,16 @@ func TestTheReportRecordsTheTimingAndTheCatchUp(t *testing.T) {
 	}
 }
 
+// An install is placed by its wall-clock interval from the restart, added to the restart's
+// time from the kill: a restart whose wall time disagrees with its time from the kill (as
+// after a step of the wall clock before the restart) moves no install.
+func TestAnInstallIsPlacedFromTheRestart(t *testing.T) {
+	wall := time.Date(2027, 1, 1, 11, 0, 0, 0, time.UTC) // an hour from any kill time
+	if got := installAt(-700, wall, wall.Add(100*time.Millisecond)); got != -600 {
+		t.Errorf("an install 100 ms after a restart at -700 ms is placed at %v ms, want -600", got)
+	}
+}
+
 // lines reads the lines the checks need from every replica's output so far.
 func lines(t *testing.T, rs []*replica) []history.Line {
 	t.Helper()
@@ -751,20 +761,15 @@ func saveReport(t *testing.T, name string, run history.Run, rep history.Report, 
 		Index uint64
 	}
 	ms := func(at time.Time) float64 { return float64(at.Sub(run.KilledAt).Microseconds()) / 1000 }
-	// The installs' times come from the replica's log, which has the wall clock only. Each
-	// is placed at the restart plus its wall-clock interval from the restart (Round(0)
-	// drops the restart's monotonic reading), so that every mark, like the calls in the
-	// CSV, is on the test's monotonic clock: only a step of the wall clock between the
-	// restart and an install would move that install.
-	fromRestart := func(at time.Time) float64 {
-		return ms(rec.restarted) + float64(at.Sub(rec.restarted.Round(0)).Microseconds())/1000
-	}
+	// The installs' times come from the replica's log, which has the wall clock only, so
+	// each is placed from the restart (installAt), to keep every mark, like the calls in
+	// the CSV, on the test's monotonic clock.
 	catch := struct {
 		RestartedMs, SentMs, AnsweredMs float64
 		Installs                        []install
 	}{RestartedMs: ms(rec.restarted), SentMs: ms(rec.sent), AnsweredMs: ms(rec.answered), Installs: []install{}}
 	for _, l := range rec.installs {
-		catch.Installs = append(catch.Installs, install{fromRestart(l.At), l.N})
+		catch.Installs = append(catch.Installs, install{installAt(ms(rec.restarted), rec.restarted, l.At), l.N})
 	}
 	// Tick and ElectionTicks are the replicas' timing, which a summary of the failover
 	// checks: only a run at production's counts as a measurement. The settings after them
@@ -804,6 +809,14 @@ func saveReport(t *testing.T, name string, run history.Run, rep history.Report, 
 	if err := os.WriteFile(base+".csv", []byte(csv.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// installAt places an install, logged at the wall time at, in milliseconds from the kill:
+// the restart's time from the kill (restartedMs, by the test's monotonic clock) plus the
+// install's wall-clock interval from the restart (Round(0) drops the restart's monotonic
+// reading). Only a step of the wall clock between the restart and the install moves it.
+func installAt(restartedMs float64, restarted, at time.Time) float64 {
+	return restartedMs + float64(at.Sub(restarted.Round(0)).Microseconds())/1000
 }
 
 // -raft-log adds etcd Raft's own log to the replica's output, each line naming the

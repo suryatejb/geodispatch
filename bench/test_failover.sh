@@ -9,6 +9,11 @@
 #
 # Needs git and python3. Exits 1 if any case fails.
 set -uo pipefail
+# Nothing from the caller's shell reaches a case: not the script's hooks (a case without
+# FAILOVER_EVIDENCE must find no evidence folder), nor the Go variables it refuses, nor
+# the fakes' switches.
+unset FAILOVER_EVIDENCE FAILOVER_MEMINFO FAILOVER_CPUS GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT
+for v in "${!FAKE_@}"; do unset "$v"; done
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"

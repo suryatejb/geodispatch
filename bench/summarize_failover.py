@@ -240,9 +240,9 @@ def catch_up_drawable(cu) -> bool:
 FOLDERS = {
     "default": "These are the attempts recorded in the default evidence folder (from WSL, the "
                "Windows user's local application data).",
-    "FAILOVER_EVIDENCE": "These are the attempts recorded in a folder set by FAILOVER_EVIDENCE (the "
-                         "script's tests, or a call outside WSL): attempts recorded in the default "
-                         "evidence folder, or anywhere else, are not listed.",
+    "FAILOVER_EVIDENCE": "These are the attempts recorded in a folder set by FAILOVER_EVIDENCE, for the "
+                         "script's tests, whose runs are not a measurement: attempts recorded in the "
+                         "default evidence folder, or anywhere else, are not listed.",
 }
 
 
