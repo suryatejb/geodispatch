@@ -1,0 +1,45 @@
+## 2027-01-01: block 18, the approved targets and the Phase 1 pull requests
+
+An AI tool wrote this, and I have not reviewed it. It covers one working block, which
+began at 10:18 UTC on 2027-01-01 on my "continue", with a 10-hour deadline (20:18 UTC) and
+a wrap-up from 19:48 UTC. The AI tool adds to this entry as the work goes on.
+
+### My decisions for block 18
+
+- **The revised targets are approved.** The targets that Phase 0 proposed are now in
+  the outline's section 2 (#70). That meets Phase 0's last "done when" item.
+- **No wasted re-runs (rule change 5).** The standard stays the same.
+  1. A pull request takes `main` in only if there is a conflict, or if `main` changed
+     files that it touches or that its tests and faults depend on. Otherwise it merges as
+     it is, and `main`'s CI must pass on the merge commit.
+  2. Planted faults run once per pull request, on the commit that will be merged, after
+     the last review's findings are answered. Reviews need only green CI. The
+     verification review runs on that same commit.
+  3. Up to three fault runs may run at once, each on its own CPUs, if WSL has at least
+     3 GB free before each one starts. None may run during a measurement.
+  4. No pull request goes past its review limits.
+- **The order of work:**
+  1. #67;
+  2. #21;
+  3. #29;
+  4. the Phase 1 measurements, with a judgement of #52 against the 2-second failover
+     target;
+  5. the Phase 1 visuals, results and fault report;
+  6. the check of each Phase 1 "done when" item;
+  7. Phase 2 with option A, if Phase 1 is met.
+
+### A review past the limit
+
+#21 had a fourth final-diff review in block 17 (fd-fail4, on ed2590a..6726146). The gate
+allows three per pull request, so this was one more than allowed. The AI tool read my
+block 16 list ("its final-diff review") as an order to run one more. The limit holds:
+#21 gets no further final-diff review. What remains for it is the verification review of
+the fourth review's answers, as rule change 3 sets out.
+
+### #70, the approved targets
+
+- The outline's section 2 now has the revised rows. The index tier keeps up with
+  100,000 updates/s. Nearest-k has a p99 under 10 ms and a p99.9 under 25 ms at
+  2,000 queries/s, end to end through the gateway. The other rows are unchanged.
+- The results and the README keep Phase 0's own targets beside its numbers, because those
+  are the targets it was measured against.
