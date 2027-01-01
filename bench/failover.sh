@@ -8,10 +8,10 @@
 # It builds the test binary once from the clean HEAD, which must be on origin/main, into a
 # folder of its own under TMPDIR (by default /tmp, on Linux's own disk, not the Windows
 # drive, where the replicas' code would load over a network file system; a TMPDIR
-# elsewhere is not refused), and runs it from cmd/assignd, as go test does,
-# with GEODISPATCH_FAILURE_TICK=production (the test then runs the good case only), pinned
-# to CPUs 0-7, each run under a timeout. The tests' temporary files go in
-# that folder too, which the script removes at its end. Each run gets a folder of its own,
+# elsewhere is not refused), and runs it from cmd/assignd, as go test does, with
+# GEODISPATCH_FAILURE_TICK=production (the test then runs the good case only), pinned to
+# CPUs 0-7, each run under a timeout. The tests' temporary files go in that folder too,
+# which the script removes at its end. Each run gets a folder of its own,
 # runN, in the records folder: run.status ("started; did not finish" before it, then how
 # the test ended), commit (HEAD, written only if the tree is still clean at HEAD after the
 # run), machine (where it ran), clocks (the run's elapsed time by the wall clock and by the
@@ -31,9 +31,11 @@
 # memory is available; it refuses any build flag in GOFLAGS but -buildvcs, and any of
 # the Go variables that change a build or a run (GOWORK, GOEXPERIMENT, CGO_ENABLED,
 # GODEBUG, GOMAXPROCS, GOGC, GOMEMLIMIT) set in the environment (not those set with
-# go env -w), and builds with GOWORK=off. A signal to it (INT, TERM or HUP, unless it was
-# started with that signal ignored, as a background job of a script ignores INT) stops
-# the run in progress and every run after it. Nothing it copies into the repository
+# go env -w), and the tests' switch GEODISPATCH_TEST_BATCH (the runs measure the
+# replicas as assignd runs them by default, batched); it builds with GOWORK=off. A
+# signal to it (INT, TERM or HUP, unless it was started with that signal ignored, as a
+# background job of a script ignores INT) stops the run in progress and every run after
+# it. Nothing it copies into the repository
 # names a local path. Only 127.0.0.1 is used.
 set -euo pipefail
 shopt -s nullglob
@@ -69,6 +71,12 @@ for v in GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT; do
     exit 1
   fi
 done
+# GEODISPATCH_TEST_BATCH=off makes the failure test run its replicas with batching off
+# (the tests' second mode); a measurement runs them batched, as assignd does by default.
+if [ -n "${GEODISPATCH_TEST_BATCH:-}" ]; then
+  echo "failover.sh: GEODISPATCH_TEST_BATCH is set; a measurement runs the replicas batched, the default (unset GEODISPATCH_TEST_BATCH)" >&2
+  exit 1
+fi
 # The binary is built as the tests build it: no -race or other build flag but -buildvcs.
 goflags="$(go env GOFLAGS 2>/dev/null || true)"
 for f in $goflags; do
@@ -171,9 +179,10 @@ for run in $(seq "$runs"); do
   if [ "$meminfo" = /proc/meminfo ]; then from=/proc/meminfo; else from="FAILOVER_MEMINFO (a test)"; fi
   echo "MemAvailable $avail MiB before the run, from $from" > "$dir/memory"
   echo "load average before the run: $load" > "$dir/load"
-  # Where it ran, in words that name no local path: the kernel, the CPU model, the memory,
-  # the CPUs it was pinned to (the mask asked of taskset), and the Go that built the binary. The file system of the replicas'
-  # data is in the test's own report (DataFS), from the folder it used.
+  # Where it ran, in words that name no local path: the kernel, the CPU model, the
+  # memory, the CPUs it was pinned to (the mask asked of taskset), and the Go that built
+  # the binary. The file system of the replicas' data is in the test's own report
+  # (DataFS), from the folder it used.
   printf 'kernel %s; %s; %s MiB memory; CPUs %s of %s; %s, GOFLAGS=%s\n' "$(uname -r)" \
     "$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)" \
     "$(awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo)" "$cpus" "$(nproc --all)" \

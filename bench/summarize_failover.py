@@ -253,7 +253,7 @@ def attempts(root: str, reported: str = "", folder: str = "") -> str:
     evidence folder root is in: attempts recorded in another are not listed."""
     lines = ["# Every attempt at the failover measurement", "",
              "One line per commit the runs were made from, in the order the attempts started; "
-             "the measurement reported is the one in this folder, marked. "
+             "the attempt reported is the one in this folder, marked. "
              + FOLDERS.get(folder, "Which evidence folder they were recorded in is not known: attempts "
                                    "recorded in any other are not listed."), "",
              "| Commit | Started (UTC) | Runs that count | Target (every run writable again within 2 s) |",

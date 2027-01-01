@@ -40,8 +40,10 @@ ticks of 100 ms (#66).
   the calls the chart draws, are then on the test's monotonic clock, and only a step of
   the wall clock between the restart and an install would move that install. A test
   checks the placement on its own (`TestAnInstallIsPlacedFromTheRestart`, with a restart
-  whose wall time is an hour from its time from the kill); that the report uses it is
-  checked only with clocks that agree, as a test can't make the two clocks disagree.
+  whose wall time is an hour from its time from the kill). That checks the function,
+  not its call: that the report uses it is checked only with clocks that agree, as a
+  test can't make the two clocks disagree, so a report that timed the installs from the
+  kill directly would still pass every test.
 - `bench/failover.sh` makes the runs. It follows `bench/phase1.sh`'s rules: only from a
   clean HEAD on `main`, the same lock (so the two never run together), at least 3 GB of
   memory before each run, each run made at most once per commit. It builds the test
@@ -52,13 +54,15 @@ ticks of 100 ms (#66).
   test's report, the run's elapsed time by the wall clock and by the monotonic clock,
   who built the binary, the memory available and where that figure came from, the CPUs
   it was pinned to (the mask asked of `taskset`, in its machine file), and the load
-  average before the run. A tree that
-  is not clean includes an untracked file, even one a local setting hides from
-  `git status` (not one git ignores, or a tracked file marked unchanged). It refuses any
-  build flag in `GOFLAGS` but `-buildvcs` (the race detector, say), and any of the Go
-  variables that change a build or a run (`GOWORK`, `GOEXPERIMENT`, `CGO_ENABLED`,
-  `GODEBUG`, `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`) set in the environment (not those set
-  with `go env -w`). A signal to it (INT, TERM or HUP, unless it was started with that
+  average before the run. A tree that is not clean includes an untracked file, even one
+  a local setting hides from `git status` (not one git ignores, or a tracked file marked
+  unchanged). It refuses any build flag in `GOFLAGS` but `-buildvcs` (the race detector,
+  say), and any of the Go variables that change a build or a run (`GOWORK`,
+  `GOEXPERIMENT`, `CGO_ENABLED`, `GODEBUG`, `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`) set in the
+  environment (not those set with `go env -w`). It also refuses the tests' switch
+  `GEODISPATCH_TEST_BATCH` (from #29, which made the failure test's replicas run with
+  batching off when it is `off`): the runs measure the replicas batched, as `assignd`
+  runs them by default. A signal to it (INT, TERM or HUP, unless it was started with that
   signal ignored, as a background job of a script ignores INT; only TERM is tested)
   stops the run in progress, which then does not count, and every run after it; a run
   left going after its runner was killed with SIGKILL keeps the lock until its 300 s
@@ -101,8 +105,8 @@ ticks of 100 ms (#66).
   attempts recorded anywhere else are not listed. The measurement uses the default
   folder, and its list must say so: the script does not enforce that (its tests need
   another folder), so the pull request that commits the results will check the list's
-  sentence (see "Not in this change"). A call refused
-  before its first run leaves no attempt.
+  sentence (see "Not in this change"). A call refused before its first run leaves no
+  attempt.
 - **Writable again** is the time from the kill to the end of the first write started
   after the kill that the group answered with a result (the test's `FirstAnswered`).
 - **The target is met** only if all 10 runs count and each one's time to writable again
@@ -154,7 +158,8 @@ number of runs are as first written. Everything else in the revision:
 - what the runner refuses: a build flag in `GOFLAGS`, a Go variable that changes the
   build or the run, an untracked file, fewer than 8 CPUs, and the tests' hooks outside
   the tests; a signal stops the runs; a call fails if the summary does not report in
-  full;
+  full (after the last full review, once #29 was merged into this change, it also
+  refuses the tests' switch for batching off);
 - the idle-machine rule: the load average recorded before each run, not judged;
 - what the catch-up records, and the chart shows: the time the first write was sent,
   beside when it was answered, and the installs only up to that answer; the settings,
@@ -175,7 +180,8 @@ number of runs are as first written. Everything else in the revision:
 - `TestTheCatchUpKeepsOnlyItsInstalls`: installs before the restart or after the first
   answer are not the catch-up's.
 - `TestAnInstallIsPlacedFromTheRestart`: an install is placed by its interval from the
-  restart, not by its wall time.
+  restart, not by its wall time (the function that places it; a report that did not
+  call it would not be caught).
 - `bench/test_summarize_failover.py`:
   - runs at the test tick, or at other election ticks, do not count;
   - neither does a run whose checks found a problem, a failed test, a missing commit,

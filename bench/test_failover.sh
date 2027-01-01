@@ -9,10 +9,13 @@
 #
 # Needs git and python3. Exits 1 if any case fails.
 set -uo pipefail
-# Nothing from the caller's shell reaches a case: not the script's hooks (a case without
-# FAILOVER_EVIDENCE must find no evidence folder), nor the Go variables it refuses, nor
-# the fakes' switches.
+# These do not reach a case from the caller's shell: the script's hooks (a case without
+# FAILOVER_EVIDENCE must find no evidence folder), the Go variables and the batching
+# switch it refuses, the failure test's own switches (the fake must see failover.sh set
+# the tick itself), and the fakes' switches. The rest of the caller's environment, HOME
+# and PATH among it, does.
 unset FAILOVER_EVIDENCE FAILOVER_MEMINFO FAILOVER_CPUS GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT
+unset GEODISPATCH_TEST_BATCH GEODISPATCH_FAILURE_TICK GEODISPATCH_FAILURE_OUT
 for v in "${!FAKE_@}"; do unset "$v"; done
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -242,6 +245,14 @@ s=$(GOGC=off run goenv) && s2=$(GOWORK="$work/go.work" run goenv-work)
 [ "$s" = 1 ] && grep -q 'GOGC is set; a measurement builds and runs without it' "$work/goenv.txt" && [ "$(ran goenv)" = 0 ] &&
   [ "$s2" = 1 ] && grep -q 'GOWORK is set' "$work/goenv-work.txt" && [ ! -e "$ev/phase1-failover-results" ]
 verdict "a Go variable that changes the build or the run is refused" $? goenv
+
+ev="$work/ev-batchmode"
+# The tests' switch that runs the replicas with batching off, set in the shell: refused,
+# as the runs measure the default.
+s=$(GEODISPATCH_TEST_BATCH=off run batchmode)
+[ "$s" = 1 ] && grep -q 'GEODISPATCH_TEST_BATCH is set; a measurement runs the replicas batched' "$work/batchmode.txt" &&
+  [ "$(ran batchmode)" = 0 ] && [ ! -e "$ev/phase1-failover-results" ]
+verdict "the tests' switch for batching off is refused" $? batchmode
 
 ev="$work/ev-untracked"
 # An untracked file hidden from a plain git status (status.showUntrackedFiles=no) still
