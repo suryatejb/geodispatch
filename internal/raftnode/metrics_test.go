@@ -96,8 +96,9 @@ func startOne(t *testing.T, fs wal.FS, edit func(*Config)) (*Node, *lines) {
 	l := &lines{t: t}
 	cfg := Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
 		FS: fs, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: testElectionTicks,
-		ExpireEvery: never, Logf: l.logf}
+		ExpireEvery: never, Logf: l.logf, NoBatch: batchOff()}
 	edit(&cfg)
+	checkMode(t)
 	n, err := Start(cfg)
 	if err != nil {
 		t.Fatal(err)

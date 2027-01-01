@@ -300,7 +300,7 @@ func TestMetricsServeTheRaftStateAndHowTheReplicaStarted(t *testing.T) {
 		}
 		for k, want := range map[string]string{
 			"server": "assignd", "id": fmt.Sprint(i + 1), "tick": "40ms", "election_ticks": "50", "expire_every": "200ms",
-			"snapshot_every": "50", "keep_entries": "7", "faults": wantFaults,
+			"snapshot_every": "50", "keep_entries": "7", "faults": wantFaults, "batch": fmt.Sprint(!batchOff()),
 		} {
 			if labels[k] != want {
 				t.Errorf("replica %d: server info %s=%q, want %q", i+1, k, labels[k], want)

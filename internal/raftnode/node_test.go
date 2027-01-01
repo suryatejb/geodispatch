@@ -104,7 +104,11 @@ type cluster struct {
 	// 0: the defaults. wrap, if set, wraps each replica's transport.
 	snapshotEvery, keepEntries uint64
 	wrap                       func(Transport) Transport
-	logf                       func(format string, args ...any) // the replicas' Logf; nil: t.Logf
+	// noBatch is the replicas' NoBatch: set for every test when GEODISPATCH_TEST_BATCH
+	// is "off", so that the package's tests run in both modes.
+	noBatch bool
+	checked bool                             // checkMode has been called for the cluster's test
+	logf    func(format string, args ...any) // the replicas' Logf; nil: t.Logf
 
 	started []*Node // every replica the cluster started, restarts too: reportStalls reads them
 	// reportf, if set, takes reportStalls's line in place of the test's log (for the test of
@@ -172,13 +176,19 @@ func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Du
 	t.Helper()
 	net := NewMemNet()
 	c := &cluster{t: t, ids: []uint64{1, 2, 3}, net: net, faults: NewFaults(net, seed), rules: rules, expire: expire,
-		electionTicks: testElectionTicks, tick: testTick, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}}
+		electionTicks: testElectionTicks, tick: testTick, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}, noBatch: batchOff()}
 	for _, id := range c.ids {
 		c.dirs[id] = t.TempDir()
 		c.fs[id] = fs(id)
 	}
 	for _, o := range opts {
 		o(c)
+	}
+	if !c.checked {
+		// Registered before the replicas' Stop, so that it runs after it (cleanups run
+		// last first).
+		c.checked = true
+		checkMode(t)
 	}
 	t.Cleanup(func() {
 		for _, id := range c.ids {
@@ -205,10 +215,29 @@ func (c *cluster) config(id uint64, isNew bool) Config {
 	return Config{ID: id, Peers: c.ids, New: isNew, LogDir: filepath.Join(c.dirs[id], "wal"),
 		StateDir: filepath.Join(c.dirs[id], "state"), FS: c.fs[id], Rules: c.rules, Transport: tr,
 		Tick: c.tick, ElectionTicks: c.electionTicks, ExpireEvery: c.expire, ProposeTimeout: c.proposeTimeout, Logf: c.logfOrT(),
-		SnapshotEvery: c.snapshotEvery, KeepEntries: c.keepEntries}
+		SnapshotEvery: c.snapshotEvery, KeepEntries: c.keepEntries, NoBatch: c.noBatch}
+}
+
+// batchOff reports whether the tests run with batching off (GEODISPATCH_TEST_BATCH=off).
+// Any other value but empty fails the test run, so that a misspelt mode can't pass for
+// the default.
+func batchOff() bool {
+	switch v := os.Getenv("GEODISPATCH_TEST_BATCH"); v {
+	case "":
+		return false
+	case "off":
+		return true
+	default:
+		panic("GEODISPATCH_TEST_BATCH must be empty or off, not " + v)
+	}
 }
 
 func (c *cluster) start(id uint64, isNew bool) error {
+	if !c.checked {
+		// checkMode must be registered before the replicas' Stop (see newClusterOn): here
+		// it would run before Stop, and miss the takes of the last moments.
+		c.t.Fatal("the cluster's mode was not checked before its replicas were started")
+	}
 	n, err := Start(c.config(id, isNew))
 	if err != nil {
 		return err
@@ -565,11 +594,13 @@ func TestFailedSyncStopsTheReplica(t *testing.T) {
 	failing := map[uint64]*atomic.Bool{1: {}, 2: {}, 3: {}}
 	net := NewMemNet()
 	c := &cluster{t: t, ids: []uint64{1, 2, 3}, net: net, faults: NewFaults(net, 7), rules: assign.DefaultConfig,
-		expire: never, electionTicks: testElectionTicks, tick: testTick, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}}
+		expire: never, electionTicks: testElectionTicks, tick: testTick, nodes: map[uint64]*Node{}, dirs: map[uint64]string{}, fs: map[uint64]wal.FS{}, noBatch: batchOff()}
 	for _, id := range c.ids {
 		c.dirs[id] = t.TempDir()
 		c.fs[id] = syncFailFS{failing: failing[id]}
 	}
+	c.checked = true
+	checkMode(t) // before the replicas' Stop, so that it runs after it
 	t.Cleanup(func() {
 		for _, id := range c.ids {
 			if n := c.nodes[id]; n != nil {
@@ -616,7 +647,8 @@ func TestStartRefusals(t *testing.T) {
 	t.Chdir(t.TempDir()) // the relative directories below must not reach the source tree
 	dir := t.TempDir()
 	cfg := Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: testElectionTicks, ExpireEvery: never}
+		FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: testElectionTicks, ExpireEvery: never, NoBatch: batchOff()}
+	checkMode(t)
 	n, err := Start(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -943,6 +975,7 @@ func (c checked) Send(msgs []*pb.Message) {
 // checked, one per term, and fails if they are fewer than the first one and those forced
 // (a lost vote can make an election take more than one term, so there may be more).
 func TestMessagesFollowTheLog(t *testing.T) {
+	checkMode(t)
 	const forcedElections = 3
 	net := NewMemNet()
 	faults := NewFaults(net, 10)
@@ -964,7 +997,7 @@ func TestMessagesFollowTheLog(t *testing.T) {
 		dir := t.TempDir()
 		n, err := Start(Config{ID: id, Peers: ids, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
 			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: checked{t, ptrs[id], faults, &seen, &votes, terms}, Tick: testTick,
-			ElectionTicks: testElectionTicks, ExpireEvery: never})
+			ElectionTicks: testElectionTicks, ExpireEvery: never, NoBatch: batchOff()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1758,8 +1791,9 @@ func TestLostSnapshotIsSentAgain(t *testing.T) {
 func TestCutShortNewStartCanBeRedone(t *testing.T) {
 	newConfig := func(dir string) Config {
 		return Config{ID: 1, Peers: []uint64{1}, New: true, LogDir: filepath.Join(dir, "wal"), StateDir: filepath.Join(dir, "state"),
-			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: testElectionTicks, ExpireEvery: never}
+			FS: wal.OS{}, Rules: assign.DefaultConfig, Transport: NewMemNet(), Tick: testTick, ElectionTicks: testElectionTicks, ExpireEvery: never, NoBatch: batchOff()}
 	}
+	checkMode(t)
 	startAndLead := func(cfg Config) {
 		t.Helper()
 		n, err := Start(cfg)
