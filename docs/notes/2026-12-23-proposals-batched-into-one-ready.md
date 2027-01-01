@@ -93,13 +93,16 @@ saying which mode its Config gave it.
     dropped take counted once; `main`'s metrics tests started outside the tests' mode;
   - a take's message not split at 1 MiB; the split losing the part before it; a dropped
     take left unanswered; waiting proposals keyed by the take's last sequence number; a
-    refused proposal kept in its take; takes of at most two (caught by the follower
-    test's check that a take reached the split).
+    refused proposal kept in its take; takes of at most two (to be caught by the
+    follower test's check that a take reached the split: anticipated, not yet
+    encountered, as this fault was added after the trials below).
 
   The AI tool ran the first 11 on 258188d (all caught; evidence
-  `2026-12-23/proofs-batch2`), the first 15 on f8b358c as a trial (all caught), and the
-  6 added after the last full review on 5cfc0ad as a trial (all caught,
-  `trial-batch5-20270101T1401Z`). The run for the merge gate, of all 21, is made on the
+  `2026-12-23/proofs-batch2`), the first 15 on f8b358c as a trial (all caught), and 6 on
+  5cfc0ad as a trial (all caught, `trial-batch5-20270101T1401Z`): the 5 added after the
+  last full review, and the fault that sends each batched proposal with the first one's
+  command again, as its anchor had changed. The last, takes of at most two, had not been
+  run when this entry last changed. The run for the merge gate, of all 21, is made on the
   commit that merges, after this entry's last change, so it is recorded in the pull
   request's description, not here.
 
@@ -187,11 +190,10 @@ tests and the metrics tests) now run in the tests' mode too. This entry moved fr
 single engineering notes file to its own, as `main`'s notes now are.
 
 The replica that exited on its own (the second item under "Checked since, and not yet
-checked"), and the
-same failure in CI's race job on this branch (`TestThreeReplicas`, "os: process already
-finished"), were most likely the tests' port choice: a replica's port, taken from the
-ephemeral range, could be taken by an outgoing connection before the replica bound it.
-`main` changed that
+checked"), and the same failure in CI's race job on this branch (`TestThreeReplicas`,
+"os: process already finished"), were most likely the tests' port choice: a replica's
+port, taken from the ephemeral range, could be taken by an outgoing connection before the
+replica bound it. `main` changed that
 ([the test ports' notes](2026-12-23-replica-test-ports-below-the-ephemeral-range.md)),
 and the merge brings it here. The cause is still not shown, but a kill of a replica that
 has already exited now fails the test with the replica's output, so a recurrence would
