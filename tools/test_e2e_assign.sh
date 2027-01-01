@@ -4,12 +4,13 @@
 # left no result or more than one, a result with a valid verdict that does not pass
 # tools/e2e_check.py, a run past its limit and a run stopped by SIGTERM or SIGQUIT (each of
 # which must leave nothing running, and let the run script's own EXIT trap clean up), a
-# signal to the script's process group, which must not stop its watchdog, a
-# signal before the run's leader has written its session down, and a keep directory that
-# is not empty, or a limit that is not a whole number; a second signal during the cleanup
-# must not cut it short; a run that left processes behind is reported; a watchdog that
-# outlived its script (killed by SIGKILL, so its trap never ran) must stop nothing; a fake
-# run script is said to be one; and a run that passes prints no "Terminated" notice.
+# signal to the script's process group (which must not stop its watchdog), a signal before
+# the run's leader has written its session down, and a keep directory that is not empty,
+# or a limit that is not a whole number; a second signal during the cleanup must not cut
+# it short; a run that left processes behind is reported; a watchdog that outlived its
+# script (killed by SIGKILL, so its trap never ran) must stop nothing; a fake run script
+# is said to be one; and a run that passes prints no "Terminated" notice and leaves none
+# of the script's own processes.
 # The real run is CI's e2e job. Needs git and python3. Exits 1 if any case fails.
 set -uo pipefail
 
@@ -99,6 +100,21 @@ if grep -q "Terminated" "$work/a run that counts passes.txt"; then
   fails=$((fails + 1))
 else
   echo "ok: a run that counts prints no 'Terminated' notice"
+fi
+# The script's own processes (its watchdog and the watchdog's sleep, which ignore SIGTERM)
+# end with it: none of its process group may be left once it has exited.
+FAKE=good E2E_ASSIGNTEST="$work/fake.sh" timeout 60 bash tools/e2e_assign.sh > "$work/own.txt" 2>&1 &
+own=$! # timeout leads a process group of its own
+s=0
+wait "$own" || s=$?
+n=0 # a process killed but not yet reaped is given up to 2 s
+while pgrep -g "$own" > /dev/null && [ "$n" -lt 10 ]; do sleep 0.2; n=$((n + 1)); done
+if [ "$s" = 0 ] && ! pgrep -g "$own" > /dev/null; then
+  echo "ok: a run that counts leaves none of its script's own processes"
+else
+  echo "FAILED: a run that counts left processes of its script's group (exit $s)"
+  pgrep -a -g "$own"; cat "$work/own.txt"; fails=$((fails + 1))
+  pkill -KILL -g "$own"
 fi
 # gone_ <what> <pid file> <folder>: only the process the fake recorded is checked, never a
 # process found by name; a process killed but not yet reaped is given up to 2 s.
