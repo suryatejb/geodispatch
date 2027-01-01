@@ -61,11 +61,19 @@ stop_session() { # every process left in the run script's session: SIGTERM, then
   pkill -KILL -s "$sid" 2>/dev/null || true
 }
 cleanup() {
+  # A second signal must not cut the cleanup short: GNU timeout, for one, sends SIGTERM both
+  # to this script and to its process group, and without this the second could end the
+  # script between stopping the watchdog and stopping the session.
+  trap '' TERM INT HUP
   if [ -n "$watchdog" ]; then pkill -P "$watchdog" 2>/dev/null || true; kill "$watchdog" 2>/dev/null || true; fi
   stop_session
   rm -rf "$out" "$ctl"
 }
 trap cleanup EXIT
+# A signal ends the script through its EXIT trap, with the usual exit status.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 status=0
 # setsid: the run script leads a new session, whose id it writes down first.
 GEODISPATCH_EVIDENCE="$out" REPLICA_CPUS="${E2E_REPLICA_CPUS:-0-1 2-3 0-1}" LOADGEN_CPUS="${E2E_LOADGEN_CPUS:-2-3}" \
