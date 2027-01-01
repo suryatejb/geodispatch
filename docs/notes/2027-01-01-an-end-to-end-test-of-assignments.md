@@ -91,7 +91,9 @@ than one.
   including fields, and the parts of the result that hold them, written as null or left
   out, without an error that would stop it listing the other problems.
 - `tools/test_e2e_assign.sh`: with a fake `tools/assigntest.sh`, a run that counts
-  passes, and says the run script was a fake; an invalid run, a valid result from a run
+  passes, says the run script was a fake, and prints no "Terminated" notice (the
+  shell's report of the stopped watchdog, which would read like a failure in a log; it
+  depends on timing, so this check catches it only in some runs); an invalid run, a valid result from a run
   script that failed, a run with no result, one with two results, a result with a valid
   verdict but the election check's record missing, a run past its limit and a run stopped
   by a signal, with SIGTERM's usual exit status, or by two (each of which must leave
