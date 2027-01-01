@@ -589,7 +589,7 @@ class Summary(unittest.TestCase):
             self.assertIn("recorded in the default evidence folder", p1.attempts(tmp, "aaaaaaaaaaaa", "default"))
             other = p1.attempts(tmp, "aaaaaaaaaaaa", "PHASE1_EVIDENCE")
             self.assertIn("set by PHASE1_EVIDENCE", other)
-            self.assertIn("anywhere else, are not listed", other)
+            self.assertIn("attempts recorded in any other folder are not listed", other)
             self.assertIn("is not known", p1.attempts(tmp, "aaaaaaaaaaaa"))
 
     def test_the_target_is_not_reported_without_its_setting(self):
