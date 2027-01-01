@@ -24,9 +24,15 @@
 #             every commit checked was made with the owner's noreply address
 #             (tools/commitemails)
 #   docs      Markdown links, and a lint of this workflow (actionlint)
-#   bench     the tests of the baseline's summary rules and of its runner, shellcheck on
-#             the runner, and a check that the committed summary is what summarize.py makes
-#             from the committed run files
+#   bench     the tests of the baseline's and Phase 1's summary rules and of their runners
+#             (with fake run scripts), shellcheck on the runners, and a check that the
+#             committed baseline summary is what summarize.py makes from the committed
+#             run files
+#   e2e       the tests of the result checker and of the end-to-end script (with a fake
+#             run script), shellcheck on both, then one short assignload run against a
+#             real three-replica assignd group built from the checkout
+#             (tools/e2e_assign.sh), failed unless the run counts and every check
+#             assignload makes ran (tools/e2e_check.py)
 #
 # Actions are pinned to commit SHAs. Go comes from .github/actions/go, at the version in
 # go.mod, checked against tools/go.sha256. Other tools come from tools/install-tools.sh,
@@ -312,9 +318,46 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           shellcheck --version
-          shellcheck bench/baseline.sh bench/test_baseline.sh
+          shellcheck bench/baseline.sh bench/test_baseline.sh bench/phase1.sh bench/test_phase1.sh tools/assigntest.sh tools/test_assigntest.sh
       - name: Tests of the runner (fake load test)
         if: ${{ !cancelled() }}
         run: |
           [ -x /usr/bin/time ] || { sudo apt-get update -q && sudo apt-get install -y -q time; }
           bash bench/test_baseline.sh
+      - name: Tests of the Phase 1 runner (fake run script)
+        if: ${{ !cancelled() }}
+        run: bash bench/test_phase1.sh
+      - name: Tests of the one-run script (fake assignd and assignload)
+        if: ${{ !cancelled() }}
+        run: bash tools/test_assigntest.sh
+
+  e2e:
+    name: End-to-end test of assignments
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Tests of the result checker (fails if none run)
+        run: python3 -m unittest discover -v -s tools -p "test_e2e_check.py"
+      - name: Tests of the end-to-end script (fake run script)
+        if: ${{ !cancelled() }}
+        run: bash tools/test_e2e_assign.sh
+      - name: Shellcheck the end-to-end script and its test
+        if: ${{ !cancelled() }}
+        run: shellcheck tools/e2e_assign.sh tools/test_e2e_assign.sh
+      - name: One short run against a real three-replica assignd group
+        if: ${{ !cancelled() }}
+        run: E2E_KEEP="$RUNNER_TEMP/e2e" bash tools/e2e_assign.sh
+      - name: Keep the run's result and the replicas' logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: ignore
