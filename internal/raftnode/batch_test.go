@@ -142,14 +142,14 @@ func oneReplica(t *testing.T, noBatch bool) (*Node, *heldFS) {
 }
 
 // whileHeld proposes cmds, each from its own goroutine, while the log sync of the
-// replica that takes them is held: the first proposal taken waits in the sync, and the
-// others wait to be taken. The sync is released once every goroutine is about to
-// propose and they have then had time to arrive (the sleep), and whileHeld returns once
-// every proposal is answered, with each answer, in cmds' order, and how many log syncs
-// were made after the release. The wait for the goroutines comes first because, on a
-// busy machine, starting them can take longer than the sleep: a fixed sleep alone let a
-// release come while some had not yet proposed (on CI, under the race detector, a take
-// of 185 where the test needed 256).
+// replica that takes them is held. The first is proposed alone, and the others only once
+// its take waits in the held sync, so that every other one waits to be taken after it.
+// The sync is released once each of those goroutines is about to propose and they have
+// then had time to arrive (the sleep), and whileHeld returns once every proposal is
+// answered, with each answer, in cmds' order, and how many log syncs were made after the
+// release. Before, all were proposed at once, with only the sleep: on a busy machine the
+// first take could hold many of them, and a test that needed the rest to fill a take
+// could not (on CI, under the race detector, a take of 185 where 256 were needed).
 func whileHeld(t *testing.T, node *Node, fs *heldFS, cmds []assign.Command) ([]assign.Result, int64) {
 	t.Helper()
 	release := fs.holdSyncs(t)
@@ -157,15 +157,18 @@ func whileHeld(t *testing.T, node *Node, fs *heldFS, cmds []assign.Command) ([]a
 	errs := make([]error, len(cmds))
 	var wg sync.WaitGroup
 	var started atomic.Int64
-	for i, c := range cmds {
-		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			started.Add(1)
-			res[i], errs[i] = node.Propose(ctx, c)
-		})
+	propose := func(i int) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		started.Add(1)
+		res[i], errs[i] = node.Propose(ctx, cmds[i])
 	}
-	waitFor(t, func() bool { return fs.held.Load() > 0 && started.Load() == int64(len(cmds)) })
+	wg.Go(func() { propose(0) })
+	waitFor(t, func() bool { return fs.held.Load() > 0 })
+	for i := 1; i < len(cmds); i++ {
+		wg.Go(func() { propose(i) })
+	}
+	waitFor(t, func() bool { return started.Load() == int64(len(cmds)) })
 	time.Sleep(300 * time.Millisecond)
 	before := fs.syncs.Load()
 	release()
