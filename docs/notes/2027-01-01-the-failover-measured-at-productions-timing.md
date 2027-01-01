@@ -34,18 +34,32 @@ ticks of 100 ms (#66).
   marks the latest the catch-up can have ended, not when it ended: the test sends the
   write only after it has seen the install and waited 500 ms more. All are timed from the
   kill. The follower restarts and catches up while the load runs before the kill, so
-  these times are mostly negative; the catch-up chart times them from the restart.
+  these times are mostly negative; the catch-up chart times them from the restart. The
+  installs' times come from the follower's log, which has only the wall clock, so the
+  catch-up's other times are taken by the wall clock too, to keep its marks on one
+  clock: a step of that clock during a run would shift the marks after it, and a run
+  counts only if its two clocks agree within 2 s. No test covers this: a test can't make
+  the two clocks disagree.
 - `bench/failover.sh` makes the runs. It follows `bench/phase1.sh`'s rules: only from a
   clean HEAD on `main`, the same lock (so the two never run together), at least 3 GB of
   memory before each run, each run made at most once per commit. It builds the test
-  binary once, on Linux's own disk rather than the Windows drive, checks that the tree
-  and HEAD did not change while it built, and pins each run to CPUs 0-7. Each run's
-  folder records, beside the test's report, the run's elapsed time by the wall clock and
-  by the monotonic clock, who built the binary, the memory available and where that
-  figure came from, and the load average before the run. It refuses any build flag in
-  `GOFLAGS` but `-buildvcs` (the race detector, say). Its own tests put a fake `go`
-  first on `PATH` rather than hand it a binary, and their one other hook, a memory
-  figure, makes a run that uses it not count.
+  binary once, on Linux's own disk rather than the Windows drive, with `GOWORK=off`,
+  checks that the tree and HEAD did not change while it built, and pins each run to
+  CPUs 0-7 (it refuses a machine with fewer). Each run's folder records, beside the
+  test's report, the run's elapsed time by the wall clock and by the monotonic clock,
+  who built the binary, the memory available and where that figure came from, the CPUs
+  it was given (in its machine file), and the load average before the run. A tree that
+  is not clean includes an untracked file, even one a local setting hides from
+  `git status`. It refuses any build flag in `GOFLAGS` but `-buildvcs` (the race
+  detector, say), and any of the Go variables that change a build or a run (`GOWORK`,
+  `GOEXPERIMENT`, `CGO_ENABLED`, `GODEBUG`, `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`). A signal
+  to it (INT, TERM or HUP) stops the run in progress, which then does not count, and
+  every run after it; a run left going after its runner was killed with SIGKILL keeps
+  the lock until its 300 s timeout ends it. A call fails if its runs count but the
+  summary does not report them in full. Its own tests put a fake `go` first on `PATH`
+  rather than hand it a binary; their other hooks, a memory figure and the CPUs, are
+  refused without `FAILOVER_EVIDENCE`, and a run whose memory figure came from the hook
+  does not count.
 - `bench/summarize_failover.py` applies the rules below, says what the charts may be
   drawn from, and lists every attempt. `bench/plot_failover.py` draws the two Phase 1
   charts from the drawn run: the failover timeline, and the snapshot catch-up, which shows
@@ -72,10 +86,13 @@ ticks of 100 ms (#66).
     four times are non-negative numbers.
 - Nothing is reported if the runs come from more than one commit or machine set-up, or
   differ in their settings or their data's file system.
-- **Every attempt is listed.** The committed results hold a list of every attempt, at
-  every commit, in the order they started, with how many of its runs counted and its
-  verdict, and the reported one marked, so the reported one can't hide an earlier one.
-  A call refused before its first run leaves no attempt.
+- **Every attempt is listed.** The committed results hold a list of every attempt
+  recorded in the evidence folder the call used, at every commit, in the order they
+  started, with how many of its runs counted and its verdict, and the reported one
+  marked. The list says which folder that was: the default one, or one set by
+  `FAILOVER_EVIDENCE` (the tests, or a call outside WSL), in which case attempts recorded
+  anywhere else are not listed. The measurement uses the default folder, and its list
+  must say so. A call refused before its first run leaves no attempt.
 - **Writable again** is the time from the kill to the end of the first write started
   after the kill that the group answered with a result (the test's `FirstAnswered`).
 - **The target is met** only if all 10 runs count and each one's time to writable again
@@ -115,20 +132,26 @@ from `main`, not under the runner, and not among the 10.
   where it fails before it measures anything. That was once on the draft, as a trial,
   and it is again on the commit that merges, for the gate.
 
-**The rules were revised** after the first two reviews of this change, after the AI tool
-had read that one run's numbers. What counts as writable again, the target and the
+**The rules were revised** during the first three reviews of this change, after the AI
+tool had read that one run's numbers. What counts as writable again, the target and the
 number of runs are as first written. Everything else in the revision:
 
 - new conditions for a run to count: its settings and its data's file system recorded,
   the two clocks agreeing, the binary built by the runner from the run's commit, and the
   memory figure from the machine;
 - nothing reported if the runs' settings differ;
-- the list of every attempt;
+- the list of every attempt, and which evidence folder it covers;
+- what the runner refuses: a build flag in `GOFLAGS`, a Go variable that changes the
+  build or the run, an untracked file, fewer than 8 CPUs, and the tests' hooks outside
+  the tests; a signal stops the runs; a call fails if the summary does not report in
+  full;
 - the idle-machine rule: the load average recorded before each run, not judged;
 - what the catch-up records, and the chart shows: the time the first write was sent,
   beside when it was answered, and the installs only up to that answer; the settings,
   the try timeout and the data's file system in the report;
-- the conditions for drawing the charts.
+- the conditions for drawing the charts, the 500 ms wait before the first write among
+  them;
+- the catch-up's times all taken by the wall clock.
 
 ### The known-bad inputs
 
@@ -163,10 +186,19 @@ number of runs are as first written. Everything else in the revision:
     problem;
   - a cut-off run, or a run whose runner was killed, is not made again and does not
     count;
-  - too little memory, a tree that is not clean, a tree or HEAD that changes during the
-    runs, a commit not on `main`, the lock held, a build flag in `GOFLAGS`, and the
-    memory hook set outside the tests all stop it, and a call refused before its first
-    run leaves no attempt;
+  - a signal to the runner stops the run in progress at once, and no later run starts;
+  - too little memory, a tree that is not clean (an untracked file hidden from
+    `git status` included), a tree or HEAD that changes during the runs, a commit not on
+    `main`, the lock held, a build flag in `GOFLAGS`, `GOGC` or `GOWORK` set, a machine
+    with fewer than 8 CPUs, and the memory or CPUs hook set outside the tests all stop
+    it, and a call refused before its first run leaves no attempt;
+  - runs that count on their own but not together (one with other settings) fail the
+    call;
+  - the fake test binary refuses to run outside `cmd/assignd`, where go test runs the
+    real one;
+  - a relative evidence folder is taken from where the script was called, not from
+    `cmd/assignd`;
+  - a data folder a run leaves in the home folder is listed;
   - runs whose memory figure came from the tests' hook do not count;
   - without `FAILOVER_EVIDENCE` outside WSL, nothing is written;
   - a killed call's work folder is listed by the next call;
@@ -174,7 +206,7 @@ number of runs are as first written. Everything else in the revision:
   - a tree that changes while the binary is built stops it, and each run records who
     built the binary;
   - an attempt at a second commit is listed after the first, and marked as the one
-    reported.
+    reported, and the list says it covers a folder set by `FAILOVER_EVIDENCE`.
 - `bench/check_plot_failover.py` (by hand, since CI's bench job has no matplotlib): both
   charts are drawn, the timeline says each bar is one try, the catch-up chart marks the
   first write sent and the first write answered and never calls the answer the
@@ -187,6 +219,9 @@ number of runs are as first written. Everything else in the revision:
   `phase1-failover-results` left by anything but a measurement. The pull request that
   commits its results adds a CI check that the committed summary is what the committed
   run files give, as the baseline's has.
+- The time to the new leader's line mixes two clocks: the line's time is from a log, by
+  the wall clock, and the kill's by the monotonic clock. That predates this change; it
+  is open as a separate issue.
 - The terminal output that the outline's failover visual pairs with the chart. The tool
   for it, GeoPulse's docs-capture, is not yet in this repository (its self-test's made-up
   values need my decision on the leak scan).

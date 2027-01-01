@@ -29,9 +29,13 @@ cat > "$work/fake.test" <<'FAKE'
 # Fake failure-test binary. It refuses to run unless it is asked for the good case at
 # production's tick, as failover.sh must ask. FAKE_* pick, by run number, a run that
 # fails, one at the test tick, one whose checks found a problem, one that leaves a stray
-# file in the tree, one that commits in it; FAKE_KILL_RUNNER kills failover.sh itself.
+# file in the tree, one that commits in it, one with other settings, one that leaves a
+# data folder in the home folder, one that sleeps (its PID in FAKE_PIDFILE);
+# FAKE_KILL_RUNNER kills failover.sh itself. Like go test, it must be run from its
+# package's folder.
 out="$GEODISPATCH_FAILURE_OUT"
 n="${out##*/run}"
+case "$PWD" in */cmd/assignd) ;; *) echo "fake: run from $PWD, not cmd/assignd" >&2; exit 9 ;; esac
 if [ "${GEODISPATCH_FAILURE_TICK:-}" != production ]; then echo "fake: GEODISPATCH_FAILURE_TICK is '${GEODISPATCH_FAILURE_TICK:-}'" >&2; exit 9; fi
 case " $* " in *" -test.run ^TestFailureLeaderKilledUnderLoad\$/^leader_killed\$ "*) ;; *) echo "fake: asked for $*" >&2; exit 9 ;; esac
 root="$(git rev-parse --show-toplevel)"
@@ -39,12 +43,15 @@ root="$(git rev-parse --show-toplevel)"
 [ "${FAKE_FAIL:-}" = "$n" ] && { echo "--- FAIL: fake"; exit 1; }
 [ "${FAKE_DIRTY:-}" = "$n" ] && touch "$root/stray"
 [ "${FAKE_COMMIT_DURING:-}" = "$n" ] && git -C "$root" -c user.email=test@example.invalid -c user.name=test commit -q --allow-empty -m during
+[ "${FAKE_LEAVE:-}" = "$n" ] && mkdir -p "$HOME/assignd-test-fake"
+[ "${FAKE_SLEEP:-}" = "$n" ] && { echo $$ > "$FAKE_PIDFILE"; exec sleep 60; }
+every=20; [ "${FAKE_SETTINGS:-}" = "$n" ] && every=30
 tick=100ms; [ "${FAKE_TEST_TICK:-}" = "$n" ] && tick=250ms
 problems='[]'; [ "${FAKE_PROBLEM:-}" = "$n" ] && problems='["planted"]'
 first=$((700 + 10 * n)); [ "${FAKE_SLOW:-}" = "$n" ] && first=2000
 cat > "$out/leader-killed.json" <<JSON
 {"Name": "leader killed", "Tick": "$tick", "ElectionTicks": 10, "Report": {"Problems": $problems},
- "SnapshotEvery": 20, "KeepEntries": 100, "TryTimeoutMs": 300, "DataFS": "ext4",
+ "SnapshotEvery": $every, "KeepEntries": 100, "TryTimeoutMs": 300, "DataFS": "ext4",
  "ElectionMs": 600, "FirstAnsweredMs": $first, "UnavailableMs": $((first + 300)), "LongestGapMs": $((first + 100)),
  "CatchUp": {"RestartedMs": -3000, "SentMs": -1950, "AnsweredMs": -1800, "Installs": [{"AtMs": -2500, "Index": 321}]}}
 JSON
@@ -90,6 +97,7 @@ s=$(run whole)
   [ "$(sed 's/.*, from //' bench/results/phase1-failover/run*/memory | sort -u)" = /proc/meminfo ] &&
   [ "$(find bench/results/phase1-failover -name clocks | wc -l)" = 10 ] &&
   grep -q "^| ${fake:0:12} (reported here) | [0-9T:Z-]* | 10 of 10 | met |$" bench/results/phase1-failover/attempts.md &&
+  grep -q 'recorded in a folder set by FAILOVER_EVIDENCE' bench/results/phase1-failover/attempts.md &&
   python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if s["target_met"] is True and s["counted"] == 10 and s["drawn"] == 5 and not s.get("problems") else 1)' bench/results/phase1-failover/summary.json
 verdict "ten runs at production's tick are recorded, copied into the repo without a local path, and judged" $? whole
 git checkout -q -- . && git clean -qfd bench/results
@@ -210,6 +218,78 @@ verdict "a test hook set without FAILOVER_EVIDENCE is refused" $? hooks
 TMPDIR="$work/t" timeout 120 bash bench/failover.sh > "$work/nowsl.txt" 2>&1; s=$?
 [ "$s" = 1 ] && grep -q 'not in WSL; set FAILOVER_EVIDENCE' "$work/nowsl.txt" && [ "$(ran nowsl)" = 0 ]
 verdict "without FAILOVER_EVIDENCE outside WSL, nothing is written" $? nowsl
+
+# The CPUs hook left set, without FAILOVER_EVIDENCE: refused too.
+TMPDIR="$work/t" FAILOVER_CPUS=0 timeout 120 bash bench/failover.sh > "$work/hooks-cpus.txt" 2>&1; s=$?
+[ "$s" = 1 ] && grep -q 'FAILOVER_CPUS is for the script.s tests, with FAILOVER_EVIDENCE' "$work/hooks-cpus.txt" && [ "$(ran hooks-cpus)" = 0 ]
+verdict "the CPUs hook set without FAILOVER_EVIDENCE is refused" $? hooks-cpus
+
+ev="$work/ev-cpus"
+# A machine with fewer than the 8 CPUs the runs are pinned to (a fake nproc): refused.
+mkdir -p "$work/nproc4" && printf '#!/usr/bin/env bash\necho 4\n' > "$work/nproc4/nproc" && chmod +x "$work/nproc4/nproc"
+PATH="$work/nproc4:$PATH" TMPDIR="$work/t" FAILOVER_EVIDENCE=$ev timeout 120 bash bench/failover.sh > "$work/cpus.txt" 2>&1; s=$?
+[ "$s" = 1 ] && grep -q 'the machine has 4 CPUs; the runs are pinned to CPUs 0-7' "$work/cpus.txt" && [ "$(ran cpus)" = 0 ] && [ ! -e "$ev/phase1-failover-results" ]
+verdict "a machine with fewer CPUs than the runs are pinned to is refused" $? cpus
+
+ev="$work/ev-goenv"
+# A Go variable that changes a build or a run, set in the shell: refused.
+s=$(GOGC=off run goenv) && s2=$(GOWORK="$work/go.work" run goenv-work)
+[ "$s" = 1 ] && grep -q 'GOGC is set; a measurement builds and runs without it' "$work/goenv.txt" && [ "$(ran goenv)" = 0 ] &&
+  [ "$s2" = 1 ] && grep -q 'GOWORK is set' "$work/goenv-work.txt" && [ ! -e "$ev/phase1-failover-results" ]
+verdict "a Go variable that changes the build or the run is refused" $? goenv
+
+ev="$work/ev-untracked"
+# An untracked file hidden from a plain git status (status.showUntrackedFiles=no) still
+# makes the tree not clean: go test would compile it in.
+git config status.showUntrackedFiles no && touch cmd/assignd/stray_test.go
+s=$(run untracked)
+rm -f cmd/assignd/stray_test.go && git config --unset status.showUntrackedFiles
+[ "$s" = 1 ] && grep -q 'the tree is not clean' "$work/untracked.txt" && [ "$(ran untracked)" = 0 ]
+verdict "an untracked file is seen even when git status is set to hide it" $? untracked
+
+ev="$work/ev-signal"
+# A signal to the runner during a run (the fake sleeps 60 s) stops that run at once, and
+# no later run starts; the run stays recorded as cut off.
+rm -f "$work/fake.pid"
+TMPDIR="$work/t" FAILOVER_EVIDENCE=$ev FAILOVER_CPUS=0 FAKE_SLEEP=2 FAKE_PIDFILE="$work/fake.pid" bash bench/failover.sh > "$work/signal.txt" 2>&1 &
+runner=$!
+for _ in $(seq 200); do [ -s "$work/fake.pid" ] && break; sleep 0.1; done
+t0=$SECONDS
+kill -TERM "$runner"; wait "$runner"; s=$?
+[ "$s" = 130 ] && [ $((SECONDS - t0)) -lt 30 ] && [ -s "$work/fake.pid" ] && ! kill -0 "$(cat "$work/fake.pid")" 2> /dev/null &&
+  grep -q 'stopped by a signal; the run in progress does not count' "$work/signal.txt" && [ "$(ran signal)" = 2 ] &&
+  [ "$(cat "$(rec)/run2/run.status")" = "started; did not finish" ] && [ ! -e "$(rec)/run3" ]
+verdict "a signal to the runner stops the run in progress and every later one" $? signal
+rm -rf "$work/t" && mkdir -p "$work/t"
+reset
+
+ev="$work/ev-leave"
+# A run that leaves a data folder in the home folder: it is listed at the end.
+mkdir -p "$work/home"
+s=$(HOME="$work/home" FAKE_LEAVE=3 run leave)
+[ "$s" = 0 ] && grep -q 'left by the runs (remove them): .*/home/assignd-test-fake' "$work/leave.txt"
+verdict "a data folder left in the home folder is listed" $? leave
+git checkout -q -- . && git clean -qfd bench/results
+reset
+
+ev="$work/ev-settings"
+# Every run counts on its own, but one has other settings: the summary reports nothing,
+# and the script says so and fails.
+s=$(FAKE_SETTINGS=4 run settings)
+[ "$s" = 1 ] && [ "$(ran settings)" = 10 ] && ! grep -q 'did not count' "$work/settings.txt" &&
+  grep -q 'every run counts, but the summary does not report them in full' "$work/settings.txt"
+verdict "runs that count on their own, but not together, fail the call" $? settings
+git checkout -q -- . && git clean -qfd bench/results
+reset
+
+ev="../ev-relative"
+# A relative evidence folder is taken from the repository's root, though the runs are
+# made from cmd/assignd.
+s=$(run relative)
+[ "$s" = 0 ] && [ "$(ran relative)" = 10 ] && [ -d "$work/ev-relative/phase1-failover-results" ] && [ ! -e cmd/ev-relative ]
+verdict "a relative evidence folder is where the script was called from" $? relative
+git checkout -q -- . && git clean -qfd bench/results
+reset
 
 ev="$work/ev-attempts"
 # An attempt at another commit: attempts.md lists both, the earlier one with its verdict.

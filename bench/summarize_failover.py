@@ -3,7 +3,7 @@
     python3 bench/summarize_failover.py bench/results/phase1-failover   # the summary
     python3 bench/summarize_failover.py --check <run folder>              # does one run count?
     python3 bench/summarize_failover.py --runs                            # how many runs
-    python3 bench/summarize_failover.py --attempts <results root> [<reported>]  # every attempt
+    python3 bench/summarize_failover.py --attempts <results root> [<reported> [<folder>]]  # every attempt
 
 bench/failover.sh makes RUNS runs of the failure test's good case ("leader killed") with
 GEODISPATCH_FAILURE_TICK=production, each in a folder of its own (run1, run2, ...) holding:
@@ -12,7 +12,7 @@ run.status (how the test ended), commit (the clean commit it was built from), ma
 clock), binary (who built the test binary), memory (the memory available before it, and
 where that figure came from), load (the load average before it), and the test's
 leader-killed.json and leader-killed.csv. The rules were first written before any run at
-production's tick, and revised once
+production's tick, and revised during the reviews of this change, before the measurement
 (docs/notes/2027-01-01-the-failover-measured-at-productions-timing.md).
 
 A run counts only if the test ended with exit 0, its report lists no problem, it names
@@ -237,13 +237,25 @@ def catch_up_drawable(cu) -> bool:
         return False
 
 
-def attempts(root: str, reported: str = "") -> str:
+FOLDERS = {
+    "default": "These are the attempts recorded in the default evidence folder (from WSL, the "
+               "Windows user's local application data).",
+    "FAILOVER_EVIDENCE": "These are the attempts recorded in a folder set by FAILOVER_EVIDENCE (the "
+                         "script's tests, or a call outside WSL): attempts recorded in the default "
+                         "evidence folder, or anywhere else, are not listed.",
+}
+
+
+def attempts(root: str, reported: str = "", folder: str = "") -> str:
     """Every attempt under root (one folder per commit, as bench/failover.sh keeps them), in
     the order they started, with how many of its runs count and its verdict, as Markdown;
-    the one named reported is marked."""
+    the one named reported is marked, and folder (default or FAILOVER_EVIDENCE) says which
+    evidence folder root is in: attempts recorded in another are not listed."""
     lines = ["# Every attempt at the failover measurement", "",
              "One line per commit the runs were made from, in the order the attempts started; "
-             "the measurement reported is the one in this folder, marked.", "",
+             "the measurement reported is the one in this folder, marked. "
+             + FOLDERS.get(folder, "Which evidence folder they were recorded in is not known: attempts "
+                                   "recorded in any other are not listed."), "",
              "| Commit | Started (UTC) | Runs that count | Target (every run writable again within 2 s) |",
              "|---|---|---|---|"]
     rows = []
@@ -303,8 +315,8 @@ def main(argv: list[str]) -> int:
         for x in p:
             print(f"does not count: {x}")
         return 1 if p else 0
-    if len(argv) in (3, 4) and argv[1] == "--attempts":
-        sys.stdout.write(attempts(argv[2], argv[3] if len(argv) == 4 else ""))
+    if len(argv) in (3, 4, 5) and argv[1] == "--attempts":
+        sys.stdout.write(attempts(*argv[2:]))
         return 0
     if len(argv) != 2 or argv[1].startswith("-"):
         print(__doc__.strip().splitlines()[0], file=sys.stderr)

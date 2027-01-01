@@ -200,6 +200,14 @@ class Rules(unittest.TestCase):
                                 "| bbbbbbbbbbbb | 2027-01-02T10:00:00Z | 10 of 10 | met |",
                                 "| aaaaaaaaaaaa (reported here) | 2027-01-03T10:00:00Z | 10 of 10 | not met |"])
 
+    def test_the_attempts_say_which_folder_they_cover(self):
+        os.makedirs(os.path.join(self.base, "aaaaaaaaaaaa"))
+        self.assertIn("recorded in the default evidence folder", sf.attempts(self.base, "aaaaaaaaaaaa", "default"))
+        other = sf.attempts(self.base, "aaaaaaaaaaaa", "FAILOVER_EVIDENCE")
+        self.assertIn("set by FAILOVER_EVIDENCE", other)
+        self.assertIn("anywhere else, are not listed", other)
+        self.assertIn("is not known", sf.attempts(self.base, "aaaaaaaaaaaa"))
+
 
 class Drawable(unittest.TestCase):
     """What the charts may be drawn from (summarize_failover.drawable)."""
