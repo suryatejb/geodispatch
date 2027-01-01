@@ -349,21 +349,22 @@ func TestATakeWithARefusedProposal(t *testing.T) {
 	cmds[tooBig] = update("v7-" + strings.Repeat("x", limit))
 	res := make([]assign.Result, n)
 	errs := make([]error, n)
+	// As in whileHeld: every goroutine about to propose, then time for them to arrive.
+	var started atomic.Int64
 	propose := func(i int) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		started.Add(1)
 		res[i], errs[i] = node.Propose(ctx, cmds[i])
 	}
 	release := fs.holdSyncs(t)
 	var wg sync.WaitGroup
 	wg.Go(func() { propose(0) })
 	waitFor(t, func() bool { return fs.held.Load() > 0 })
-	// As in whileHeld: every goroutine about to propose, then time for them to arrive.
-	var started atomic.Int64
 	for i := 1; i < n; i++ {
-		wg.Go(func() { started.Add(1); propose(i) })
+		wg.Go(func() { propose(i) })
 	}
-	waitFor(t, func() bool { return started.Load() == n-1 })
+	waitFor(t, func() bool { return started.Load() == n })
 	time.Sleep(300 * time.Millisecond)
 	release()
 	wg.Wait()

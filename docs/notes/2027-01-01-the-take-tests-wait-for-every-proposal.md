@@ -36,9 +36,10 @@ every take, in order. With every command proposed at once (the planted fault bel
 one CPU, 10 runs of the by-count case), the takes were [174 126] in 6 runs, [199 101] in
 1, [256 44] in 1 and [1 256 43] in 2. In the 7 runs that started with neither 1 nor
 256, the first take held most of the proposals, the second fell short of 256, and the
-test failed. So
-the largest take of 174 in the failed runs was the first take, not the one after the
-hold. `TestATakeWithARefusedProposal` already avoided this: it proposes one command,
+test failed. So in those runs the largest take, 174, was the first take, not the one
+after the hold. On a2cf5fc and on CI only the largest take was logged (174, and 185), so
+that it was the first take there is inferred, from the same mechanism and the same
+number, not observed. `TestATakeWithARefusedProposal` already avoided this: it proposes one command,
 waits for the held sync, and only then proposes the rest.
 
 ### The change
@@ -46,8 +47,10 @@ waits for the held sync, and only then proposes the rest.
 - `whileHeld` proposes the first command alone, waits until a sync is held, and only
   then starts the others. It then waits until each of those goroutines is about to
   propose, and gives them the same 300 ms to arrive before it releases the sync (f0d17de).
-- `TestATakeWithARefusedProposal` also waits for its goroutines before its 300 ms. That
-  was added so the two set-ups match, not for a failure seen in that test.
+- `TestATakeWithARefusedProposal` also waits for its goroutines before its 300 ms, counted
+  at the same point as in `whileHeld` (after the context is made, just before
+  `Propose`). That was added so the two set-ups match, not for a failure seen in that
+  test. (6526c66's message gives the first guess at the cause, which f0d17de replaced.)
 - `TestATakeIsBounded` logs every take, in order, beside the largest.
 - No check is changed: each test asserts what it did before, with the same bounds and
   sizes.
@@ -66,16 +69,23 @@ waits for the held sync, and only then proposes the rest.
   (`all-proposed-at-once`) brings back proposing every command at once, and each of its
   runs is 20 runs of `TestATakeIsBounded` pinned to one CPU. With it, 7 of 10 one-CPU
   runs of the by-count case failed (above), so each run of 20 is expected to fail while
-  the fault is planted (the fault's own results are in the pull request). The unplanted
+  the fault is planted (anticipated, not yet encountered: the fault's own results will
+  be in the pull request). The unplanted
   code must pass the same 20 runs first.
 
 ### Not checked
 
 - A goroutine delayed between its count and its arrival at the replica's channel by
   more than the 300 ms would miss the release. That step is a few calls (`Propose`'s
-  two clock reads, a channel made, the send), but on CI this same step logged gaps of up
-  to 582 ms between two ticks, so a stall that long there is possible. What each test
-  can tolerate differs: the by-count case needs 256 of the 299 that wait, so 43 may be
-  late; the follower test needs a take of 3 of 7, so 4 may be; and
-  `TestATakeWithARefusedProposal` needs all 15 that wait in one take, so a single late
-  goroutine fails it. A failure of that kind is anticipated, not yet encountered.
+  two clock reads, a proposal and a channel made, the send). In the same CI step,
+  `cmd/assignd`'s leader-killed test logged gaps of up to 582 ms between two ticks, for
+  a cause the log does not show (the raftnode tests' own reported gaps there are their
+  holds of the sync), so a stall that long on CI is possible. What each test can
+  tolerate differs: the by-count case needs 256 of the 299 that wait, so 43 may be
+  late; the follower test needs a take of 3 of 7, so 4 may be;
+  `TestProposalsWaitingTogetherShareASync` and `TestATakeGoesToEachFollowerInOneAppend`
+  allow at most 16 syncs or append messages, so a few late goroutines, each taken
+  alone, may be; and `TestATakeWithARefusedProposal` needs all 15 that wait in one take,
+  so a single late goroutine fails it. A failure of that kind is anticipated, not yet
+  encountered. The one-CPU runs covered the three single-replica tests only; the two
+  tests with three replicas ran only in the package runs and on CI.
