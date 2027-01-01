@@ -121,8 +121,9 @@ others by tests that do not replay a run exactly.
   kills change the leader or the term, but a restarted follower can start an election
   too, so that run shows a change, not that killing the leader caused it.
 - **Batching inferred, not recorded.** The ten failover runs do not record whether the
-  replicas ran batched; the failure test's own check makes that follow from a passing
-  run ([#81](https://github.com/suryatejb/geodispatch/issues/81)).
+  replicas ran batched. The failure test's own check makes that follow from a passing run
+  for every replica whose check ran, which is not known for the replica that was never
+  stopped, as it never reports ([#81](https://github.com/suryatejb/geodispatch/issues/81)).
 - **Local only.** Every replica ran on one machine. The faulty transport stands in for
   a network inside a test process; the `assignd` runs use gRPC over 127.0.0.1. Nothing
   here measures a real network, clock drift, or a disk that lies about a sync.

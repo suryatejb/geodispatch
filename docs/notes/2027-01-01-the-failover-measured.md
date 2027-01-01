@@ -92,7 +92,7 @@ flag and raftnode's start line say batched. The start line is checked only for a
 replica whose output has it (`assignd: id=`). A run with such a replica that was not
 batched would have failed, and all 10 passed. Every replica in the failure test stops
 through that check, but it is known to have run only for the replicas that reported: the
-third replica never reports, and if its stop-time check did not run, its batch check did
+replica that was never stopped never reports, and if its stop-time check did not run, its batch check did
 not either. So the replicas that reported ran batched: inferred from the test's code, not
 recorded.
 
