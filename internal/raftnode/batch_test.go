@@ -143,13 +143,11 @@ func oneReplica(t *testing.T, noBatch bool) (*Node, *heldFS) {
 
 // whileHeld proposes cmds, each from its own goroutine, while the log sync of the
 // replica that takes them is held. The first is proposed alone, and the others only once
-// its take waits in the held sync, so that every other one waits to be taken after it.
-// The sync is released once each of those goroutines is about to propose and they have
-// then had time to arrive (the sleep), and whileHeld returns once every proposal is
-// answered, with each answer, in cmds' order, and how many log syncs were made after the
-// release. Before, all were proposed at once, with only the sleep: on a busy machine the
-// first take could hold many of them, and a test that needed the rest to fill a take
-// could not (on CI, under the race detector, a take of 185 where 256 were needed).
+// its take waits in the held sync, so that every other one waits to be taken after it
+// (proposed together, the first take could hold many of them). The sync is released once
+// each of those goroutines is about to propose and they have then had time to arrive
+// (the sleep), and whileHeld returns once every proposal is answered, with each answer,
+// in cmds' order, and how many log syncs were made after the release.
 func whileHeld(t *testing.T, node *Node, fs *heldFS, cmds []assign.Command) ([]assign.Result, int64) {
 	t.Helper()
 	release := fs.holdSyncs(t)
@@ -248,12 +246,17 @@ func TestATakeIsBounded(t *testing.T) {
 				t.Fatalf("the first proposal: %v, %v", res.Code, err)
 			}
 			var mu sync.Mutex
+			var takes []int
 			largest := 0
-			watchTakes(t, func(_ bool, taken int) { mu.Lock(); largest = max(largest, taken); mu.Unlock() })
+			watchTakes(t, func(_ bool, taken int) {
+				mu.Lock()
+				takes, largest = append(takes, taken), max(largest, taken)
+				mu.Unlock()
+			})
 			whileHeld(t, node, fs, tc.cmds)
 			mu.Lock()
 			defer mu.Unlock()
-			t.Logf("%d proposals: the largest take held %d", len(tc.cmds), largest)
+			t.Logf("%d proposals: the largest take held %d; the takes, in order: %v", len(tc.cmds), largest, takes)
 			switch {
 			case largest > tc.bound:
 				t.Fatalf("a take held %d proposals, over the bound of %d", largest, tc.bound)
