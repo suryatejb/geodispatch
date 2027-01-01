@@ -178,6 +178,7 @@ class Summary(unittest.TestCase):
         self.assertEqual(m["ok_assigns_per_sec"], 500)
         self.assertEqual(m["snapshots"], 2)
         self.assertIs(s["target"], True)
+        self.assertIsNone(s["target_why"])
         # The per-run parts of the notes (the leader, the flags) are left out.
         self.assertEqual(s["machine"], "replicas on CPUs 0-1 2-3 4-5; replica data directories on ext4 (findmnt); 16 CPUs")
         self.assertEqual(s["highest_rate"], {"on": 2000, "off": 2000})
@@ -212,6 +213,11 @@ class Summary(unittest.TestCase):
         self.assertEqual(s["stopped_at"]["on"], (250, "the runs come from more than one commit"))
         md = p1.markdown(s)
         self.assertIn("| batch-on-250 | not reported: the runs come from more than one commit |", md)
+        # summary.json does not keep them either, but says they were left out.
+        self.assertFalse(any("counted_runs" in v for v in s["settings"].values()))
+        self.assertTrue(all(v["counted_runs_left_out"] for v in s["settings"].values()))
+        self.assertEqual(s["target_why"], "the runs come from more than one commit")
+        self.assertIn("not reported: the runs come from more than one commit\n", md)
         # Their counted runs are not listed beside each other, and the summary says why.
         self.assertIn("Counted runs of settings not reported: not listed, because the runs come from more than one "
                       "commit or machine set-up", md)
@@ -233,6 +239,8 @@ class Summary(unittest.TestCase):
         self.assertEqual(s["stopped_at"]["on"], (250, "the runs come from more than one machine set-up"))
         md = p1.markdown(s)
         self.assertIn("| batch-on-250 | not reported: the runs come from more than one machine set-up |", md)
+        self.assertFalse(any("counted_runs" in v for v in s["settings"].values()))
+        self.assertTrue(all(v["counted_runs_left_out"] for v in s["settings"].values()))
         self.assertIn("Counted runs of settings not reported: not listed, because the runs come from more than one "
                       "commit or machine set-up", md)
         self.assertNotIn("counted; the setting is not reported", md)
@@ -279,6 +287,9 @@ class Summary(unittest.TestCase):
         self.assertEqual(s["settings"]["batch-on-500"]["runs"][0]["assign_p99_upper_ms"], 500.0)
         self.assertEqual(s["highest_rate"]["on"], 250)
         self.assertIs(s["target"], False)
+        self.assertEqual(s["target_why"], "run 1's assign p99 was only a lower bound, with no upper bound under 500 ms")
+        self.assertIn("): not met: run 1's assign p99 was only a lower bound, with no upper bound under 500 ms\n",
+                      p1.markdown(s))
 
     def test_values_past_the_histogram_mark_only_a_reading_at_its_top(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -401,7 +412,9 @@ class Summary(unittest.TestCase):
             runs = self.all_runs()
             runs[("batch-on-500", 3)] = run("batch-on-500", 3, ok_per_sec=490)
             self.write(tmp, runs)
-            self.assertIs(p1.summarize(tmp)["target"], False)
+            s = p1.summarize(tmp)
+        self.assertIs(s["target"], False)
+        self.assertEqual(s["target_why"], "run 3 answered 490.0 assigns/s OK, under 99% of 500")
 
     def test_a_setting_with_a_run_that_does_not_count_is_not_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -484,7 +497,8 @@ class Summary(unittest.TestCase):
             self.write(tmp, runs)
             s = p1.summarize(tmp)
         self.assertIs(s["target"], False)
-        self.assertIn("and its assign p99 under 500 ms): not met", p1.markdown(s))
+        self.assertIn("and its assign p99 under 500 ms): not met: run 3's assign p99 was not under 500 ms\n",
+                      p1.markdown(s))
 
     def test_a_run_without_a_p99_is_not_under_the_limit(self):
         self.assertTrue(p1.over_latency_limit({"assign_p99_ms": None}))

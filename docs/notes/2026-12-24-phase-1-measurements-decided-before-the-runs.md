@@ -135,7 +135,7 @@ at or under the p99.9: it bounds the true p99 from above. Otherwise the p99 is n
 to be under the limit, even if the lower bound is under it. The counted runs of a setting that is not reported are listed
 with their p50 and p99 too, unless the runs come from more than one commit or machine
 set-up: their numbers can't be read together, and the summary says why it does not list
-them. A setting not reported because the runs come from more than one commit or machine
+them; `summary.json` then leaves them out too, marking each setting's as left out. A setting not reported because the runs come from more than one commit or machine
 set-up says so, in its row and where the highest rate stops.
 
 ## What is reported
@@ -183,7 +183,9 @@ until the generator's last read, after its drain and the rides' completes.
 The target is met if, with batching on at 500 assigns per second, every one of the three
 runs has at least 99% of them answered OK in the window (495 a second), and its assign
 p99 under the latency limit. The AI tool added the latency limit to the target too, so
-that the target and the throughput figure keep to the same bound. Batching off is
+that the target and the throughput figure keep to the same bound. When the target is not
+met, the summary says why: each run that misses it, by its number, and how; when it is not
+reported, the setting's reason. Batching off is
 compared at each rate, by the same figures; there is no pass or fail for the comparison.
 The target and the highest rate are separate rules: the target can be met while a lower
 rate did not count (the highest rate is then "none of the rates" or lower), and the

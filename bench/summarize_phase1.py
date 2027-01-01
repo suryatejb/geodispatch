@@ -258,6 +258,12 @@ def summarize(results):
     # Runs from more than one commit or machine set-up can't be read together: the list of
     # counted runs of settings not reported leaves them out, and says so.
     out["mixed"] = len(commits) > 1 or len(machines) > 1
+    if out["mixed"]:
+        # Nor does summary.json keep them, as a reader could not tell which commit or
+        # machine set-up each came from.
+        for v in out["settings"].values():
+            if v.pop("counted_runs", None):
+                v["counted_runs_left_out"] = True
     out["commits"] = sorted(commits)
     # The highest rate at which every run counts and has its assign p99 under the latency
     # limit, at that rate and at every lower one; and what stopped it at the next rate up.
@@ -285,6 +291,7 @@ def summarize(results):
     target = out["settings"][f"batch-on-{TARGET_RATE}"]
     out["target"] = None if not target["reported"] else all(
         r["ok_assigns_per_sec"] >= TARGET_SHARE * TARGET_RATE and not over_latency_limit(r) for r in target["runs"])
+    out["target_why"] = target_why(target)
     out["latency_p99_limit_ms"] = LATENCY_P99_LIMIT_MS
     # How many snapshots the counted runs took, as they took them, and the settings with a
     # run that took none (and so gave no snapshot time).
@@ -313,6 +320,23 @@ def not_counted_latency(a):
     if pre:
         parts.append("so these are lower bounds" if p50 and p99 else "so the marked one is a lower bound")
     return text + (f" ({', '.join(parts)})" if parts else "")
+
+
+def target_why(target):
+    """Why the target is not met or not reported, or None when it is met: the setting's
+    reason when it is not reported, else each run that misses it, by its number, and how."""
+    if not target["reported"]:
+        return target["why"]
+    numbers = [c["run"] for c in target.get("counted_runs", [])] or range(1, len(target["runs"]) + 1)
+    why = []
+    for n, r in zip(numbers, target["runs"]):
+        if r["ok_assigns_per_sec"] < TARGET_SHARE * TARGET_RATE:
+            why.append(f"run {n} answered {r['ok_assigns_per_sec']:.1f} assigns/s OK, under {TARGET_SHARE:.0%} of {TARGET_RATE}")
+        if r.get("assign_p99_ms") is None or r["assign_p99_ms"] >= LATENCY_P99_LIMIT_MS:
+            why.append(f"run {n}'s assign p99 was not under {LATENCY_P99_LIMIT_MS} ms")
+        elif over_latency_limit(r):
+            why.append(f"run {n}'s assign p99 was only a lower bound, with no upper bound under {LATENCY_P99_LIMIT_MS} ms")
+    return "; ".join(why) or None
 
 
 def over_latency_limit(r):
@@ -429,13 +453,14 @@ def markdown(s):
         lines += ["", f"Highest rate at which every run counts and has its assign p99 under {s['latency_p99_limit_ms']} ms, batching {mode}: {throughput(s, mode)}"]
     lines += ["", f"Target ({TARGET_RATE} assigns/s, batching on, every run at least {TARGET_SHARE:.0%} of it answered OK "
               f"and its assign p99 under {s['latency_p99_limit_ms']} ms): "
-              + {True: "met", False: "not met", None: "not reported"}[s["target"]], ""]
+              + {True: "met", False: "not met", None: "not reported"}[s["target"]]
+              + (f": {s['target_why']}" if s.get("target_why") else ""), ""]
     if s["problems"]:
         lines += ["Problems (runs that did not count, and why settings are not reported):", ""] + [f"- {p}" for p in s["problems"]] + [""]
     kept = [f"- {name} run {r['run']}: assign p50 / p99 {ms(r, 'assign_p50_ms')} / {ms(r, 'assign_p99_ms')} ms, "
             "counted; the setting is not reported" for name, v in s["settings"].items() if not v["reported"]
             for r in v.get("counted_runs", [])]
-    if kept and s.get("mixed"):
+    if s.get("mixed") and any(v.get("counted_runs_left_out") for v in s["settings"].values()):
         lines += ["Counted runs of settings not reported: not listed, because the runs come from more than one commit "
                   "or machine set-up (see the problems), so their numbers can't be read together.", ""]
     elif kept:
