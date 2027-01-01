@@ -10,6 +10,12 @@ Later: the test clusters' ticks changed, to withstand the worst stall seen on CI
 ([the test clusters' timing](2026-12-24-the-test-clusters-timing-and-the-stalls-on-ci.md)):
 30 ms for the tests not about elections, 200 ms for those about elections, which keep
 the 10 ticks. The times at the 10 ms test tick below are as they were before.
+The same holds for the two `cmd/assignd` tests about elections that #21 added (the
+failure test and `TestStepDownIsLogged`): when #21 took in that change, they moved to the
+timing of `internal/raftnode`'s tests about elections, the production 10 ticks at
+`electionTestTick` (250 ms now), so the table's row and the bullet under "Not fixed"
+about them describe their 20 ms tick before
+([the failure test's notes](2026-12-23-the-phase-1-failure-test.md)).
 
 ### Why
 

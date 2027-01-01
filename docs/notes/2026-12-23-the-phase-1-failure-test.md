@@ -240,7 +240,7 @@ slowest seen on CI (203 ms needs 406 ms), and two of CI's samples, 167 and 203 m
 from this test's own replicas. So this test, and `TestStepDownIsLogged`, can see an
 unplanned election on CI, which fails the run; the
 [election timeout's notes](2026-12-24-the-election-timeout.md) list them, and issue #42
-tracks it.
+tracks it. That was so until this branch took in the stall fix, in the next section.
 
 ### After merging the stall fix (#49)
 
