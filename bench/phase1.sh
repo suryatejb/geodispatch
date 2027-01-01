@@ -9,7 +9,7 @@
 # of their own, which nothing copies into the repo, and a whole call never reuses them. A
 # call without prefixes stages its runs in the records folder, copies them into
 # bench/results/phase1 at the end, to be committed as they are, and writes the summary
-# there, with a list of every whole call's attempt, at every commit (attempts.md).
+# there, with a list of the attempts, one line per commit (attempts.md).
 #
 # Every run is made at most once per commit in its folder (once as a trial, once in the
 # records, which only a whole call makes), never again. Before it starts, the script writes
@@ -25,11 +25,11 @@
 # slow drift of the machine spreads over all settings alike. Measurements come only from
 # main: the script refuses a HEAD that origin/main does not contain (fetch first if main
 # moved), and holds a lock so that no second call runs beside it. Before each run, it
-# stops if the tree is not clean (untracked files included) or HEAD moved, or if less than
-# 3 GB of memory is available, and it logs the load average; after it, it stops if the
-# result was built from another commit. It refuses the Go variables that change a build or
-# a run (GOWORK, GOEXPERIMENT, CGO_ENABLED, GODEBUG, GOMAXPROCS, GOGC, GOMEMLIMIT), and
-# the runs build with GOWORK=off. A signal to it (INT, TERM or HUP) stops the run in
+# stops if the tree is not clean (see clean), HEAD moved, the Go set-up changed (see
+# gocheck), or less than 3 GB of memory is available, and it logs the load average; after
+# it, it stops if the result was built from another commit. It refuses the Go variables
+# that change a build or a run, set in the environment (GOWORK, GOEXPERIMENT,
+# CGO_ENABLED, GODEBUG, GOMAXPROCS, GOGC, GOMEMLIMIT), and the runs build with GOWORK=off. A signal to it (INT, TERM or HUP) stops the run in
 # progress and every run after it. A whole call fails if its runs count but the summary
 # finds a problem. Nothing it writes names a local path. Only 127.0.0.1 is used.
 set -euo pipefail
@@ -40,15 +40,26 @@ cd "$root"
 # A result must name the clean commit it came from, and Go builds every .go file in a
 # package's folder: so no uncommitted or untracked file (even one a local setting hides
 # from git status), no ignored Go source or module file, and no tracked file marked
-# assume-unchanged or skip-worktree.
+# assume-unchanged or skip-worktree. Each listing is read whole (git itself picks the Go
+# files), never cut short by grep -q in a pipe, where git, killed by SIGPIPE, would turn
+# a listing with a match into "clean" under pipefail; and a git that fails means not
+# clean. The ignored check also refuses Go files no build includes (_test.go files,
+# testdata): it errs on the side of refusing. why says what it found.
+why=""
 clean() {
-  [ -z "$(git status --porcelain --untracked-files=all)" ] &&
-    ! git ls-files --others --ignored --exclude-standard | grep -qE '(^|/)(go\.(mod|sum|work|work\.sum)|[^/]*\.go)$' &&
-    ! git ls-files -v | grep -qE '^([a-z]|S) '
+  local out
+  out="$(git status --porcelain --untracked-files=all)" || { why="git status failed"; return 1; }
+  [ -z "$out" ] || { why="git status shows: $(head -3 <<< "$out" | paste -sd' ' -)"; return 1; }
+  out="$(git ls-files --others --ignored --exclude-standard -- ':(glob)**/*.go' ':(glob)**/go.mod' \
+    ':(glob)**/go.sum' ':(glob)**/go.work' ':(glob)**/go.work.sum')" || { why="git ls-files failed"; return 1; }
+  [ -z "$out" ] || { why="ignored Go files: $(head -3 <<< "$out" | paste -sd' ' -)"; return 1; }
+  out="$(git ls-files -v)" || { why="git ls-files -v failed"; return 1; }
+  out="$(grep -E '^([a-z]|S) ' <<< "$out" || true)"
+  [ -z "$out" ] || { why="files marked assume-unchanged or skip-worktree: $(head -3 <<< "$out" | cut -c3- | paste -sd' ' -)"; return 1; }
 }
 head="$(git rev-parse HEAD)"
 if ! clean; then
-  echo "phase1.sh: the tree is not clean (commit or remove what git status shows)" >&2
+  echo "phase1.sh: the tree is not clean ($why)" >&2
   exit 1
 fi
 if ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
@@ -69,25 +80,40 @@ for v in GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT; do
     exit 1
   fi
 done
-# The Go set-up, wherever it was made (the environment or go env -w): build flags in
-# GOFLAGS but -buildvcs, and a GOEXPERIMENT, CGO_ENABLED, GOAMD64, GOARCH or GOOS other
-# than Go's default, are refused. The Go version and these settings are recorded with the
-# attempt (go-setup), and a later call at the same commit must have the same.
-goflags="$(go env GOFLAGS 2>/dev/null || true)"
-for f in $goflags; do
-  case "$f" in
-    -buildvcs|-buildvcs=true|-buildvcs=false) ;;
-    *) echo "phase1.sh: GOFLAGS has $f; a measurement builds without it (unset GOFLAGS)" >&2; exit 1 ;;
-  esac
-done
-changed="$(GOWORK=off go env -changed 2>/dev/null || true)"
-for v in GOEXPERIMENT CGO_ENABLED GOAMD64 GOARCH GOOS; do
-  if grep -q "^$v=" <<< "$changed"; then
-    echo "phase1.sh: $v is not Go's default ($(grep "^$v=" <<< "$changed")); a measurement builds with the default" >&2
-    exit 1
-  fi
-done
-gosetup="$(go version 2>/dev/null || echo 'go: not found'); $(GOWORK=off go env GOFLAGS GOTOOLCHAIN GOEXPERIMENT CGO_ENABLED GOAMD64 GOOS GOARCH 2>/dev/null | paste -sd' ' -)"
+# The Go set-up, wherever it was made (the environment or go env -w): any word in GOFLAGS
+# but -buildvcs or -buildvcs=true (-buildvcs=false would leave the results without the
+# commit they were built from, so no run could count), and a GOEXPERIMENT, CGO_ENABLED,
+# GOAMD64, GOARCH or GOOS other than Go's default, are refused, and so is a go that
+# fails to answer. gocheck sets gosetup, the Go version and those settings. It runs here
+# and again before every run, since each run builds afresh: the set-up must stay the one
+# the call started with, and the one recorded with the attempt (go-setup), which a later
+# call at the same commit must have too. Not refused: CC and the other CGO_ variables,
+# and a GOTOOLCHAIN (recorded, so a change between calls is refused).
+gosetup=""
+gocheck() {
+  local goflags changed f v words version settings
+  goflags="$(go env GOFLAGS)" || { echo "phase1.sh: go env GOFLAGS failed; stopping" >&2; return 1; }
+  read -ra words <<< "$goflags"
+  for f in "${words[@]}"; do
+    case "$f" in
+      -buildvcs|-buildvcs=true) ;;
+      *) echo "phase1.sh: GOFLAGS has $f; a measurement builds without it (unset GOFLAGS, or go env -u GOFLAGS)" >&2; return 1 ;;
+    esac
+  done
+  changed="$(GOWORK=off go env -changed)" || { echo "phase1.sh: go env -changed failed; stopping" >&2; return 1; }
+  for v in GOEXPERIMENT CGO_ENABLED GOAMD64 GOARCH GOOS; do
+    if grep -q "^$v=" <<< "$changed"; then
+      echo "phase1.sh: $v is not Go's default ($(grep "^$v=" <<< "$changed")); a measurement builds with the default" >&2
+      return 1
+    fi
+  done
+  version="$(go version)" || { echo "phase1.sh: go version failed; stopping" >&2; return 1; }
+  settings="$(GOWORK=off go env GOFLAGS GOTOOLCHAIN GOEXPERIMENT CGO_ENABLED GOAMD64 GOOS GOARCH)" ||
+    { echo "phase1.sh: go env failed; stopping" >&2; return 1; }
+  gosetup="$version; $(paste -sd' ' - <<< "$settings")"
+}
+gocheck || exit 1
+gosetup_start="$gosetup"
 # A call with PHASE1_EVIDENCE is the tests', not a measurement: it says so in its list of
 # attempts, which covers only the folder it used, and in its summary.
 if [ -n "${PHASE1_EVIDENCE:-}" ]; then
@@ -117,8 +143,12 @@ if ! flock -n 9; then
   echo "phase1.sh: another call is running; stopping" >&2
   exit 1
 fi
+if [ -e "$results/attempt-started" ] && [ ! -f "$results/go-setup" ]; then
+  echo "phase1.sh: this commit's attempt has no go-setup recorded, so its Go set-up can't be compared; stopping (a new commit on main starts a new attempt)" >&2
+  exit 1
+fi
 if [ -f "$results/go-setup" ] && [ "$(cat "$results/go-setup")" != "$gosetup" ]; then
-  echo "phase1.sh: the Go set-up is not the one this attempt started with: $(cat "$results/go-setup"), now $gosetup; stopping" >&2
+  echo "phase1.sh: the Go set-up is not the one this attempt started with: $(cat "$results/go-setup"), now $gosetup; stopping (restore it, or a new commit on main starts a new attempt)" >&2
   exit 1
 fi
 # A signal stops the run in progress (tools/assigntest.sh, sent TERM, stops its replicas
@@ -164,7 +194,12 @@ for run in $(seq "$runs"); do
       continue
     fi
     if ! clean; then
-      echo "phase1.sh: the tree changed during the runs: it is not clean; stopping" >&2
+      echo "phase1.sh: the tree changed during the runs: it is not clean ($why); stopping" >&2
+      exit 1
+    fi
+    gocheck || exit 1
+    if [ "$gosetup" != "$gosetup_start" ]; then
+      echo "phase1.sh: the Go set-up changed during the runs: $gosetup_start, now $gosetup; stopping" >&2
       exit 1
     fi
     if [ "$(git rev-parse HEAD)" != "$head" ]; then
@@ -181,10 +216,11 @@ for run in $(seq "$runs"); do
     logname="${evidence#"$base"/}/$name-run$run.out"
     echo "phase1.sh: $name run $run ($(date -u +%H:%M:%S), load average $(cut -d' ' -f1-3 /proc/loadavg)): assignd $server_flags; assignload $loadgen_flags -seed $run" | tee "$log"
     if [ ! -e "$results/attempt-started" ]; then
+      # attempt-started last: an attempt with a start always has the other two.
       mkdir -p "$results"
-      date -u +%Y-%m-%dT%H:%M:%SZ > "$results/attempt-started"
       echo "$gosetup" > "$results/go-setup"
       echo "$folder" > "$results/evidence-folder"
+      date -u +%Y-%m-%dT%H:%M:%SZ > "$results/attempt-started"
     fi
     mkdir -p "$results/$name"
     echo "started; did not finish" > "$status_file"

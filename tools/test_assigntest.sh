@@ -97,9 +97,9 @@ verdict() { # verdict <case> <status of the check> <name>
 }
 
 s=$(run good)
-[ "$s" = 0 ] && [ -f "$work/ev/assignload-good-replica3.log" ] &&
+[ "$s" = 0 ] && [ -f "$work/ev/assignload-good-replica3.log" ] && grep -q '^result: ' "$work/good.txt" &&
   grep -q 'replica data directories on ext4 (findmnt); kernel [^,]*, .*, [0-9]* CPUs, [0-9.]* GiB of memory; leader: replica 1;' "$work/ev/assignload-good.json"
-verdict "a good run exits 0, saves every replica's log, and records the data's file system, the machine and the leader" $? good
+verdict "a good run exits 0, shows the generator's result line, saves every replica's log, and records the data's file system, the machine and the leader" $? good
 
 s=$(run invalid FAKE_LOADGEN_EXIT=3)
 [ "$s" = 3 ]

@@ -9,15 +9,18 @@
 #
 # Needs git and python3. Exits 1 if any case fails.
 set -uo pipefail
-# Nothing from the caller's shell reaches a case: not the script's hooks (a case without
-# PHASE1_EVIDENCE must find no evidence folder), nor the Go settings it refuses or
-# records, nor the fakes' switches.
+# These do not reach a case from the caller's shell: the script's hooks (a case without
+# PHASE1_EVIDENCE must find no evidence folder), the Go settings it refuses or records,
+# the caller's go env file (GOENV is an empty file of the tests' own), and the fakes'
+# switches. The rest of the caller's environment (PATH, HOME and GOTOOLCHAIN among it)
+# does.
 unset PHASE1_EVIDENCE PHASE1_MEMINFO GOFLAGS GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT GOAMD64 GOARCH GOOS
 for v in "${!FAKE_@}"; do unset "$v"; done
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+: > "$work/go.env" && export GOENV="$work/go.env"
 git clone -q "$repo" "$work/repo" || exit 1
 cd "$work/repo" || exit 1
 git checkout -q "$(git -C "$repo" rev-parse HEAD)" && git switch -q -c test || exit 1
@@ -30,7 +33,8 @@ cat > tools/assigntest.sh <<'FAKE'
 # one, one whose script fails after its result, one built from another commit, and one
 # that leaves a stray file in the tree, and one that commits in it, one that says it ran
 # on another machine, and one that sleeps (its PID in FAKE_PIDFILE); FAKE_KILL_RUNNER
-# kills bench/phase1.sh itself.
+# kills bench/phase1.sh itself. FAKE_GOENV_W changes the Go set-up (go env -w, in GOENV)
+# during a run.
 if [ -n "${FAKE_KILL_RUNNER:-}" ] && [[ "$1" == "phase1-$FAKE_KILL_RUNNER-"* ]]; then
   kill -9 "$PPID"
   exit 1
@@ -63,6 +67,8 @@ if picked("FAKE_DIRTY"):
 if picked("FAKE_COMMIT_DURING"):
     subprocess.run(["git", "-C", root, "-c", "user.email=test@example.invalid", "-c", "user.name=test",
                     "commit", "-q", "--allow-empty", "-m", "during"], check=True)
+if picked("FAKE_GOENV_W"):
+    subprocess.run(["go", "env", "-w", "GOFLAGS=-buildvcs=true"], check=True)
 if picked("FAKE_OTHER_COMMIT"):
     c = "f" * 40
 valid = not picked("FAKE_INVALID")
@@ -158,7 +164,7 @@ a=bench/results/phase1/attempts.md
   grep -q "^| ${fake:0:12} | [0-9T:Z-]* | 24 of 24 | met |$" "$a" &&
   grep -q "^| $(git rev-parse HEAD | cut -c1-12) (reported here) | [0-9T:Z-]* | 24 of 24 | met |$" "$a" &&
   [ "$(grep -n "^| ${fake:0:12} " "$a" | cut -d: -f1)" -lt "$(grep -n "(reported here)" "$a" | cut -d: -f1)" ]
-verdict "every whole call's attempt, at every commit, is listed in the order they started, the reported one marked" $? whole-2
+verdict "every attempt, one line per commit, is listed in the order they started, the reported one marked" $? whole-2
 git checkout -q -- . && git clean -qfd bench/results && git reset -q --hard "$fake" && git update-ref refs/remotes/origin/main "$fake"
 
 ev="$work/ev-whole-cut"
@@ -322,12 +328,29 @@ done
 verdict "each Go variable that changes the build or the run is refused" $? goenv
 
 ev="$work/ev-goflags"
-# A build flag in GOFLAGS, and a Go setting other than the default (from the environment
-# here; go env -w gives the same to go env), are refused.
-s=$(GOFLAGS=-race run goflags batch-on-250) && s2=$(GOAMD64=v3 run goamd64 batch-on-250)
+# A build flag in GOFLAGS (from the environment, or from go env -w, in a go env file of
+# its own), -buildvcs=false (no commit in the results), and a Go setting other than the
+# default, are refused; so is a go whose go env -changed fails (a wrapper first on PATH).
+printf 'GOFLAGS=-race\n' > "$work/go.env-race"
+mkdir -p "$work/gofail" && printf '#!/usr/bin/env bash\n[ "$1 $2" = "env -changed" ] && exit 1\nexec %s "$@"\n' "$(command -v go)" > "$work/gofail/go" &&
+  chmod +x "$work/gofail/go"
+s=$(GOFLAGS=-race run goflags batch-on-250) && s2=$(GOAMD64=v3 run goamd64 batch-on-250) &&
+  s3=$(GOENV="$work/go.env-race" run goenvfile batch-on-250) && s4=$(GOFLAGS=-buildvcs=false run novcs batch-on-250) &&
+  s5=$(PATH="$work/gofail:$PATH" run gofail batch-on-250)
 [ "$s" = 1 ] && grep -q 'GOFLAGS has -race' "$work/goflags.txt" && [ "$(ran goflags)" = 0 ] &&
-  [ "$s2" = 1 ] && grep -q "GOAMD64 is not Go's default" "$work/goamd64.txt" && [ "$(ran goamd64)" = 0 ]
+  [ "$s2" = 1 ] && grep -q "GOAMD64 is not Go's default" "$work/goamd64.txt" && [ "$(ran goamd64)" = 0 ] &&
+  [ "$s3" = 1 ] && grep -q 'GOFLAGS has -race' "$work/goenvfile.txt" && [ "$(ran goenvfile)" = 0 ] &&
+  [ "$s4" = 1 ] && grep -q 'GOFLAGS has -buildvcs=false' "$work/novcs.txt" && [ "$(ran novcs)" = 0 ] &&
+  [ "$s5" = 1 ] && grep -q 'go env -changed failed' "$work/gofail.txt" && [ "$(ran gofail)" = 0 ] && [ ! -e "$ev/phase1-trials" ]
 verdict "a build flag in GOFLAGS, or a Go setting other than the default, is refused" $? goflags
+
+ev="$work/ev-gochange"
+# The Go set-up changed during the runs (go env -w, by the fake, in its first run): the
+# next run is not made.
+: > "$work/go.env-change"
+s=$(GOENV="$work/go.env-change" FAKE_GOENV_W=batch-on-250 run gochange batch-on)
+[ "$s" = 1 ] && grep -q 'the Go set-up changed during the runs' "$work/gochange.txt" && [ "$(ran gochange)" = 1 ]
+verdict "a Go set-up that changes during the runs stops them" $? gochange
 
 ev="$work/ev-gosetup"
 # A later call at the same commit with another Go set-up (GOFLAGS differs here) is refused.
@@ -354,9 +377,20 @@ rm -f cmd/assignd/stray_ignored.go && sed -i '/^stray_ignored.go$/d' .git/info/e
 echo "changed" >> README.md && git update-index --assume-unchanged README.md
 s2=$(run unchanged batch-on-250)
 git update-index --no-assume-unchanged README.md && git checkout -q -- README.md
-[ "$s" = 1 ] && grep -q 'the tree is not clean' "$work/ignored.txt" && [ "$(ran ignored)" = 0 ] &&
-  [ "$s2" = 1 ] && grep -q 'the tree is not clean' "$work/unchanged.txt" && [ "$(ran unchanged)" = 0 ]
-verdict "an ignored Go file, or a tracked file marked assume-unchanged, is not clean" $? ignored
+echo "changed" >> README.md && git update-index --skip-worktree README.md
+s3=$(run skipped batch-on-250)
+git update-index --no-skip-worktree README.md && git checkout -q -- README.md
+# An ignored Go file listed before many other ignored files (over the 64 KiB a pipe
+# holds): a listing cut short must not pass for clean.
+printf 'a_ignored.go\nzz_ignored/\n' >> .git/info/exclude && touch a_ignored.go && mkdir zz_ignored &&
+  (cd zz_ignored && seq -f 'file-with-a-long-name-%05g' 6000 | xargs touch)
+s4=$(run biglist batch-on-250)
+rm -rf a_ignored.go zz_ignored && sed -i '/^a_ignored.go$/d; /^zz_ignored\/$/d' .git/info/exclude
+[ "$s" = 1 ] && grep -q 'the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.go)' "$work/ignored.txt" && [ "$(ran ignored)" = 0 ] &&
+  [ "$s2" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/unchanged.txt" && [ "$(ran unchanged)" = 0 ] &&
+  [ "$s3" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/skipped.txt" && [ "$(ran skipped)" = 0 ] &&
+  [ "$s4" = 1 ] && grep -q 'the tree is not clean (ignored Go files: a_ignored.go)' "$work/biglist.txt" && [ "$(ran biglist)" = 0 ]
+verdict "an ignored Go file, or a tracked file marked assume-unchanged or skip-worktree, is not clean" $? ignored
 
 ev="$work/ev-signal"
 # A signal to the runner during a run (the fake sleeps 60 s) stops that run at once, and

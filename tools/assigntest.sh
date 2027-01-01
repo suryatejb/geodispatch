@@ -62,15 +62,17 @@ mkdir -p "$GEODISPATCH_EVIDENCE"
 work="" shm="" pids=()
 cleanup() {
   local p
+  trap '' INT TERM HUP # a second signal must not cut the cleanup short
   for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
   for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
   rm -rf ${work:+"$work"} ${shm:+"$shm"}
 }
 trap cleanup EXIT
 # A signal ends the script through cleanup, which stops the replicas and the generator
-# (each under timeout, which passes the signal on). Bash runs a trap only once the
-# command in the foreground has ended, so every long step (the generator, the replicas)
-# runs in the background and is waited for.
+# (each under timeout, which passes the signal on). With a trap set, bash runs it only
+# once the command in the foreground has ended, so the generator and the replicas run in
+# the background and are waited for; the shorter steps (the builds, the checks) run in
+# the foreground, and a signal during one waits for it to end.
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP

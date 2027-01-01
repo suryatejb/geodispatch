@@ -31,33 +31,51 @@ runner's tests sets `PHASE1_EVIDENCE`.
   before its first run.
 - **The tests can't reach the real evidence folder.** They put a `cmd.exe` that answers
   nothing first on `PATH`, so a call that loses `PHASE1_EVIDENCE` (a planted fault, say)
-  stops at "not in WSL" rather than writing there, and they first unset the script's
-  hooks and the Go settings, whatever the caller's shell has.
+  stops at "not in WSL" rather than writing there. They first unset the script's hooks
+  and the Go settings, and give Go an empty settings file of their own (`GOENV`),
+  whatever the caller's shell has; the rest of the caller's environment (`PATH`, `HOME`
+  and `GOTOOLCHAIN` among it) does reach them.
 - **A clean tree.** A tree that is not clean now also includes an untracked file that a
   local setting hides from `git status`, an ignored Go source or module file, and a
-  tracked file marked assume-unchanged or skip-worktree.
+  tracked file marked assume-unchanged or skip-worktree. Each listing is read whole,
+  with git itself picking the Go files: an early exit of `grep -q` in a pipe would kill
+  git with SIGPIPE, which `!` under `pipefail` turns into "clean" (found in the second
+  review; a test with a long listing of ignored files checks it). A git that fails
+  means not clean. The refusal names what it found. The ignored check errs on the side
+  of refusing: it also refuses Go files no build includes (`_test.go` files, say).
 - **One Go set-up.** A call is refused if any of the Go variables that change a build or
   a run is set in the environment (`GOWORK`, `GOEXPERIMENT`, `CGO_ENABLED`, `GODEBUG`,
-  `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`); if `GOFLAGS` has a build flag but `-buildvcs`;
-  or if `go env` (which includes what `go env -w` set) gives a `GOEXPERIMENT`,
-  `CGO_ENABLED`, `GOAMD64`, `GOARCH` or `GOOS` other than Go's default. The runs build
-  with `GOWORK=off`. The Go version and those settings are recorded with the attempt
-  (`go-setup`, also in the summary), and a later call at the same commit with another
-  Go set-up is refused, so an attempt's runs share one.
+  `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`); if `GOFLAGS` has any word but `-buildvcs` or
+  `-buildvcs=true` (`-buildvcs=false` would leave the results without their commit, so
+  no run could count); if `go env` (which includes what `go env -w` set) gives a
+  `GOEXPERIMENT`, `CGO_ENABLED`, `GOAMD64`, `GOARCH` or `GOOS` other than Go's default;
+  or if `go` fails to answer. The runs build with `GOWORK=off`. The Go version and those
+  settings are recorded with the attempt (`go-setup`, also in the summary), before its
+  start time, so an attempt with a start always has them. The checks run again before
+  every run, since each run builds afresh, and the call stops if the set-up changed. A
+  later call at the same commit with another Go set-up is refused, and so is one whose
+  attempt has a start but no `go-setup`. So an attempt's runs share one set-up, as far
+  as these settings show. Not refused: `CC` and the other `CGO_` variables, and a
+  `GOTOOLCHAIN` set alone (it is recorded, so a change between calls is refused).
 - **A signal stops the runs.** Before, the runner had no trap. From how bash handles
   signals (inferred, not observed): TERM or HUP ended the runner at once and left the
   run in progress going; an INT sent to the runner alone made it wait for the run and
-  then go on to the next; Ctrl-C at a terminal ended both. Now the run is waited for in
+  then go on to the next. Ctrl-C at a terminal reached both scripts, but not the
+  replicas or the generator, which run under `timeout` in process groups of their own;
+  `tools/assigntest.sh`, waiting on its generator's pipeline, ended only once the
+  generator had, so both scripts ended then. Now the run is waited for in
   the background, and a signal sends TERM to `tools/assigntest.sh`, which stops its
   replicas and its generator as it exits. Before, a TERM ended `tools/assigntest.sh` at
   once and stopped its replicas, but not its generator, which it never listed among the
   processes to stop, so (inferred from the code) the generator went on for up to about
   281 s, aimed at replicas that were gone. What stops the generator now is that it runs
   in the background and is listed. `tools/assigntest.sh` also traps INT, TERM and HUP,
-  to exit through its cleanup with 128 plus the signal; for TERM that is what bash does
-  anyway. (The AI tool checked, in a small test of the same bash, that a script with an
-  EXIT trap and no TERM trap, killed with TERM during a pipeline in the foreground, runs
-  its EXIT trap at once and ends with 143.) The run in progress stays recorded as cut
+  to exit through its cleanup with 128 plus the signal. Without that trap, a TERM would
+  also end it through its cleanup (the AI tool checked, with GNU bash 5.2.21 in WSL,
+  that a script with an EXIT trap and no TERM trap, sent TERM during a pipeline in the
+  foreground, runs its EXIT trap at once and ends with 143). With it, a TERM during a
+  step in the foreground (a build or a check) waits for that step to end. The cleanup
+  ignores a second signal, so that it is not cut short. The run in progress stays recorded as cut
   off and does not count, and no later run starts. A signal ignored when the runner
   started (INT, for a background job of a script) can't be trapped; only TERM is tested.
   The generator's output now appears in the run's log when it ends, not as it runs.
@@ -83,12 +101,15 @@ came from this change's own review.
   hook do not count; too little memory and the lock each stop a call and leave no
   attempt; a whole call at a second commit lists both attempts, the second marked, and
   the list and the summary say they come from a folder set by `PHASE1_EVIDENCE`; each of
-  the seven Go variables set is refused, and so are `GOFLAGS=-race` and `GOAMD64=v3`; a
-  later call with another Go set-up is refused; an untracked Go file hidden from
-  `git status`, an ignored Go file and a file marked assume-unchanged each make the tree
-  not clean; a signal during a run stops it within seconds, the run stays cut off, and
+  the seven Go variables set is refused, and so are `GOFLAGS=-race` (from the
+  environment, and from `go env -w`'s file), `GOFLAGS=-buildvcs=false`, `GOAMD64=v3` and a
+  `go` whose `go env -changed` fails; a later call with another Go set-up is refused, and
+  a Go set-up changed during the runs stops them; an untracked Go file hidden from
+  `git status`, an ignored Go file (also listed before 6,000 other ignored files), and a
+  file marked assume-unchanged or skip-worktree each make the tree not clean; a signal during a run stops it within seconds, the run stays cut off, and
   no later run starts; a whole call whose runs each count, but one of which ran on
   another machine set-up, fails; the fake `tools/assigntest.sh` refuses to run without
   `GOWORK=off`; a relative evidence folder, from the repository's root, works.
 - `tools/test_assigntest.sh`: a TERM while the generator runs ends the script within
-  seconds with 143, and leaves no replica or generator running.
+  seconds with 143, and leaves no replica or generator running; a good run shows the
+  generator's `result:` line.
