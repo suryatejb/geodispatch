@@ -4,7 +4,9 @@
 # left no result or more than one, a result with a valid verdict that does not pass
 # tools/e2e_check.py, a run past its limit and a run stopped by a signal (each of which must
 # leave nothing running, and let the run script's own EXIT trap clean up), and a keep
-# directory that is not empty; and a fake run script is said to be one.
+# directory that is not empty, or a limit that is not a whole number; a watchdog that
+# outlived its script (killed by SIGKILL, so its trap never ran) must stop nothing; and a
+# fake run script is said to be one.
 # The real run is CI's e2e job. Needs git and python3. Exits 1 if any case fails.
 set -uo pipefail
 
@@ -92,6 +94,23 @@ HANG_PID="$work/hang2.pid" HANG_DIR="$work/hang2" E2E_TIMEOUT=300 OUTER=3 case_ 
 gone_ "the run stopped by a signal" "$work/hang2.pid" "$work/hang2"
 mkdir -p "$work/keep" && touch "$work/keep/old"
 E2E_KEEP="$work/keep" case_ "a keep directory that is not empty is refused" good 2 "is not empty"
+E2E_TIMEOUT=3s case_ "a limit that is not a whole number is refused" good 2 "not a whole number"
+# By its limit, the session number of a killed script's run may be another session's, so
+# the watchdog must then leave it alone: here the run's own fake shows that it did.
+mkdir -p "$work/tmp"
+HANG_PID="$work/hang3.pid" HANG_DIR="$work/hang3" FAKE=hang E2E_ASSIGNTEST="$work/fake.sh" E2E_TIMEOUT=2 TMPDIR="$work/tmp" \
+  bash tools/e2e_assign.sh > "$work/orphan.txt" 2>&1 & # bounded: it is killed after 1 s
+killed=$!
+sleep 1
+kill -KILL "$killed"
+sleep 3
+if [ -s "$work/hang3.pid" ] && kill -0 "$(cat "$work/hang3.pid")" 2> /dev/null; then
+  echo "ok: a watchdog that outlived its script stopped nothing"
+  kill "$(cat "$work/hang3.pid")"
+else
+  echo "FAILED: a watchdog that outlived its script stopped the run, or the run never started"
+  cat "$work/orphan.txt"; fails=$((fails + 1))
+fi
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"
