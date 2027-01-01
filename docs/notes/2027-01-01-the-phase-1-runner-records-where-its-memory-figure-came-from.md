@@ -37,25 +37,31 @@ runner's tests sets `PHASE1_EVIDENCE`.
   and `GOTOOLCHAIN` among it) does reach them.
 - **A clean tree.** A tree that is not clean now also includes an untracked file that a
   local setting hides from `git status`, an ignored Go source or module file, and a
-  tracked file marked assume-unchanged or skip-worktree. Each listing is read whole,
-  with git itself picking the Go files: an early exit of `grep -q` in a pipe would kill
-  git with SIGPIPE, which `!` under `pipefail` turns into "clean" (found in the second
-  review; a test with a long listing of ignored files checks it). A git that fails
-  means not clean. The refusal names what it found. The ignored check errs on the side
-  of refusing: it also refuses Go files no build includes (`_test.go` files, say).
-- **One Go set-up.** A call is refused if any of the Go variables that change a build or
-  a run is set in the environment (`GOWORK`, `GOEXPERIMENT`, `CGO_ENABLED`, `GODEBUG`,
+  tracked file marked assume-unchanged or skip-worktree. Each listing is read whole, with
+  git itself picking the Go files: an early exit of `grep -q` in a pipe would kill git
+  with SIGPIPE, which `!` under `pipefail` turns into "clean" (found in the second review;
+  inferred from how git and pipes work, not observed: a test with a long listing of
+  ignored files is meant to catch it, and the planted fault that brings the pipe back
+  checks that it does). A git that fails any of the three listings means not clean, and a
+  test makes each one fail. The refusal names what it found. The ignored check errs on the
+  side of refusing: it also refuses Go files no build includes (`_test.go` files, say).
+- **One Go set-up.** A call is refused if any of the Go variables that change a build or a
+  run is set in the environment (`GOWORK`, `GOEXPERIMENT`, `CGO_ENABLED`, `GODEBUG`,
   `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`); if `GOFLAGS` has any word but `-buildvcs` or
-  `-buildvcs=true` (`-buildvcs=false` would leave the results without their commit, so
-  no run could count); if `go env` (which includes what `go env -w` set) gives a
-  `GOEXPERIMENT`, `CGO_ENABLED`, `GOAMD64`, `GOARCH` or `GOOS` other than Go's default;
-  or if `go` fails to answer. The runs build with `GOWORK=off`. The Go version and those
+  `-buildvcs=true` (`-buildvcs=false` would leave the results without their commit, so no
+  run could count); if `go env` (which includes what `go env -w` set) gives a
+  `GOEXPERIMENT`, `CGO_ENABLED`, `GOAMD64`, `GOFIPS140`, `GOARCH` or `GOOS` other than
+  Go's default; or if `go` fails any of the four calls that read the set-up (a test makes
+  each one fail). The runs, and those calls, use `GOWORK=off`. The Go version and those
   settings are recorded with the attempt (`go-setup`, also in the summary), before its
-  start time, so an attempt with a start always has them. The checks run again before
-  every run, since each run builds afresh, and the call stops if the set-up changed. A
-  later call at the same commit with another Go set-up is refused, and so is one whose
-  attempt has a start but no `go-setup`. So an attempt's runs share one set-up, as far
-  as these settings show. Not refused: `CC` and the other `CGO_` variables, and a
+  start time, so an attempt with a start always has them. The checks run again before and
+  after every run, since each run builds afresh, in two builds that each read the set-up
+  when they start. A change found before a run stops the call; one found after a run (made
+  after the check before it, or during its builds) also marks that run as not counting
+  (found in the third review). A change made during a run and undone before its end is not
+  seen. A later call at the same commit with another Go set-up is refused, and so is one
+  whose attempt has a start but no `go-setup`. So an attempt's runs share one set-up, as
+  far as these settings show. Not refused: `CC` and the other `CGO_` variables, and a
   `GOTOOLCHAIN` set alone (it is recorded, so a change between calls is refused).
 - **A signal stops the runs.** Before, the runner had no trap. From how bash handles
   signals (inferred, not observed): TERM or HUP ended the runner at once and left the

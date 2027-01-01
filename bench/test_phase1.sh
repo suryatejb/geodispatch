@@ -330,27 +330,42 @@ verdict "each Go variable that changes the build or the run is refused" $? goenv
 ev="$work/ev-goflags"
 # A build flag in GOFLAGS (from the environment, or from go env -w, in a go env file of
 # its own), -buildvcs=false (no commit in the results), and a Go setting other than the
-# default, are refused; so is a go whose go env -changed fails (a wrapper first on PATH).
+# default, are refused; so is a go that fails any of the four calls gocheck makes (a
+# wrapper first on PATH that fails the call whose words match GOFAIL_ON).
 printf 'GOFLAGS=-race\n' > "$work/go.env-race"
-# shellcheck disable=SC2016 # $1, $2 and $@ are the wrapper's own, not expanded here
-mkdir -p "$work/gofail" && printf '#!/usr/bin/env bash\n[ "$1 $2" = "env -changed" ] && exit 1\nexec %s "$@"\n' "$(command -v go)" > "$work/gofail/go" &&
+# shellcheck disable=SC2016 # $*, $GOFAIL_ON and $@ are the wrapper's own, not expanded here
+mkdir -p "$work/gofail" && printf '#!/usr/bin/env bash\n# shellcheck disable=SC2254\ncase "$*" in $GOFAIL_ON) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v go)" > "$work/gofail/go" &&
   chmod +x "$work/gofail/go"
+failclosed() { # failclosed <name> <var> <wrapper folder> <pattern:message>...: each call refused
+  local name=$1 var=$2 dir=$3 call n=0 s ok=0; shift 3
+  for call in "$@"; do
+    n=$((n + 1))
+    s=$(env "$var=${call%%:*}" PATH="$dir:$PATH" bash -c "$(declare -f run); ev='$ev' work='$work'; run $name-$n batch-on-250")
+    { [ "$s" = 1 ] && grep -qF "phase1.sh: ${call#*:}" "$work/$name-$n.txt" && [ "$(ran "$name-$n")" = 0 ]; } ||
+      { ok=1; cat "$work/$name-$n.txt"; }
+  done
+  return $ok
+}
 s=$(GOFLAGS=-race run goflags batch-on-250) && s2=$(GOAMD64=v3 run goamd64 batch-on-250) &&
   s3=$(GOENV="$work/go.env-race" run goenvfile batch-on-250) && s4=$(GOFLAGS=-buildvcs=false run novcs batch-on-250) &&
-  s5=$(PATH="$work/gofail:$PATH" run gofail batch-on-250)
+  s5=$(GOFIPS140=latest run gofips batch-on-250)
 [ "$s" = 1 ] && grep -q 'GOFLAGS has -race' "$work/goflags.txt" && [ "$(ran goflags)" = 0 ] &&
   [ "$s2" = 1 ] && grep -q "GOAMD64 is not Go's default" "$work/goamd64.txt" && [ "$(ran goamd64)" = 0 ] &&
   [ "$s3" = 1 ] && grep -q 'GOFLAGS has -race' "$work/goenvfile.txt" && [ "$(ran goenvfile)" = 0 ] &&
   [ "$s4" = 1 ] && grep -q 'GOFLAGS has -buildvcs=false' "$work/novcs.txt" && [ "$(ran novcs)" = 0 ] &&
-  [ "$s5" = 1 ] && grep -q 'go env -changed failed' "$work/gofail.txt" && [ "$(ran gofail)" = 0 ] && [ ! -e "$ev/phase1-trials" ]
+  [ "$s5" = 1 ] && grep -q "GOFIPS140 is not Go's default" "$work/gofips.txt" && [ "$(ran gofips)" = 0 ] &&
+  failclosed gofail GOFAIL_ON "$work/gofail" 'env GOFLAGS:go env GOFLAGS failed; stopping' \
+    'env -changed:go env -changed failed; stopping' 'version:go version failed; stopping' \
+    'env GOFLAGS GOTOOLCHAIN *:go env failed; stopping' && [ ! -e "$ev/phase1-trials" ]
 verdict "a build flag in GOFLAGS, or a Go setting other than the default, is refused" $? goflags
 
 ev="$work/ev-gochange"
-# The Go set-up changed during the runs (go env -w, by the fake, in its first run): the
-# next run is not made.
+# The Go set-up changed during the runs (go env -w, by the fake, in its first run): that
+# run does not count (its status says why), and the next run is not made.
 : > "$work/go.env-change"
 s=$(GOENV="$work/go.env-change" FAKE_GOENV_W=batch-on-250 run gochange batch-on)
-[ "$s" = 1 ] && grep -q 'the Go set-up changed during the runs' "$work/gochange.txt" && [ "$(ran gochange)" = 1 ]
+[ "$s" = 1 ] && grep -q 'the Go set-up changed during the runs' "$work/gochange.txt" && [ "$(ran gochange)" = 1 ] &&
+  [ "$(cat "$ev"/phase1-trials/*/batch-on-250/run1.status)" = "exit 0; the Go set-up changed during the run" ]
 verdict "a Go set-up that changes during the runs stops them" $? gochange
 
 ev="$work/ev-gosetup"
@@ -394,6 +409,17 @@ rm -rf a_ignored.go zz_ignored && sed -i '/^a_ignored.go$/d; /^zz_ignored\/$/d' 
   [ "$s3" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/skipped.txt" && [ "$(ran skipped)" = 0 ] &&
   [ "$s4" = 1 ] && grep -q 'the tree is not clean (ignored Go files: a_ignored.go)' "$work/biglist.txt" && [ "$(ran biglist)" = 0 ]
 verdict "an ignored Go file, or a tracked file marked assume-unchanged or skip-worktree, is not clean" $? ignored
+
+ev="$work/ev-gitfail"
+# A git that fails any of clean's three listings (a wrapper first on PATH that fails the
+# call whose words match GITFAIL_ON): not clean.
+# shellcheck disable=SC2016 # $*, $GITFAIL_ON and $@ are the wrapper's own, not expanded here
+mkdir -p "$work/gitfail" && printf '#!/usr/bin/env bash\n# shellcheck disable=SC2254\ncase "$*" in $GITFAIL_ON) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v git)" > "$work/gitfail/git" &&
+  chmod +x "$work/gitfail/git"
+failclosed gitfail GITFAIL_ON "$work/gitfail" 'status *:the tree is not clean (git status failed)' \
+  'ls-files --others *:the tree is not clean (git ls-files failed)' 'ls-files -v:the tree is not clean (git ls-files -v failed)' &&
+  [ ! -e "$ev/phase1-trials" ]
+verdict "a git that fails a listing means the tree is not clean" $? gitfail-1
 
 ev="$work/ev-signal"
 # A signal to the runner during a run (the fake sleeps 60 s) stops that run at once, and

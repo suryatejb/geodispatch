@@ -27,11 +27,13 @@
 # moved), and holds a lock so that no second call runs beside it. Before each run, it
 # stops if the tree is not clean (see clean), HEAD moved, the Go set-up changed (see
 # gocheck), or less than 3 GB of memory is available, and it logs the load average; after
-# it, it stops if the result was built from another commit. It refuses the Go variables
-# that change a build or a run, set in the environment (GOWORK, GOEXPERIMENT,
-# CGO_ENABLED, GODEBUG, GOMAXPROCS, GOGC, GOMEMLIMIT), and the runs build with GOWORK=off. A signal to it (INT, TERM or HUP) stops the run in
-# progress and every run after it. A whole call fails if its runs count but the summary
-# finds a problem. Nothing it writes names a local path. Only 127.0.0.1 is used.
+# it, it stops if the result was built from another commit or the Go set-up changed (the
+# run then does not count). It refuses these Go variables set in the environment: GOWORK,
+# GOEXPERIMENT, CGO_ENABLED, GODEBUG, GOMAXPROCS, GOGC and GOMEMLIMIT (and gocheck those
+# set anywhere that change a build), and the runs build with GOWORK=off. A signal to it
+# (INT, TERM or HUP) stops the run in progress and every run after it. A whole call fails
+# if its runs count but the summary finds a problem. Nothing it writes names a local
+# path. Only 127.0.0.1 is used.
 set -euo pipefail
 shopt -s nullglob
 
@@ -83,16 +85,20 @@ done
 # The Go set-up, wherever it was made (the environment or go env -w): any word in GOFLAGS
 # but -buildvcs or -buildvcs=true (-buildvcs=false would leave the results without the
 # commit they were built from, so no run could count), and a GOEXPERIMENT, CGO_ENABLED,
-# GOAMD64, GOARCH or GOOS other than Go's default, are refused, and so is a go that
-# fails to answer. gocheck sets gosetup, the Go version and those settings. It runs here
-# and again before every run, since each run builds afresh: the set-up must stay the one
-# the call started with, and the one recorded with the attempt (go-setup), which a later
-# call at the same commit must have too. Not refused: CC and the other CGO_ variables,
-# and a GOTOOLCHAIN (recorded, so a change between calls is refused).
+# GOAMD64, GOFIPS140, GOARCH or GOOS other than Go's default, are refused, and so is a go
+# that fails to answer. Every go call here uses GOWORK=off, as the builds do. gocheck sets
+# gosetup, the Go version and those settings. It runs here, and again before and after
+# every run, since each run builds afresh (two builds, each reading the set-up when it
+# starts): a change before or during a run's builds is seen after it, and that run does
+# not count. The set-up must stay the one the call started with, and the one recorded
+# with the attempt (go-setup), which a later call at the same commit must have too. Not
+# refused: CC and the other CGO_ variables, and a GOTOOLCHAIN (recorded, so a change
+# between calls is refused). A change made during a run and undone before its end is not
+# seen.
 gosetup=""
 gocheck() {
   local goflags changed f v words version settings
-  goflags="$(go env GOFLAGS)" || { echo "phase1.sh: go env GOFLAGS failed; stopping" >&2; return 1; }
+  goflags="$(GOWORK=off go env GOFLAGS)" || { echo "phase1.sh: go env GOFLAGS failed; stopping" >&2; return 1; }
   read -ra words <<< "$goflags"
   for f in "${words[@]}"; do
     case "$f" in
@@ -101,14 +107,14 @@ gocheck() {
     esac
   done
   changed="$(GOWORK=off go env -changed)" || { echo "phase1.sh: go env -changed failed; stopping" >&2; return 1; }
-  for v in GOEXPERIMENT CGO_ENABLED GOAMD64 GOARCH GOOS; do
+  for v in GOEXPERIMENT CGO_ENABLED GOAMD64 GOFIPS140 GOARCH GOOS; do
     if grep -q "^$v=" <<< "$changed"; then
       echo "phase1.sh: $v is not Go's default ($(grep "^$v=" <<< "$changed")); a measurement builds with the default" >&2
       return 1
     fi
   done
-  version="$(go version)" || { echo "phase1.sh: go version failed; stopping" >&2; return 1; }
-  settings="$(GOWORK=off go env GOFLAGS GOTOOLCHAIN GOEXPERIMENT CGO_ENABLED GOAMD64 GOOS GOARCH)" ||
+  version="$(GOWORK=off go version)" || { echo "phase1.sh: go version failed; stopping" >&2; return 1; }
+  settings="$(GOWORK=off go env GOFLAGS GOTOOLCHAIN GOEXPERIMENT CGO_ENABLED GOAMD64 GOFIPS140 GOOS GOARCH)" ||
     { echo "phase1.sh: go env failed; stopping" >&2; return 1; }
   gosetup="$version; $(paste -sd' ' - <<< "$settings")"
 }
@@ -249,6 +255,17 @@ for run in $(seq "$runs"); do
     if [ "$built" != "$head" ]; then
       echo "exit $status; built from $built, not $head" > "$status_file"
       echo "phase1.sh: $name run $run was built from $built, not $head; stopping" >&2
+      exit 1
+    fi
+    # The Go set-up again, after the run: a change after the check before it, or during
+    # its builds, may have built this run from another set-up, so the run does not count.
+    if ! gocheck; then
+      echo "exit $status; the Go set-up could not be read after the run" > "$status_file"
+      exit 1
+    fi
+    if [ "$gosetup" != "$gosetup_start" ]; then
+      echo "exit $status; the Go set-up changed during the run" > "$status_file"
+      echo "phase1.sh: the Go set-up changed during the runs: $gosetup_start, now $gosetup; stopping" >&2
       exit 1
     fi
     echo "exit $status" > "$status_file"
