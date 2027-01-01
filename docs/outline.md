@@ -393,7 +393,8 @@ timeline.
 - Keep GIFs under about 3 MB and 1,000 px wide, and PNGs under about 500 KB.
 
 **Authorship:** the core distributed-systems code (the assignment state machine,
-shard-map epochs, split handoff and the simulation harness) is written by hand. AI tools
+shard-map epochs, split handoff and the simulation harness) is written by an AI tool
+under automated review; I review it, and may rewrite core parts by hand later. AI tools
 help with scaffolding, infrastructure and reviews, and the docs say so.
 
 ---
