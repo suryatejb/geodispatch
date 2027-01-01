@@ -204,9 +204,15 @@ class Summary(unittest.TestCase):
             runs = self.all_runs()
             other = runs[("batch-on-250", 1)]
             other["git_commit"] = other["server"]["info"]["git_commit"] = "e" * 40
+            runs[("batch-off-250", 2)]["valid"] = False
             self.write(tmp, runs)
             s = p1.summarize(tmp)
         self.assertTrue(any("more than one commit" in p for p in s["problems"]))
+        # A run that did not count keeps its figures, labelled with the commit and machine
+        # set-up it was measured on.
+        bad = [p for p in s["problems"] if p.startswith("batch-off-250 run 2: ")]
+        self.assertEqual(len(bad), 1)
+        self.assertIn("ms, not counted (measured on commit 0123456789ab, replicas on CPUs 0-1 2-3 4-5", bad[0])
         self.assertFalse(any(v["reported"] for v in s["settings"].values()))
         self.assertIsNone(s["target"])
         # Each row and the stop say why, though every run counted.
@@ -432,6 +438,8 @@ class Summary(unittest.TestCase):
         self.assertTrue(s["settings"]["batch-on-250"]["reported"])
         self.assertEqual(len(s["problems"]), 2)
         self.assertIn("batch-on-2000 run 3: no result (exit 1, no result; see the log)", s["problems"])
+        # With every run from one commit and machine set-up, no run's figures are labelled.
+        self.assertFalse(any("measured on commit" in p for p in s["problems"]))
 
     def test_an_unreadable_result_does_not_put_its_path_in_the_summary(self):
         with tempfile.TemporaryDirectory() as tmp:

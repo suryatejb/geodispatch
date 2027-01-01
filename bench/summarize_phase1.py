@@ -195,6 +195,7 @@ def summarize(results):
     """The summary of a results folder: results/<setting>/runN.json and runN.status."""
     out = {"settings": {}, "problems": [], "machine": "", "limits": LIMITS}
     notes, commits = set(), set()
+    measured_on = {}  # a not-counted run's problem, by its start, to the commit and machine it ran on
     for setting in settings():
         runs, counted, problems = [], [], []
         for run in range(1, RUNS + 1):
@@ -222,6 +223,10 @@ def summarize(results):
                     problem += "; " + not_counted_latency(d["assign"])
                 except (KeyError, TypeError, IndexError, ValueError, AttributeError):
                     pass
+                if isinstance(d, dict) and "not counted" in problem:
+                    note = d.get("config", {}).get("note", "") if isinstance(d.get("config"), dict) else ""
+                    measured_on[f"{setting} run {run}: "] = (str(d.get("git_commit") or "not recorded")[:12],
+                                                              note_machine(note) if isinstance(note, str) and note else "")
                 problems.append(f"{setting} run {run}: {problem}")
             else:
                 notes.add(note_machine(d["config"].get("note", "")))
@@ -264,6 +269,13 @@ def summarize(results):
         for v in out["settings"].values():
             if v.pop("counted_runs", None):
                 v["counted_runs_left_out"] = True
+        # The figures of runs that did not count stay in the problems, each labelled with
+        # the commit and machine set-up it was measured on, so that none is read beside
+        # another as if they came from the same one.
+        for i, p in enumerate(out["problems"]):
+            for start, (commit, machine) in measured_on.items():
+                if p.startswith(start):
+                    out["problems"][i] = p + f" (measured on commit {commit}, {machine or 'machine set-up not recorded'})"
     out["commits"] = sorted(commits)
     # The highest rate at which every run counts and has its assign p99 under the latency
     # limit, at that rate and at every lower one; and what stopped it at the next rate up.
@@ -434,7 +446,8 @@ def markdown(s):
              "setting that counted, under the limit or not (a p99 that is only a lower bound counts as under it only if "
              "the run gives an upper bound under it: its p99.9, when at most "
              f"{CENSORED_SHARE_FOR_A_P99_BOUND:.1%} of its measured assigns are censored); the problems below give the "
-             "latency of each run that did not count and has a readable result, marked as not counted, and the list "
+             "latency of each run that did not count and has a readable result, marked as not counted (and, if the "
+             "runs come from more than one commit or machine set-up, with the one it was measured on), and the list "
              "after them the latency of each counted run of a setting not reported (or, if the runs come from more "
              "than one commit or machine set-up, why it does not list them): together they are the whole "
              "latency-versus-rate curve.", "",

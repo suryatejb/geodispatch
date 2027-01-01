@@ -135,7 +135,9 @@ at or under the p99.9: it bounds the true p99 from above. Otherwise the p99 is n
 to be under the limit, even if the lower bound is under it. The counted runs of a setting that is not reported are listed
 with their p50 and p99 too, unless the runs come from more than one commit or machine
 set-up: their numbers can't be read together, and the summary says why it does not list
-them; `summary.json` then leaves them out too, marking each setting's as left out. A setting not reported because the runs come from more than one commit or machine
+them; `summary.json` then leaves them out too, marking each setting's as left out. The
+figures of runs that did not count stay in the problems, each then labelled with the
+commit and machine set-up it was measured on. A setting not reported because the runs come from more than one commit or machine
 set-up says so, in its row and where the highest rate stops.
 
 ## What is reported
