@@ -95,22 +95,24 @@ the other "done when" items are still open.
 
 ### Leader failover
 
-**How it was measured:** `bench/failover.sh` ran the failure test's good case ("leader
-killed") 10 times, one at a time, each against a fresh three-replica group, from `main`
-at commit 708bc99, on 2027-01-01. The replicas ran at production's timing: a 100 ms tick
-and 10 election ticks (etcd's raft then draws each follower's election timeout between 1
-and 2 s), batched as `assignd` runs by default. Four clients sent assignments and
-completions throughout; one follower was stopped while the leader compacted its log, so
-it had to catch up from a snapshot when it restarted, and then the leader was killed
-with SIGKILL. **Writable again** is the time from the kill to the end of the first write,
-started after the kill, that the group answered with a result. A try not answered within
-300 ms is given up and sent to another replica, and that wait counts: it is what a client
-sees. The replicas and the test ran on CPUs 0–7 of 16, on one machine under WSL, over
-127.0.0.1, with the sleep check (VALID) and nothing else running. The rules, including
-what counts as a run, were written before the runs; they were revised once after one
-trial run's numbers had been seen, as [the notes](notes/2027-01-01-the-failover-measured-at-productions-timing.md)
-record. The run files are in `bench/results/phase1-failover`; `bench/summarize_failover.py`
-makes the summary from them, and CI checks that the committed summary is what they give.
+**How it was measured:** an AI tool ran `bench/failover.sh` once; it ran the failure
+test's good case ("leader killed") 10 times, one at a time, each against a fresh
+three-replica group, from `main` at commit 708bc99, on 2027-01-01. The replicas ran at
+production's timing: a 100 ms tick and 10 election ticks (etcd's raft then draws each
+follower's election timeout between 1 and 2 s), batched as `assignd` runs by default
+(inferred, not recorded: see below). Four clients sent assignments and completions
+throughout; one follower was stopped while the leader compacted its log, so it had to
+catch up from a snapshot when it restarted, and then the leader was killed with SIGKILL.
+**Writable again** is the time from the kill to the end of the first write, started after
+the kill, that the group answered with a result. A try not answered within 300 ms is given
+up and sent to another replica, and that wait counts: it is what a client sees. The
+replicas and the test ran on CPUs 0–7 of 16, on one machine under WSL, over 127.0.0.1,
+with the sleep check (VALID) and nothing else running. The rules, including what counts as
+a run, were written before the runs; they were revised during the reviews, after one trial
+run's numbers had been seen, as [the
+notes](notes/2027-01-01-the-failover-measured-at-productions-timing.md) record. The run
+files are in `bench/results/phase1-failover`; `bench/summarize_failover.py` makes the
+summary from them, and CI checks that the committed summary is what they give.
 
 **The numbers** (ms from the kill; all 10 runs count):
 
@@ -140,15 +142,19 @@ catch-up ended; the test sends that write some time after it sees the install. D
 
 - One group on one machine: no network between replicas, no second shard, no AWS. The
   CPUs are WSL's virtual CPUs, pinned with `taskset`.
-- A small state machine: each snapshot the follower installed was at an index between
-  2,064 and 2,350. On CI, snapshot installs stalled a replica's loop for up to 2.36 s
+- No install during the failover: the test kills the leader only after the restarted
+  follower has installed its snapshot and answered a write, so these runs cannot show an
+  install under way when the leader dies. On CI, snapshot installs in this same test
+  stalled a replica's loop for up to 2.36 s
   ([#52](https://github.com/suryatejb/geodispatch/issues/52)); here the restarted
-  follower's longest gap between two ticks was at most 103 ms, against a 100 ms tick.
-  A larger state, or a slower machine, could bring those stalls back.
+  follower's longest gap between two ticks was 124 to 134 ms, against a 100 ms tick (the
+  killed leader's restart had up to 136 ms too). The snapshots' size is not recorded. A
+  slower machine could bring those stalls back.
 - The 10 runs do not record whether the replicas ran batched. The runner refuses the
-  tests' switch that turns batching off, and the failure test checks each replica's
-  batch line when it stops, so a passing run ran batched; that is inferred from the test's
-  code, not recorded ([#81](https://github.com/suryatejb/geodispatch/issues/81)).
+  tests' switch that turns batching off, and the failure test checks, when each replica
+  stops, that its flag and its start line say batched (for a replica whose output has
+  its start line), so a passing run ran batched; that is inferred from the test's code,
+  not recorded ([#81](https://github.com/suryatejb/geodispatch/issues/81)).
 - The time to the new leader's line is taken on the wall clock, the others on the
   monotonic clock ([#79](https://github.com/suryatejb/geodispatch/issues/79)).
 - The terminal output that the outline pairs with the failover chart is not here yet: the

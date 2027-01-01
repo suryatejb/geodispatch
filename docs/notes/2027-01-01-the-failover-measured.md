@@ -23,13 +23,14 @@ them. The rules were decided before the runs, in
 
 `failover.sh` writes each run's records to the evidence folder, on the Windows drive, and
 at its end copies them into its clone's `bench/results/phase1-failover`, with the summary
-and the list of attempts. The clone was in WSL's `/tmp`, which was emptied about a minute
-after the call ended at 18:08 UTC (its system folders were made again at 18:09), and that
-removed the clone before its copy was taken. So the AI tool made the copy
-again the way `failover.sh` makes it: it copied the records of 708bc99 from the evidence
-folder, then ran `bench/summarize_failover.py` on them and its `--attempts` with the
-default folder. The summary it made is, line for line, the summary `failover.sh` printed
-at the end of the call (saved in the evidence folder). No number was changed.
+and the list of attempts. The clone was in WSL's `/tmp`, which was found emptied at about
+18:12 UTC; the call had ended at 18:08, and the system folders in `/tmp` were dated 18:09.
+That removed the clone before its copy was taken. So the AI tool made the copy again the
+way `failover.sh` makes it: in WSL, it copied the records of 708bc99 from the evidence
+folder with `cp -r` (as the runner does), then ran `bench/summarize_failover.py` on them
+and its `--attempts` with the default folder. The summary it made is, line for line, the
+summary `failover.sh` printed at the end of the call (saved in the evidence folder). No
+number was changed.
 
 ### #52 judged against the 2-second target
 
@@ -39,19 +40,35 @@ installs. On CI, such installs stalled a replica for up to 2.36 s. The question 
 whether that stops the failover target being met.
 
 - In every run, the restarted follower installed one snapshot (at an index between 2,064
-  and 2,350), 156 to 829 ms after its restart. Its longest gap between two ticks in that
-  start was 101 to 103 ms, against a 100 ms tick. Over the whole call, no replica that
-  reported showed a gap longer than 136 ms.
-- The follower's install comes before the kill, so even a long one would delay the
-  election only if it were still under way when the leader died.
+  and 2,350), 156 to 829 ms after its restart. In that start, its longest gap between two
+  ticks was 124 to 134 ms, against a 100 ms tick. Each replica's first start, which
+  installed nothing, had 101 to 103 ms. But the killed leader's restart, later in each
+  run, had 124 to 136 ms as well, so the longer gaps of a second start are not shown to
+  come from the install. (The first version of these notes quoted 101 to 103 ms for the
+  restarted follower: it took the first start's line for the restart's. The review of
+  this change found it; each line in the runs' logs names its start.)
+- Gaps between messages were longer. Apart from the killed leader's silence until its
+  restart (7.0 to 7.5 s) and the stopped follower's downtime, the longest were in run 6,
+  where replicas 1 and 2 heard nothing from each other for 704 and 705 ms, and in run 8,
+  where replica 1 heard nothing from replica 2 for 1.165 s. Each involves the killed
+  leader's restart, which came after the kill. They are not explained.
+- The test cannot show an install during a failover: it sends its first write to the
+  restarted follower only after it sees the install (and 500 ms more), and kills the
+  leader only after that write is answered. So in every run the install was over before
+  the kill.
+- The snapshots' size is not recorded; only their index is. #52's stalls of up to 2.36 s
+  came from this same failure test, on CI's machines, so the difference from CI is more
+  likely the machine than the state.
 
-**My judgement, as the AI tool drafted it for me:** #52 did not stop the target being met
-in this measurement, and it is not needed for Phase 1's failover target. It stays open,
-because its cause is still there: an install's stall grows with the state it restores,
-and these snapshots were small. A larger state, or a slower machine like CI's, could
-bring back stalls near the election timeout. It should be fixed before a phase makes the
-state large or measures failover under larger data. That is an expectation (anticipated,
-not yet encountered), not a measured result.
+**My judgement, as the AI tool drafted it for me, within that limit:** #52 did not stop
+the target being met in this measurement. Because the test orders the install before the
+kill, this measurement cannot say whether an install under way during a failover would
+delay it; I judge #52 not needed for Phase 1's failover target as the outline defines it
+(a leader killed under load), and it stays open, because its cause is still there. On a
+slower machine like CI's, an install's stall could approach the election timeout, and a
+follower installing when the leader dies could delay the election. It should be fixed
+before a phase measures failover on slower machines or with larger state. That is an
+expectation (anticipated, not yet encountered), not a measured result.
 
 ### The batching mode
 
@@ -66,27 +83,31 @@ that check. So they ran batched: inferred from the test's code, not recorded.
 
 - The timeline's labels for the new leader's line and the first write answered were
   drawn over each other: the two came within 41 ms of each other in every run. Each label
-  is now one line, a step higher than the one before.
+  is now one line, a step higher than the one before, and each line has a dash of its
+  own; at this scale, two lines 20 ms apart still draw as one.
 - The catch-up chart's label for the curve sat across the marks at its end. The curve is
-  now named in a legend at the bottom, in the middle, which the curve leaves empty.
-- Both were seen when the AI tool looked at the charts drawn from the measurement, before
-  they were committed. No number in them changed.
+  now named on the vertical axis. The label for the first write's sending is to the left
+  of its line, since the answer's line comes just after it.
+- The AI tool saw the first two when it looked at the charts drawn from the measurement,
+  before they were committed; the review found the others. No number in them changed.
 
 ### The CI check of the committed results
 
 `bench/check_failover_results.sh`, run in CI's bench job, fails if a committed run does
 not count or the target is unjudged, if the committed summary is not what
 `bench/summarize_failover.py` makes from the committed run files, or if `attempts.md`
-does not say it covers the default evidence folder or does not mark the summary's commit
-as the one reported. This is the check the failover notes promised for this change.
+does not say it covers the default evidence folder, or if its reported row (the summary's
+commit, marked) is not the row `bench/summarize_failover.py --attempts` makes from the
+committed records. It does not check the numbers quoted in `docs/results.md` or drawn in
+the charts. This is the check the failover notes promised for this change.
 
 ### The known-bad inputs
 
 Planted in the committed results, one at a time, each committed in a clean copy: a number
 edited in `summary.md`, one edited in `summary.json`, a run file's time edited, a run
 marked as failed, the list of attempts said to come from a folder set by
-`FAILOVER_EVIDENCE`, and the reported attempt left unmarked. Each must fail the check with
-its own message.
+`FAILOVER_EVIDENCE`, the reported attempt left unmarked, its count edited, and the
+attempt's start time edited. Each must fail the check with the message named for it.
 
 ### Not in this change
 
