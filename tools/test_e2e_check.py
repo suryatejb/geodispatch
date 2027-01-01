@@ -151,6 +151,10 @@ class Checks(unittest.TestCase):
         self.refused(lambda d: d.update(rides=None), "rides completed")
         self.refused(lambda d: d["rides"].update(vehicles=None, vehicles_free_at_end=None), "vehicles free at the end")
 
+    def test_a_part_written_as_another_type_is_refused_without_an_error(self):
+        self.refused(lambda d: d["server"].update(call_times=[]), "no Assign times")
+        self.refused(lambda d: d.update(rides="none"), "rides completed")
+
     def test_too_few_server_assign_times_are_refused(self):
         self.refused(lambda d: d["server"]["call_times"]["Assign"].update(count=494), "under 99% of the 500 assigns measured")
 
@@ -184,6 +188,12 @@ class Checks(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("no readable result", r.stderr)
             self.assertNotIn(tmp, r.stderr)  # no local path in what it prints
+            for top in (None, [good()]):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(top, f)
+                r = subprocess.run([sys.executable, script, path, COMMIT], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("the result is not an object", r.stderr)
 
 
 if __name__ == "__main__":

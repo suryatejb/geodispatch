@@ -1,7 +1,8 @@
 ## 2027-01-01: an end-to-end test of assignments in CI
 
 An AI tool wrote this test and these notes; I have not reviewed them. They are dated by
-their last revision (UTC). It drafted them in block 13, on 2026-12-24, and they waited for `tools/assigntest.sh` (#47) to reach `main`.
+their last revision (UTC). It drafted them in block 13, on 2026-12-24, and they waited
+for `tools/assigntest.sh` (#47) to reach `main`.
 I asked for it (block 13, answer 7): a short, bounded end-to-end test in CI that runs `assignload`
 against a real `assignd` and checks that the run counts and that every check ran, with a
 planted fault that breaks the server's Assign times.
@@ -58,19 +59,27 @@ them in a process group of their own, so stopping one group would not reach them
 get SIGTERM first, so that `tools/assigntest.sh`'s own EXIT trap stops its replicas and
 removes its folders (one of them in /dev/shm), and SIGKILL after 10 s if any is left. The
 script says so if processes of the run were still running when the run script ended.
+One exception: if `tools/e2e_assign.sh` itself is killed with SIGKILL, which no trap can
+catch, the run goes on until its own timeouts end it, and the watchdog, no longer the
+script's child, stops nothing (the session's number could by then be another's).
 
 A flaky case, found on the way: the new case for a run stopped by a signal passed in one
 trial and failed in the next, leaving the fake's process running. GNU `timeout`, at its
 limit, sends SIGTERM to the command and then to its own process group, which holds the
-command too. With no trap for SIGTERM, the first signal ran the script's EXIT trap and the
-second could end the script inside it, after it had stopped the watchdog and before it
-had stopped the run's session. Reproduced under load: 6 of 12 runs of the script's test
-failed that way. Trapping the signals so that they exit through the EXIT trap, with the
-cleanup ignoring further signals, left 1 of 12: a second signal could still arrive
-between the first trap's start and the cleanup's first line. Each signal trap now ignores
-further signals before it exits, and 24 of 24 runs passed (which bounds the failure rate
-under about 12%, not at zero). The AI tool ran these on my laptop, with the output saved
-in my evidence folder.
+command too. The likely cause, consistent with what the fixes changed: with no trap for
+SIGTERM, a second signal could end the script before or during its EXIT trap, before it
+stopped the run's session; where the script ended was not recorded. Under load, 6 of 12
+runs of the script's test failed with the fake's process left running. Trapping the
+signals so that they exit through the EXIT trap, with the cleanup ignoring further
+signals, left 1 of 12; the likely gap left was a second signal between the first trap's
+start and the cleanup's first line. Each signal trap now ignores further signals before it
+exits, and 24 of 24 runs passed. That bounds the failure rate under about 12% (at 95%
+confidence), which still includes 1 in 12, so these runs do not show the last gap closed.
+A new case makes the second signal certain instead of lucky: it sends two signals, the
+second while the script waits for the session to empty, and wants the cleanup to finish
+(its own temporary folders removed) with the fake stopped. The gap between a trap's start
+and the cleanup's first line is too short for a test to hit on purpose. The AI tool ran
+these on my laptop, with the output saved in my evidence folder.
 
 `tools/e2e_assign.sh` also fails if `tools/assigntest.sh` did not end cleanly (a replica
 not running at the end, or not stopping cleanly), or if the run left no result or more
@@ -85,8 +94,11 @@ than one.
   passes, and says the run script was a fake; an invalid run, a valid result from a run
   script that failed, a run with no result, one with two results, a result with a valid
   verdict but the election check's record missing, a run past its limit and a run stopped
-  by a signal (each of which must leave nothing running and let the fake's own EXIT trap
-  remove its folder), and a keep directory that is not empty each fail.
+  by a signal, with SIGTERM's usual exit status, or by two (each of which must leave
+  nothing running and let the fake's own EXIT trap remove its folder; after two, the
+  script's own folders must be gone too), a keep directory that is not empty, and a limit
+  that is not a whole number each fail; a run that leaves a process running is reported;
+  and a watchdog whose script was killed with SIGKILL must stop nothing.
 - Planted faults: the AI tool ran them, each three times in a clean copy, with the output
   saved in my evidence folder (not in the repository). On the pull request's first commit,
   all 9 were caught in 3 of 3 runs. For the one I asked for, the server not recording its

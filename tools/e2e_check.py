@@ -116,6 +116,9 @@ def main(argv):
     except (OSError, ValueError) as e:
         print(f"e2e_check.py: no readable result: {type(e).__name__}", file=sys.stderr)
         return 1
+    if not isinstance(d, dict):
+        print("e2e_check.py: the result is not an object", file=sys.stderr)
+        return 1
     found = problems(d, argv[2])
     for p in found:
         print(f"e2e_check.py: {p}", file=sys.stderr)

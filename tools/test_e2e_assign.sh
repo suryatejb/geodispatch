@@ -4,16 +4,25 @@
 # left no result or more than one, a result with a valid verdict that does not pass
 # tools/e2e_check.py, a run past its limit and a run stopped by a signal (each of which must
 # leave nothing running, and let the run script's own EXIT trap clean up), and a keep
-# directory that is not empty, or a limit that is not a whole number; a watchdog that
-# outlived its script (killed by SIGKILL, so its trap never ran) must stop nothing; and a
-# fake run script is said to be one.
+# directory that is not empty, or a limit that is not a whole number; a second signal
+# during the cleanup must not cut it short; a run that left processes behind is reported;
+# a watchdog that outlived its script (killed by SIGKILL, so its trap never ran) must stop
+# nothing; and a fake run script is said to be one.
 # The real run is CI's e2e job. Needs git and python3. Exits 1 if any case fails.
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root" || exit 1
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# The fakes' processes are stopped on any exit too, by the PIDs they recorded: the case that
+# kills e2e_assign.sh with SIGKILL leaves its fake to this script.
+stop_fakes() {
+  local f
+  for f in "$work"/*.pid; do
+    if [ -s "$f" ]; then kill "$(cat "$f")" 2> /dev/null; fi
+  done
+}
+trap 'stop_fakes; rm -rf "$work"' EXIT
 # The fake: FAKE says what it does. It writes, as the real script would, a result built
 # from this checkout's HEAD into GEODISPATCH_EVIDENCE, with every field the checks read.
 cat > "$work/fake.sh" <<'FAKE'
@@ -43,18 +52,26 @@ case "$FAKE" in
   unchecked) write "$GEODISPATCH_EVIDENCE/a.json" unchecked ;;
   # As tools/assigntest.sh: a folder its EXIT trap removes, and a process under a timeout,
   # in a process group of its own. The process writes its own PID, which the test checks.
-  hang)
+  # slowhang: the same, with an EXIT trap that takes a second, so that a second signal
+  # reaches e2e_assign.sh while it waits for the session to empty.
+  hang | slowhang)
     mkdir "$HANG_DIR"
-    trap 'rm -rf "$HANG_DIR"' EXIT
+    if [ "$FAKE" = slowhang ]; then trap 'sleep 1; rm -rf "$HANG_DIR"' EXIT; else trap 'rm -rf "$HANG_DIR"' EXIT; fi
     timeout 300 bash -c 'echo $$ > "$0"; exec sleep 299' "$HANG_PID" &
     wait ;;
+  # A valid run that leaves a process of its session running when it ends.
+  leftover)
+    write "$GEODISPATCH_EVIDENCE/a.json" good
+    timeout 300 bash -c 'echo $$ > "$0"; exec sleep 298' "$HANG_PID" &
+    ;;
 esac
 FAKE
 
 fails=0
 case_() { # case_ <name> <FAKE> <want exit> <want text>
   local s=0
-  FAKE="$2" E2E_ASSIGNTEST="$work/fake.sh" timeout -s TERM "${OUTER:-60}" bash tools/e2e_assign.sh > "$work/$1.txt" 2>&1 || s=$?
+  # --preserve-status: the exit status is e2e_assign.sh's own, also when timeout stops it.
+  FAKE="$2" E2E_ASSIGNTEST="$work/fake.sh" timeout --preserve-status -s TERM "${OUTER:-60}" bash tools/e2e_assign.sh > "$work/$1.txt" 2>&1 || s=$?
   if [ "$s" = "$3" ] && grep -q -- "$4" "$work/$1.txt"; then
     echo "ok: $1"
   else
@@ -89,9 +106,33 @@ gone_() {
 }
 HANG_PID="$work/hang.pid" HANG_DIR="$work/hang" E2E_TIMEOUT=3 case_ "a run past its limit fails" hang 1 "timed out after 3 s"
 gone_ "the timed-out run" "$work/hang.pid" "$work/hang"
-# timeout sends SIGTERM to this script after 3 s, with the run's own limit far off.
-HANG_PID="$work/hang2.pid" HANG_DIR="$work/hang2" E2E_TIMEOUT=300 OUTER=3 case_ "a run stopped by a signal fails" hang 124 "FAKE RUN SCRIPT"
+# timeout sends SIGTERM to this script after 3 s, with the run's own limit far off; it
+# must exit as SIGTERM's usual status says (143).
+HANG_PID="$work/hang2.pid" HANG_DIR="$work/hang2" E2E_TIMEOUT=300 OUTER=3 case_ "a run stopped by a signal fails" hang 143 "FAKE RUN SCRIPT"
 gone_ "the run stopped by a signal" "$work/hang2.pid" "$work/hang2"
+# Two signals, the second while the script waits for the session to empty (the fake's
+# EXIT trap takes a second): the cleanup must still run to its end, and remove the
+# script's own temporary folders (here under tmp4).
+mkdir -p "$work/tmp4"
+HANG_PID="$work/hang4.pid" HANG_DIR="$work/hang4" FAKE=slowhang E2E_ASSIGNTEST="$work/fake.sh" E2E_TIMEOUT=300 TMPDIR="$work/tmp4" \
+  timeout 60 bash tools/e2e_assign.sh > "$work/twice.txt" 2>&1 &
+twice=$!
+sleep 2
+pkill -TERM -P "$twice" -x bash
+sleep 0.5
+pkill -TERM -P "$twice" -x bash
+wait "$twice"
+echo "exit $?" >> "$work/twice.txt"
+if ! grep -q "^exit 143$" "$work/twice.txt"; then
+  echo "FAILED: a run stopped by two signals fails"; cat "$work/twice.txt"; fails=$((fails + 1))
+elif [ -n "$(ls -A "$work/tmp4")" ]; then
+  echo "FAILED: a second signal cut the cleanup short"; ls -A "$work/tmp4"; fails=$((fails + 1))
+else
+  echo "ok: a run stopped by two signals fails, and its cleanup ran to its end"
+fi
+gone_ "the run stopped by two signals" "$work/hang4.pid" "$work/hang4"
+HANG_PID="$work/hang5.pid" case_ "a run that left a process running is reported" leftover 0 "still running: stopping them"
+gone_ "the run that left a process" "$work/hang5.pid" "$work/no-folder"
 mkdir -p "$work/keep" && touch "$work/keep/old"
 E2E_KEEP="$work/keep" case_ "a keep directory that is not empty is refused" good 2 "is not empty"
 E2E_TIMEOUT=3s case_ "a limit that is not a whole number is refused" good 2 "not a whole number"
@@ -103,14 +144,15 @@ HANG_PID="$work/hang3.pid" HANG_DIR="$work/hang3" FAKE=hang E2E_ASSIGNTEST="$wor
 killed=$!
 sleep 1
 kill -KILL "$killed"
-sleep 3
-if [ -s "$work/hang3.pid" ] && kill -0 "$(cat "$work/hang3.pid")" 2> /dev/null; then
-  echo "ok: a watchdog that outlived its script stopped nothing"
-  kill "$(cat "$work/hang3.pid")"
+sleep 5 # the watchdog's limit is 2 s
+if [ ! -s "$work/hang3.pid" ]; then
+  echo "FAILED: the orphaned watchdog's run never started"; cat "$work/orphan.txt"; fails=$((fails + 1))
+elif [ -n "$(find "$work/tmp" -name timedout)" ] || ! kill -0 "$(cat "$work/hang3.pid")" 2> /dev/null; then
+  echo "FAILED: a watchdog that outlived its script stopped the run"; cat "$work/orphan.txt"; fails=$((fails + 1))
 else
-  echo "FAILED: a watchdog that outlived its script stopped the run, or the run never started"
-  cat "$work/orphan.txt"; fails=$((fails + 1))
+  echo "ok: a watchdog that outlived its script stopped nothing"
 fi
+kill "$(cat "$work/hang3.pid")" 2> /dev/null
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"

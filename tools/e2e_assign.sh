@@ -24,12 +24,14 @@
 #                     says, first, that the run is not real
 #
 # Exit status: 0 if the run ended cleanly and passed every check; otherwise not 0, with
-# the reason on stderr. The run script runs in a session of its own; at the limit, or when
-# this script exits for any reason, a signal included, every process left in that session is
-# stopped (tools/assigntest.sh starts its processes under timeouts, each in a process group
-# of its own, so stopping one process group would not reach them): first with SIGTERM, so
-# that tools/assigntest.sh's own EXIT trap stops its replicas and removes its folders, then,
-# after up to 10 s, with SIGKILL for anything left.
+# the reason on stderr. The run script runs in a session of its own. At the limit, or when
+# this script exits for any reason, a signal included, every process left in that session
+# is stopped: first with SIGTERM, so that tools/assigntest.sh's own EXIT trap stops its
+# replicas and removes its folders, then, after up to 10 s, with SIGKILL for anything left.
+# (tools/assigntest.sh starts its processes under timeouts, each in a process group of its
+# own, so stopping one process group would not reach them.) The exception: if this script
+# is killed with SIGKILL, which no trap can catch, the run goes on until its own timeouts
+# end it, and the watchdog then stops nothing.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,26 +48,40 @@ limit="${E2E_TIMEOUT:-480}"
 [[ "$limit" =~ ^[1-9][0-9]*$ ]] || { echo "e2e_assign.sh: E2E_TIMEOUT ($limit) is not a whole number of seconds" >&2; exit 2; }
 out="$(mktemp -d)"
 ctl="$(mktemp -d)"
-sid="" watchdog=""
-stop_session() { # every process left in the run script's session: SIGTERM, then SIGKILL
-  local waited=0
+sid="" run="" watchdog="" stopped=""
+session_id() { # the run's session: the ID its leader wrote, or, until then, its PID
+  # (started with & by a shell without job control, the run is not a process group leader,
+  # so setsid does not fork, and the session's ID is the run's PID)
   if [ -z "$sid" ] && [ -s "$ctl/sid" ]; then sid="$(tr -d ' ' < "$ctl/sid")"; fi
+  if [ -z "$sid" ] && [ -n "$run" ]; then sid="$run"; fi
+}
+stop_session() { # every process left in the run's session: SIGTERM, then SIGKILL
+  local waited=0
+  [ -z "$stopped" ] || return 0 # once empty, the session's number may be reused
+  session_id
   [ -n "$sid" ] || return 0
-  pkill -TERM -s "$sid" 2>/dev/null || return 0
+  if ! pkill -TERM -s "$sid" 2>/dev/null; then stopped=1; return 0; fi
   while [ "$waited" -lt 50 ]; do # 50 times 0.2 s
-    pgrep -s "$sid" > /dev/null || return 0
+    if ! pgrep -s "$sid" > /dev/null; then stopped=1; return 0; fi
     sleep 0.2
     waited=$((waited + 1))
   done
   echo "e2e_assign.sh: processes of the run were left after SIGTERM for 10 s: SIGKILL" >&2
   pkill -KILL -s "$sid" 2>/dev/null || true
+  stopped=1
 }
 cleanup() {
   # A second signal must not cut the cleanup short: GNU timeout, for one, sends SIGTERM both
-  # to this script and to its process group, and without this the second could end the
-  # script between stopping the watchdog and stopping the session.
+  # to this script and to its process group.
   trap '' TERM INT HUP
-  if [ -n "$watchdog" ]; then pkill -P "$watchdog" 2>/dev/null || true; kill "$watchdog" 2>/dev/null || true; fi
+  if [ -n "$watchdog" ]; then
+    if [ -e "$ctl/timedout" ]; then
+      wait "$watchdog" 2>/dev/null || true # it is stopping the session: let it finish
+    else
+      pkill -P "$watchdog" 2>/dev/null || true
+      kill "$watchdog" 2>/dev/null || true
+    fi
+  fi
   stop_session
   rm -rf "$out" "$ctl"
 }
@@ -83,11 +99,12 @@ GEODISPATCH_EVIDENCE="$out" REPLICA_CPUS="${E2E_REPLICA_CPUS:-0-1 2-3 0-1}" LOAD
   bash "${E2E_ASSIGNTEST:-tools/assigntest.sh}" e2e -duration 15s -warmup 5s -rate 50 -vehicles 200 \
   -max-in-flight 64 -arrivals even -seed 1 &
 run=$!
-# The watchdog acts only while this script runs: if it was killed before its trap could
-# stop the watchdog, the session number may by then be another session's.
+# The watchdog acts only while this script is its parent: if the script was killed before
+# its trap could stop the watchdog, the watchdog is reparented, and the session number may
+# by then be another session's.
 (
-  sleep "$limit"
-  if [ ! -d "$ctl" ] || ! kill -0 $$ 2> /dev/null; then exit 0; fi
+  sleep "$limit" || exit 0
+  if [ ! -d "$ctl" ] || [ "$(ps -o ppid= -p "$BASHPID" | tr -d ' ')" != "$$" ]; then exit 0; fi
   touch "$ctl/timedout"
   stop_session
 ) &
@@ -97,11 +114,9 @@ if [ -e "$ctl/timedout" ]; then
   echo "e2e_assign.sh: the run timed out after ${limit} s; every process in its session was stopped" >&2
   exit 1
 fi
-if [ -n "$sid" ] || [ -s "$ctl/sid" ]; then
-  [ -n "$sid" ] || sid="$(tr -d ' ' < "$ctl/sid")"
-  if pgrep -s "$sid" > /dev/null; then
-    echo "e2e_assign.sh: the run script ended with processes of its session still running: stopping them" >&2
-  fi
+session_id
+if pgrep -s "$sid" > /dev/null; then
+  echo "e2e_assign.sh: the run script ended with processes of its session still running: stopping them" >&2
 fi
 stop_session
 if [ -n "${E2E_KEEP:-}" ]; then
