@@ -70,10 +70,11 @@ cleanup() {
   rm -rf "$out" "$ctl"
 }
 trap cleanup EXIT
-# A signal ends the script through its EXIT trap, with the usual exit status.
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# A signal ends the script through its EXIT trap, with the usual exit status; the first
+# thing each trap does is ignore further signals, so that none can end the EXIT trap early.
+trap 'trap "" TERM INT HUP; exit 129' HUP
+trap 'trap "" TERM INT HUP; exit 130' INT
+trap 'trap "" TERM INT HUP; exit 143' TERM
 status=0
 # setsid: the run script leads a new session, whose id it writes down first.
 GEODISPATCH_EVIDENCE="$out" REPLICA_CPUS="${E2E_REPLICA_CPUS:-0-1 2-3 0-1}" LOADGEN_CPUS="${E2E_LOADGEN_CPUS:-2-3}" \
