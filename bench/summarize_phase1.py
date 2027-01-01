@@ -161,7 +161,7 @@ def figures(d):
     no upper bound: its estimate is only a lower bound, and is listed in "lower_bounds". So
     are the assign quantiles that assign_lower_bounds() names (a counted run can have up to
     1% of its schedule unsent, so censored). "assign_p99_upper_ms" is an upper bound of the
-    assign p99, or None."""
+    assign p99, or None; it need not be under the latency limit (over_latency_limit())."""
     a, h = d["assign"], d["server"]["histograms"]
     snap = h.get(SNAPSHOT, {"count": 0})
     out = {
@@ -291,9 +291,14 @@ def summarize(results):
                 if any(r["assign_p99_ms"] is None or r["assign_p99_ms"] >= LATENCY_P99_LIMIT_MS for r in v["runs"]):
                     stopped = (rate, f"a run's assign p99 was not under {LATENCY_P99_LIMIT_MS} ms")
                 else:
+                    # The cause the first such run shows: no upper bound at all, or one (its
+                    # p99.9: an exact p99 under the limit would have passed) not under the limit.
+                    upper = next(r for r in v["runs"] if over_latency_limit(r))["assign_p99_upper_ms"]
+                    cause = (f"censored assigns over {CENSORED_SHARE_FOR_A_P99_BOUND:.1%} of the measured ones, or a "
+                             "reading at the histogram's top" if upper is None else
+                             f"its upper bound, the p99.9, was {upper:g} ms")
                     stopped = (rate, f"a run's assign p99 was only a lower bound, with no upper bound under "
-                                     f"{LATENCY_P99_LIMIT_MS} ms (censored assigns over {CENSORED_SHARE_FOR_A_P99_BOUND:.1%} of "
-                                     "the measured ones, or a reading at the histogram's top), so not shown to be under it")
+                                     f"{LATENCY_P99_LIMIT_MS} ms ({cause}), so not shown to be under it")
                 break
             best = rate
         out["highest_rate"][mode] = best

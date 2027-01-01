@@ -292,6 +292,10 @@ class Summary(unittest.TestCase):
             s = p1.summarize(tmp)
         self.assertEqual(s["settings"]["batch-on-500"]["runs"][0]["assign_p99_upper_ms"], 500.0)
         self.assertEqual(s["highest_rate"]["on"], 250)
+        # the cause named is the one that happened: an upper bound, but not under the limit
+        self.assertEqual(s["stopped_at"]["on"], (500, "a run's assign p99 was only a lower bound, with no upper bound "
+                                                      "under 500 ms (its upper bound, the p99.9, was 500 ms), so not "
+                                                      "shown to be under it"))
         self.assertIs(s["target"], False)
         self.assertEqual(s["target_why"], "run 1's assign p99 was only a lower bound, with no upper bound under 500 ms")
         self.assertIn("): not met: run 1's assign p99 was only a lower bound, with no upper bound under 500 ms\n",
