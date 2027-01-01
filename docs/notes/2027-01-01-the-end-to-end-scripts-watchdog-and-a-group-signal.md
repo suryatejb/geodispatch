@@ -63,7 +63,8 @@ return. How bash lost the exit status inside its `wait` builtin is the AI tool's
 of that, not shown: it did not trace bash itself.
 
 By the same reading, the test's other SIGTERM case (the run stopped by a signal at 3 s)
-has the same exposure, though no run has shown it there; the sweeps ran only the slow-ps
+has the same exposure, though no run has shown it there ("anticipated, not yet
+encountered"); the sweeps ran only the slow-ps
 case. The SIGQUIT case does not, because bash's background subshells ignore SIGINT and
 SIGQUIT, so the group's SIGQUIT left the watchdog alone. Why CI hit it in the slow-ps
 case and not the other is not known.
@@ -109,24 +110,29 @@ The new cases of `tools/test_e2e_assign.sh`:
   fails. (With the redirect kept, it did not: bash prints the notice from that wait.)
 
 The AI tool ran these, and the planted faults in the PR's spec check. It also ran sweep 3's
-400 runs again on each version of the fix, with the sleep check valid each time: none of
-400 hung on the first version (7d224ed, the watchdog stopped by SIGKILL), none of 400 on
-the second (a1e3924, woken through the FIFO). The sweep of this last version's script runs
-after this note is committed; its result is in the PR's spec check.
+400 runs again on three versions of the fix, with four streams on 4 CPUs and the sleep
+check valid each time: none of 400 hung on the first (7d224ed, the watchdog stopped by
+SIGKILL; CPUs 0-3), none of 400 on the second (a1e3924, woken through the FIFO; CPUs
+12-15), and none of 400 on the third (5c041bd, the wake written without a PID; CPUs 12-15).
+The version merged differs from the third only in the order of two lines in
+`stop_watchdog` and one check after its wait, and the test's group case; its sweep ran
+after this note was committed, and its result is in the PR's spec check.
 
 ### Left as it is
 
 - **A wait cut short in the timed-out path.** If a signal's trap cuts short the script's
   wait for a watchdog that is still stopping the session after the limit, the cleanup
-  does not wait for it again. Usually the cleanup then stops nothing itself (the script
-  has already noted that the watchdog's stop is the stop), and the script exits with the
-  signal's status while the watchdog, now orphaned, finishes stopping the session: the
-  run's processes can outlive the script by up to about 10 s. In a narrower case, where
-  the limit passes between the script's check for it and its wake, the cleanup's own
-  `stop_session` runs beside the watchdog's and may find the session already empty; if
-  the session's number were reused in that moment, it could signal another session. Both
-  take a signal during a timed-out stop, and no run has shown either ("anticipated, not
-  yet encountered").
+  does not wait for it again. If the watchdog had already written `timedout`, the
+  cleanup stops nothing itself (the script has noted that the watchdog's stop is the
+  stop), and the script exits with the signal's status while the watchdog, now orphaned,
+  finishes stopping the session: the run's processes can outlive the script by up to
+  about 10 s. If the watchdog had not yet written it (its limit passed just as the run
+  ended), the cleanup's own `stop_session` runs beside the watchdog's and may find the
+  session already empty; if the session's number were reused in that moment, it could
+  signal another session. Both take a signal during a timed-out stop, and no run has
+  shown either ("anticipated, not yet encountered"). Without a signal, the same late
+  timeout is handled: the script waits for the watchdog to its end and then notes its
+  stop.
 - **An unarmed watchdog after 5 s.** If the watchdog has not written `armed` within 5 s,
   the script waits for the run anyway, and the start window is open again. No run has
   come near it (the watchdog arms within milliseconds); this too is "anticipated, not yet

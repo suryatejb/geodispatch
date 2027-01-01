@@ -85,8 +85,8 @@ stop_watchdog() { # once: the watchdog is woken through its FIFO, not signalled,
   # The wake needs no PID: it is written whenever the FIFO is open, also for a watchdog
   # forked just before a signal's trap ran, before watchdog=$! could record it.
   if [ -n "$wake" ]; then
-    wake=""
     echo stop >&7 # into the FIFO this script holds open: never blocks, and is never lost
+    wake="" # after the write: a trap between the two writes it again, which is harmless
   fi
   [ -n "$w" ] || return 0
   # Cleared before the wait: a wait cut short by a signal's trap is not made again, since
@@ -98,6 +98,9 @@ stop_watchdog() { # once: the watchdog is woken through its FIFO, not signalled,
   # Woken, it exits 0 with no notice; stderr is left open, so that a watchdog ended by a
   # signal shows in the log (the script's test checks that a passing run has no notice).
   wait "$w" || true
+  # Timed out after the check above (its limit passed as the run ended): the watchdog,
+  # waited for to its end, has emptied the session, whose number may be reused from now on.
+  if [ -e "$ctl/timedout" ]; then stopped=1; fi
 }
 cleanup() {
   # A second signal must not cut the cleanup short: GNU timeout, for one, sends SIGTERM both
@@ -129,8 +132,8 @@ run=$!
 # script's process group (GNU timeout sends one) must not end the watchdog at the moment the
 # same signal's trap takes this script out of its wait for the run. When both happened at
 # once, the watchdog was gone, but the cleanup's wait for it blocked until the run ended,
-# and the run went on (once in CI; 1 to 3 runs in 100 in the AI tool's local sweeps of the
-# signal's timing): bash appears to have lost the watchdog's exit status (the AI tool's
+# and the run went on (once in CI; 1 to 3 runs in 100 under load in the AI tool's local
+# sweeps of the signal's timing): bash appears to have lost the watchdog's exit status (the AI tool's
 # reading; see the notes). The watchdog waits in a builtin read on
 # its FIFO, with no process of its own, and the cleanup wakes it there: it ends by itself,
 # with no signal and no "Killed" or "Terminated" notice in the log. This script holds the
@@ -151,7 +154,7 @@ wake=1
   stop_session
 ) &
 watchdog=$!
-n=0 # a foreground wait for the watchdog to ignore the signals (see the watchdog), up to 5 s
+n=0 # a foreground wait for the watchdog to ignore the signals (see the watchdog): 500 turns, 5 s at least
 while [ ! -e "$ctl/armed" ] && [ "$n" -lt 500 ]; do sleep 0.01; n=$((n + 1)); done
 wait "$run" || status=$?
 stop_watchdog # before the session is found empty: a watchdog firing later would stop a free number
