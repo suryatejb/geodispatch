@@ -26,14 +26,18 @@ low-latency online path that serves decisions from the same live data.
 
 ## 2. Goals, targets and non-goals
 
-### Initial targets (revised after Phase 0 measurements)
+### Targets (revised after Phase 0 measurements)
 
-Numbers are written down before measuring, and revised honestly after Phase 0.
+Numbers are written down before measuring, and revised honestly after Phase 0. The
+revision below was proposed from the Phase 0 baseline (see the
+[engineering notes](notes/2026-12-22-the-baseline-results.md#proposed-revised-targets)),
+and I approved it on 2027-01-01. Phase 0's own targets were 10,000 updates/s, and a nearest-k
+p99 under 20 ms and p99.9 under 50 ms at 2,000 queries/s, measured open-loop.
 
 | Area | Target |
 |---|---|
-| Location updates | 10,000 vehicles × 1 update/s = 10,000 updates/s (matches GeoPulse) |
-| Nearest-k query | p99 under 20 ms, p99.9 under 50 ms at 2,000 queries/s, measured open-loop |
+| Location updates | 10,000 vehicles × 1 update/s = 10,000 updates/s (matches GeoPulse), and the index tier keeps up with 100,000 updates/s |
+| Nearest-k query | p99 under 10 ms, p99.9 under 25 ms at 2,000 queries/s, end to end through the gateway, measured open-loop |
 | Assignment | 500 assignments/s; **zero double assignments** under every fault test |
 | Leader failover | Affected shard writable again within 2 s |
 | AZ loss | Service continues; no acknowledged assignment lost |
