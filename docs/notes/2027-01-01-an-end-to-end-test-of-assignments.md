@@ -1,7 +1,7 @@
 ## 2027-01-01: an end-to-end test of assignments in CI
 
-An AI tool wrote this test and these notes; I have not reviewed them. It drafted them in
-block 13, on 2026-12-24, and they waited for `tools/assigntest.sh` (#47) to reach `main`.
+An AI tool wrote this test and these notes; I have not reviewed them. They are dated by
+their last revision (UTC). It drafted them in block 13, on 2026-12-24, and they waited for `tools/assigntest.sh` (#47) to reach `main`.
 I asked for it (block 13, answer 7): a short, bounded end-to-end test in CI that runs `assignload`
 against a real `assignd` and checks that the run counts and that every check ran, with a
 planted fault that breaks the server's Assign times.
@@ -17,8 +17,9 @@ leader. The run is short and fixed:
 It is a check that the pieces work together, not a measurement: its numbers are not
 reported anywhere. Before the first push, the AI tool ran it from a clean copy on my
 laptop (WSL 2, 16 CPUs): it passed ("the run counts, and every check ran") in 31 s, the
-builds included, and left nothing running. On CI's runner, the first push's run passed
-too.
+builds included, and left nothing running. On CI's runner, the real run passed on the
+pull request's first commit too, although shellcheck failed there (CI's steps of this job
+run even after an earlier one fails).
 
 The replicas run at the test clusters' timing, 50 ticks of 40 ms, not production's 10
 ticks of 100 ms. An election during the run makes it invalid, and the notes on the test
@@ -51,9 +52,12 @@ own list, with GOMAXPROCS 2.
     every vehicle was free at the end.
 
 The run script runs in a session of its own, under a limit of 480 s. At the limit, or
-when the script exits for any reason, every process left in that session is stopped:
-`tools/assigntest.sh` starts its processes under timeouts that each put them in a process
-group of their own, so stopping one group would not reach them.
+when the script exits for any reason, a signal included, every process left in that
+session is stopped: `tools/assigntest.sh` starts its processes under timeouts that each put
+them in a process group of their own, so stopping one group would not reach them. They
+get SIGTERM first, so that `tools/assigntest.sh`'s own EXIT trap stops its replicas and
+removes its folders (one of them in /dev/shm), and SIGKILL after 10 s if any is left. The
+script says so if processes of the run were still running when the run script ended.
 
 `tools/e2e_assign.sh` also fails if `tools/assigntest.sh` did not end cleanly (a replica
 not running at the end, or not stopping cleanly), or if the run left no result or more
@@ -62,12 +66,14 @@ than one.
 ### Known-bad inputs
 
 - `tools/test_e2e_check.py`: each check above refuses a made-up result built to fail it,
-  including fields written as null or left out.
+  including fields, and the parts of the result that hold them, written as null or left
+  out, without an error that would stop it listing the other problems.
 - `tools/test_e2e_assign.sh`: with a fake `tools/assigntest.sh`, a run that counts
   passes, and says the run script was a fake; an invalid run, a valid result from a run
   script that failed, a run with no result, one with two results, a result with a valid
-  verdict but the election check's record missing, a run past its limit (which must leave
-  nothing running), and a keep directory that is not empty each fail.
+  verdict but the election check's record missing, a run past its limit and a run stopped
+  by a signal (each of which must leave nothing running and let the fake's own EXIT trap
+  remove its folder), and a keep directory that is not empty each fail.
 - Planted faults: the AI tool ran them, each three times in a clean copy, with the output
   saved in my evidence folder (not in the repository). On the pull request's first commit,
   all 9 were caught in 3 of 3 runs. For the one I asked for, the server not recording its

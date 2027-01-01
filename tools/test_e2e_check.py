@@ -142,13 +142,22 @@ class Checks(unittest.TestCase):
         self.refused(lambda d: d["rides"].update(assigns_sent=None), "rides completed")
         self.refused(lambda d: d["assign"]["rates"].update(achieved_share=None), "the generator sent under")
 
+    def test_a_part_written_as_null_is_refused_without_an_error(self):
+        self.refused(lambda d: d.update(server=None), "the server's info is not recorded")
+        self.refused(lambda d: d["server"].update(call_times=None), "no Assign times")
+        self.refused(lambda d: d["server"]["gauges"].update({e.TERM: None}), "the Raft term changed, or was not read")
+        self.refused(lambda d: d["assign"].update(latency_from_scheduled=None), "no assign was measured")
+        self.refused(lambda d: d["assign"].update(rates=None), "the generator sent under")
+        self.refused(lambda d: d.update(rides=None), "rides completed")
+        self.refused(lambda d: d["rides"].update(vehicles=None, vehicles_free_at_end=None), "vehicles free at the end")
+
     def test_too_few_server_assign_times_are_refused(self):
         self.refused(lambda d: d["server"]["call_times"]["Assign"].update(count=494), "under 99% of the 500 assigns measured")
 
     def test_server_assign_times_of_zero_are_refused(self):
         self.refused(lambda d: d["server"]["call_times"]["Assign"].update(mean_ms=0), "not above 0")
 
-    def test_no_commit_times_are_refused(self):
+    def test_a_commit_count_of_zero_is_refused(self):
         self.refused(lambda d: d["server"]["histograms"][e.COMMIT_HISTOGRAM].update(count=0), "no commit times")
 
     def test_vehicles_left_busy_are_refused(self):

@@ -41,6 +41,12 @@ def positive(x):
     return number(x) is not None and x > 0
 
 
+def obj(x):
+    """x if it is an object (a dict), else an empty one: a part written as null, or as
+    something other than an object, reads as missing, so its checks fail without an error."""
+    return x if isinstance(x, dict) else {}
+
+
 def problems(d, commit):
     """Every reason the result does not pass, in the order of the checks."""
     out = []
@@ -49,52 +55,53 @@ def problems(d, commit):
         if not ok:
             out.append(why)
 
-    p = provenance_problem(d)
+    # provenance_problem reads the server's info as an object.
+    p = provenance_problem(d) if obj(obj(d.get("server")).get("info")) else "the server's info is not recorded"
     need(p is None, p)
     need(d.get("git_commit") == commit, f"the run was built from {d.get('git_commit')!r}, not {commit!r}")
     # assignload's verdict.
     need(d.get("valid") is True, f"assignload says the run is invalid: {d.get('invalid_because')}")
     need(d.get("invalid_because") == [], f"assignload lists reasons the run is invalid: {d.get('invalid_because')}")
     # The run asked for, and the replicas' timing.
-    config, info = d.get("config", {}), d.get("server", {}).get("info", {})
+    config, info = obj(d.get("config")), obj(obj(d.get("server")).get("info"))
     for flag, (field, want) in RUN.items():
         need(field in config and same(want, config[field]), f"the run's {field} is {config.get(field)!r}, not {want!r} ({flag})")
     for field, want in SERVER.items():
         need(info.get(field) == want, f"the server's {field} is {info.get(field)!r}, not {want!r}")
     # Each of assignload's checks, from what it recorded.
-    server = d.get("server", {})
+    server = obj(d.get("server"))
     need(server.get("raft_checks") == "done", f"the election check's state is {server.get('raft_checks')!r}, not 'done'")
-    gauges = server.get("gauges", {})
+    gauges = obj(server.get("gauges"))
     need(gauges.get(LEADER) == {"start": 1, "end": 1}, f"the target did not lead at both ends of the window: {gauges.get(LEADER)}")
-    term = gauges.get(TERM, {})
+    term = obj(gauges.get(TERM))
     need(number(term.get("start")) is not None and term.get("start") == term.get("end"),
          f"the Raft term changed, or was not read, in the window: {term}")
-    assign_times = server.get("call_times", {}).get("Assign", {})
+    assign_times = obj(obj(server.get("call_times")).get("Assign"))
     need(positive(assign_times.get("count")), f"the server reported no Assign times: {assign_times or 'none'}")
-    a = d.get("assign", {})
+    a = obj(d.get("assign"))
     # assignload checks only that the server counted some Assign times; read again, the
     # server's count in the window must also be about the assigns assignload measured
     # in it (the same window, scraped at its ends), and their mean above 0.
-    measured = a.get("latency_from_scheduled", {}).get("count")
+    measured = obj(a.get("latency_from_scheduled")).get("count")
     if positive(assign_times.get("count")) and positive(measured):
         need(assign_times["count"] >= SHARE * measured,
              f"the server counted {assign_times['count']} Assign times, under {SHARE:.0%} of the {measured} assigns measured")
         need(positive(assign_times.get("mean_ms")), f"the server's Assign times have a mean of {assign_times.get('mean_ms')!r} ms, not above 0")
-    need(positive(server.get("histograms", {}).get(COMMIT_HISTOGRAM, {}).get("count")), "the server reported no commit times")
-    rates = a.get("rates", {})
+    need(positive(obj(obj(server.get("histograms")).get(COMMIT_HISTOGRAM)).get("count")), "the server reported no commit times")
+    rates = obj(a.get("rates"))
     need(rates.get("valid") is True and number(rates.get("achieved_share")) is not None and rates["achieved_share"] >= SHARE,
          f"the generator sent under {SHARE:.0%} of what it scheduled: {rates or 'not recorded'}")
     need(positive(measured), "no assign was measured")
     need(a.get("errors", None) == {}, f"assigns answered with an error: {a.get('errors', 'not recorded')}")
     for field in ("censored", "unfinished", "unsent_at_end"):
         need(a.get(field, None) == 0, f"the assigns' {field} is {a.get(field, 'not recorded')}, not 0")
-    r = d.get("rides", {})
+    r = obj(d.get("rides"))
     need(positive(r.get("assigns_sent")) and r.get("completed") == r.get("assigns_sent"),
          f"rides completed {r.get('completed')!r} of {r.get('assigns_sent')!r} assigns sent")
     need(r.get("assigns_not_sent_no_free_vehicle", None) == 0,
          f"assigns found no free vehicle: {r.get('assigns_not_sent_no_free_vehicle', 'not recorded')}")
     need(r.get("failures", None) == {}, f"rides failed: {r.get('failures', 'not recorded')}")
-    need("vehicles" in r and r.get("vehicles_free_at_end") == r.get("vehicles"),
+    need(positive(r.get("vehicles")) and r.get("vehicles_free_at_end") == r.get("vehicles"),
          f"vehicles free at the end: {r.get('vehicles_free_at_end')!r} of {r.get('vehicles')!r}")
     return out
 
