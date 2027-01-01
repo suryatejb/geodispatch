@@ -13,7 +13,7 @@ the 10 ticks. The times at the 10 ms test tick below are as they were before.
 The same holds for the two `cmd/assignd` tests about elections that #21 added (the
 failure test and `TestStepDownIsLogged`): when #21 took in that change, they moved to the
 timing of `internal/raftnode`'s tests about elections, the production 10 ticks at
-`electionTestTick` (250 ms now), so the table's row and the bullet under "Not fixed"
+`electionTestTick` (250 ms now), so the table's row and the bullet under "Fixed since"
 about them describe their 20 ms tick before
 ([the failure test's notes](2026-12-23-the-phase-1-failure-test.md)). The ticks have
 changed again since: 40 ms for the tests not about elections, in both packages, and
@@ -164,17 +164,22 @@ the race detector, a slow case. The disks the replicas get on AWS are measured w
 same benchmark when the replicas first run there, where the timeout may need to change
 (anticipated, not yet encountered).
 
-### Not fixed
+### Fixed since
 
-- The two tests about elections run at about an 80 ms shortest wait, under the rule
-  against both the laptop's slowest sync and CI's. They can still see an unplanned
-  election on a disk or runner whose sync, or a stall, takes longer than that. They are left at the
-  production timeout, as I decided; issue #42 tracks it.
-- Fixed since, when #21 took in the stall fix: the two `cmd/assignd` tests about
+- When this entry was written, the two tests about elections in `internal/raftnode` ran
+  at about an 80 ms shortest wait, under the rule against both the laptop's slowest sync
+  and CI's, so they could see an unplanned election on a disk or runner whose sync, or a
+  stall, took longer than that. They were left at the production timeout, as I decided;
+  issue #42 tracks it. Since the test clusters' new timing (above), they run at 10 ticks
+  of 250 ms, a shortest wait of about 2 s.
+- When #21 took in the stall fix: the two `cmd/assignd` tests about
   elections (the failure test and `TestStepDownIsLogged`, added by #21) ran at 10 ticks
   of their 20 ms tick, a shortest wait of about 160 ms, which met the rule against the
   laptop's slowest sync but not against CI's; two of the CI samples above, 167 and
   203 ms, came from these tests' own replicas. They now run at 10 ticks of 250 ms, a
   shortest wait of about 2 s, which meets it against both.
+
+### Not fixed
+
 - `ElectionTicks` has no upper bound: a mistyped large value would make a failover very
   slow. Whether to cap it is my decision to make.

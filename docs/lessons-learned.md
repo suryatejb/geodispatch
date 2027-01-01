@@ -18,6 +18,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - [A field a command does not use was never checked](#a-field-a-command-does-not-use-was-never-checked)
 - [The test disk forgot too much](#the-test-disk-forgot-too-much)
 - [The test disk also forgot too little](#the-test-disk-also-forgot-too-little)
+- [A signal to the whole group stopped the watchdog too](#a-signal-to-the-whole-group-stopped-the-watchdog-too)
 
 [Who did what](#who-did-what) · [What I'd do next](#what-id-do-next)
 
@@ -274,6 +275,38 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   these choices were mine: they wait for my review.
 - **Takeaway:** a planted fault shows that a test sees a rule; it can't show that the
   test knows every way the world breaks it.
+
+### A signal to the whole group stopped the watchdog too
+
+- **Status:** Encountered.
+- **Problem:** CI's end-to-end job failed once, on a commit that changed none of its
+  files. In one case of `tools/test_e2e_assign.sh`, `tools/e2e_assign.sh` got SIGTERM from
+  GNU timeout and should have stopped its run and exited. Instead it hung until timeout's
+  `-k` killed it 30 s later, and the run went on.
+- **Why it happens:** GNU timeout signals the command and then its whole process group.
+  The script's watchdog, a background subshell, was in that group and did not keep the
+  script's traps, so the same signal killed it. That signal's trap took the script out of
+  its `wait` for the run at the same moment. The script's cleanup then waited for the
+  watchdog, and that wait did not return until the run ended. The process trees showed
+  the watchdog already reaped. How bash lost its exit is the AI tool's reading of the trees
+  and traces, not shown: it did not trace bash itself.
+- **How it was found:** the failure was not retried. The case was run on `main` with the
+  signal moved through a range of delays, and 17 of 978 runs hung: 1 to 3 in 100 under
+  load, with four runs at once on 4 CPUs. The process trees and a trace of the script
+  showed each hung run stuck in the cleanup's wait for the watchdog.
+- **Fix:** #67. The watchdog ignores TERM, INT, HUP and QUIT, and the script waits for
+  the run only once it does. The cleanup wakes the watchdog through a FIFO instead of
+  signalling it, and never waits for it twice. A new case sends the group signal to the
+  watchdog directly, and it fails on `main`'s script. After the fix, five sweeps of 400 runs
+  each, one on each version of the fix, the last on the merged commit, had no hang.
+- **Prevention:** a helper process that a script starts is in the script's process
+  group, so any signal to the group reaches it too. It must be ready for that signal, or
+  be woken by something other than a signal.
+- **Who did what:** an AI tool reproduced the failure, wrote the fix and its tests, and
+  ran the sweeps; automated reviews refined the fix over four rounds. None of these
+  choices were mine: they wait for my review.
+- **Takeaway:** a flaky test in a script that stops processes is a race between signals;
+  only a sweep of the signal's timing under load makes it show.
 
 ## Who did what
 
