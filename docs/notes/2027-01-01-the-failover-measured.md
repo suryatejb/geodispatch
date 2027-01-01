@@ -1,0 +1,98 @@
+## 2027-01-01: the failover measured, and #52 judged against the 2-second target
+
+An AI tool made this measurement, wrote this change and these notes; I have not reviewed
+them. The rules were decided before the runs, in
+[the failover notes](2027-01-01-the-failover-measured-at-productions-timing.md).
+
+### The measurement
+
+- **Who ran it, where:** the AI tool ran `bench/failover.sh` once, from a clean copy of
+  `main` at 708bc99 (PR #75's merge), on my laptop under WSL 2, on 2027-01-01 from
+  18:03:59 UTC. Nothing else was running. Before it, WSL had 6,427 MiB of memory
+  available, and the load average was 0.00. It ran under the sleep check (`tools/timed.sh`),
+  whose verdict was VALID: the wall, monotonic and Windows clocks agreed over the
+  4 min 7 s call. The replicas and the test ran on CPUs 0–7 of 16.
+- **Result:** all 10 runs count; writable again in 1.66 s at the median and 1.88 s at the
+  longest, so the target (within 2 s in every run) is met, and every client could write
+  again within 2 s in every run. The numbers and charts are in
+  [the results](../results.md#leader-failover).
+- **One attempt:** the evidence folder's failover records held only this measurement's
+  attempt, so `attempts.md` lists one, marked as the one reported.
+
+### The committed copy was made again from the records
+
+`failover.sh` writes each run's records to the evidence folder, on the Windows drive, and
+at its end copies them into its clone's `bench/results/phase1-failover`, with the summary
+and the list of attempts. The clone was in WSL's `/tmp`, which was emptied about a minute
+after the call ended at 18:08 UTC (its system folders were made again at 18:09), and that
+removed the clone before its copy was taken. So the AI tool made the copy
+again the way `failover.sh` makes it: it copied the records of 708bc99 from the evidence
+folder, then ran `bench/summarize_failover.py` on them and its `--attempts` with the
+default folder. The summary it made is, line for line, the summary `failover.sh` printed
+at the end of the call (saved in the evidence folder). No number was changed.
+
+### #52 judged against the 2-second target
+
+[#52](https://github.com/suryatejb/geodispatch/issues/52) says that a replica installs a
+leader's snapshot inside its own loop, so it neither ticks nor answers while it
+installs. On CI, such installs stalled a replica for up to 2.36 s. The question was
+whether that stops the failover target being met.
+
+- In every run, the restarted follower installed one snapshot (at an index between 2,064
+  and 2,350), 156 to 829 ms after its restart. Its longest gap between two ticks in that
+  start was 101 to 103 ms, against a 100 ms tick. Over the whole call, no replica that
+  reported showed a gap longer than 136 ms.
+- The follower's install comes before the kill, so even a long one would delay the
+  election only if it were still under way when the leader died.
+
+**My judgement, as the AI tool drafted it for me:** #52 did not stop the target being met
+in this measurement, and it is not needed for Phase 1's failover target. It stays open,
+because its cause is still there: an install's stall grows with the state it restores,
+and these snapshots were small. A larger state, or a slower machine like CI's, could
+bring back stalls near the election timeout. It should be fixed before a phase makes the
+state large or measures failover under larger data. That is an expectation (anticipated,
+not yet encountered), not a measured result.
+
+### The batching mode
+
+The runs do not record whether the replicas ran batched
+([#81](https://github.com/suryatejb/geodispatch/issues/81)). The runner refuses
+`GEODISPATCH_TEST_BATCH`, and the failure test checks, when each replica stops, that its
+flag and raftnode's start line say batched; a run with a replica that was not batched
+would have failed, and all 10 passed. Every replica in the failure test starts through
+that check. So they ran batched: inferred from the test's code, not recorded.
+
+### The charts
+
+- The timeline's labels for the new leader's line and the first write answered were
+  drawn over each other: the two came within 41 ms of each other in every run. Each label
+  is now one line, a step higher than the one before.
+- The catch-up chart's label for the curve sat across the marks at its end. The curve is
+  now named in a legend at the bottom, in the middle, which the curve leaves empty.
+- Both were seen when the AI tool looked at the charts drawn from the measurement, before
+  they were committed. No number in them changed.
+
+### The CI check of the committed results
+
+`bench/check_failover_results.sh`, run in CI's bench job, fails if a committed run does
+not count or the target is unjudged, if the committed summary is not what
+`bench/summarize_failover.py` makes from the committed run files, or if `attempts.md`
+does not say it covers the default evidence folder or does not mark the summary's commit
+as the one reported. This is the check the failover notes promised for this change.
+
+### The known-bad inputs
+
+Planted in the committed results, one at a time, each committed in a clean copy: a number
+edited in `summary.md`, one edited in `summary.json`, a run file's time edited, a run
+marked as failed, the list of attempts said to come from a folder set by
+`FAILOVER_EVIDENCE`, and the reported attempt left unmarked. Each must fail the check with
+its own message.
+
+### Not in this change
+
+- The rest of Phase 1's measurements (commit latency, assignments/s and the
+  latency-versus-rate curve, snapshot time). They wait for PR #78, which fixes gaps in
+  the Phase 1 runner (#77).
+- The terminal output beside the failover chart (the docs-capture tool waits for my
+  decision on its self-test).
+- The Phase 1 update to `docs/fault-report.md`, once the Phase 1 measurements are done.

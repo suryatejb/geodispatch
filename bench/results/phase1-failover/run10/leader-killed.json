@@ -1,0 +1,55 @@
+{
+  "Name": "leader killed",
+  "Tick": "100ms",
+  "ElectionTicks": 10,
+  "SnapshotEvery": 20,
+  "KeepEntries": 100,
+  "TryTimeoutMs": 300,
+  "DataFS": "ext4",
+  "Killed": 3,
+  "LeaderAtKill": 3,
+  "TermAtKill": 2,
+  "LeaderAfter": 1,
+  "TermAfter": 3,
+  "Lagging": 1,
+  "LaggingInstalls": 1,
+  "Report": {
+    "Acknowledged": 2363,
+    "Unknown": 48,
+    "Failed": 0,
+    "Total": 4774,
+    "Resume": {
+      "0": 1399086300,
+      "1": 1399114212,
+      "2": 1407628638,
+      "3": 1399105697
+    },
+    "Unavailable": 1407628638,
+    "FirstAnswered": 1399086300,
+    "Election": 1394324334,
+    "LongestGap": 1399392850,
+    "SinceLastWrite": 306550,
+    "Problems": null
+  },
+  "ElectionMs": 1394.324334,
+  "FirstAnsweredMs": 1399.0863,
+  "UnavailableMs": 1407.628638,
+  "LongestGapMs": 1399.39285,
+  "ResumeMs": {
+    "0": 1399.0863,
+    "1": 1399.114212,
+    "2": 1407.628638,
+    "3": 1399.105697
+  },
+  "CatchUp": {
+    "RestartedMs": -1372.847,
+    "SentMs": -30.915,
+    "AnsweredMs": -0.244,
+    "Installs": [
+      {
+        "AtMs": -543.5319999999999,
+        "Index": 2350
+      }
+    ]
+  }
+}

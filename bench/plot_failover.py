@@ -64,12 +64,14 @@ def timeline(s, rep, ops):
                        facecolors=color, edgecolor="white", linewidth=0.3)
     marks = (("leader killed", 0.0), ("new leader's line", rep["ElectionMs"]),
              ("first write answered", rep["FirstAnsweredMs"]))
+    # One line per label, each a step higher than the one before: the first write is often
+    # answered within tens of ms of the new leader's line, so labels side by side collide.
     for i, (label, at) in enumerate(marks):
         ax.axvline(at, color=TEXT, linewidth=1, linestyle=(0, (4, 3)) if i else "-")
-        ax.annotate(f"{label}\n{at / 1000:.2f} s", (at, len(clients) - 0.4), xytext=(4, 0), textcoords="offset points",
-                    va="bottom", fontsize=8, color=TEXT)
+        ax.annotate(f"{label} {at / 1000:.2f} s", (at, len(clients) - 0.45 + 0.45 * i), xytext=(4, 0),
+                    textcoords="offset points", va="bottom", fontsize=8, color=TEXT)
     ax.set_yticks(range(len(clients)), [f"client {c}" for c in clients])
-    ax.set_ylim(-0.6, len(clients) + 0.6)
+    ax.set_ylim(-0.6, len(clients) + 1.0)
     ax.set_xlim(-BEFORE_MS, end)
     ax.set_xlabel("ms from the kill")
     ax.grid(axis="y", visible=False)
@@ -100,8 +102,9 @@ def catch_up(s, rep, ops):
     fig.subplots_adjust(left=0.09, right=0.98, top=0.86, bottom=0.3)
     ax.step([0.0] + answered, range(len(answered) + 1), where="post", color=BLUE, linewidth=2,
             label="writes the group answered since the restart")
-    ax.annotate("writes the group answered\nsince the restart", (answered[-1] if answered else 0, len(answered)),
-                xytext=(-6, 6), textcoords="offset points", ha="right", va="bottom", fontsize=8, color=TEXT)
+    # Named in a legend at the bottom, in the middle, which the rising curve leaves empty,
+    # clear of the marks and their labels at either end.
+    ax.legend(loc="lower center", frameon=False, fontsize=8)
     top = max(len(answered), 1)
     marks = [("restarted", 0.0)] + [(f"installed a snapshot\nat index {i['Index']:,}", i["AtMs"] - t0) for i in cu["Installs"]] \
         + [("first write sent", cu["SentMs"] - t0), ("first write answered", cu["AnsweredMs"] - t0)]

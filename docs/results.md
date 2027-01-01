@@ -11,6 +11,7 @@ produced. Nothing here ran on AWS.
 | 0 | Nearest-k p99 1.47 ms, p99.9 1.82 ms at 2,000 queries/s, k = 10, with 10,000 updates/s (open loop, from each request's scheduled time) | One process, local (WSL), 4 server CPUs | Phase 0's: p99 under 20 ms, p99.9 under 50 ms (revised after Phase 0: under 10 ms and 25 ms, end to end through the gateway) |
 | 0 | One index process kept up with 1,280,000 updates/s; at 2,560,000 it no longer did | Same | Phase 0's: 10,000 updates/s (revised after Phase 0: the index tier keeps up with 100,000) |
 | 0 | The single index lock stays: updates were not slower with queries (ratio 0.31; the rule needed above 3 and above 5 ms) | Same, on 2 and 4 server CPUs | A rule written before the runs |
+| 1 | Leader killed under load: writable again in 1.66 s at the median, 1.88 s at the longest, of 10 runs at production's timing; every client within 2 s in every run | Three replicas and four clients, local (WSL), CPUs 0–7 | Affected shard writable again within 2 s: met |
 
 ## Phase 0: skeleton and baseline
 
@@ -78,3 +79,77 @@ at zero. Drawn on 2026-12-22 by `bench/plot.py` from the run files.*
   The CPUs are WSL's virtual CPUs, pinned with `taskset`, not dedicated cores.
 - 1,280,000 updates/s means 128 updates per vehicle per second; it measures the index,
   not a realistic fleet.
+
+## Phase 1: one replicated assignment shard (in progress)
+
+**What was built so far:** `assignd`, one three-replica Raft group (etcd's raft library)
+that decides vehicle assignments, with its WAL, snapshots and log compaction, proposals
+batched into one Ready, and a failure test that kills the leader under load, sends every
+acknowledged assignment again with its idempotency key (it must come back the same), and
+checks the recorded run (`check/history`). The rest of Phase 1's
+measurements (commit latency, assignments/s and its latency-versus-rate curve, snapshot
+time) are not yet made.
+
+**Status:** not met yet. The failover target is met (below); the other measurements and
+the other "done when" items are still open.
+
+### Leader failover
+
+**How it was measured:** `bench/failover.sh` ran the failure test's good case ("leader
+killed") 10 times, one at a time, each against a fresh three-replica group, from `main`
+at commit 708bc99, on 2027-01-01. The replicas ran at production's timing: a 100 ms tick
+and 10 election ticks (etcd's raft then draws each follower's election timeout between 1
+and 2 s), batched as `assignd` runs by default. Four clients sent assignments and
+completions throughout; one follower was stopped while the leader compacted its log, so
+it had to catch up from a snapshot when it restarted, and then the leader was killed
+with SIGKILL. **Writable again** is the time from the kill to the end of the first write,
+started after the kill, that the group answered with a result. A try not answered within
+300 ms is given up and sent to another replica, and that wait counts: it is what a client
+sees. The replicas and the test ran on CPUs 0–7 of 16, on one machine under WSL, over
+127.0.0.1, with the sleep check (VALID) and nothing else running. The rules, including
+what counts as a run, were written before the runs; they were revised once after one
+trial run's numbers had been seen, as [the notes](notes/2027-01-01-the-failover-measured-at-productions-timing.md)
+record. The run files are in `bench/results/phase1-failover`; `bench/summarize_failover.py`
+makes the summary from them, and CI checks that the committed summary is what they give.
+
+**The numbers** (ms from the kill; all 10 runs count):
+
+| | New leader's first line | Writable again | Every client writing again | Longest gap between answered writes |
+|---|---|---|---|---|
+| Median | 1,633 | 1,657 | 1,659 | 1,661 |
+| Longest | 1,857 | 1,884 | 1,886 | 1,886 |
+
+Every run was writable again within 2 s, between 1.31 and 1.88 s, so the target is met.
+Almost all of the time is the election timeout: the first write was answered within 41 ms
+of the new leader's first line in every run.
+
+![Four rows of bars, one per client, from 2 s before the kill to 7 s after it: blue bars (answered) before the kill, orange bars (outcome unknown) from the kill until about 1.6 s, then blue again](../bench/charts/phase1-failover-timeline.png)
+
+*The leader killed under load: each bar is one try of a call, coloured by what the client
+learned, in run 8 (the lower of the two middle runs). Drawn on 2027-01-01 by
+`bench/plot_failover.py` from the committed run files.*
+
+![A rising step line of writes the group answered, from the follower's restart: a snapshot installed 0.33 s after the restart, the first write sent to it at 0.83 s and answered at 0.85 s](../bench/charts/phase1-snapshot-catch-up.png)
+
+*The stopped follower catching up from a snapshot, in the same run. The follower answers
+the write only once it has applied the entries before it, so the answer bounds when the
+catch-up ended; the test sends that write some time after it sees the install. Drawn on
+2027-01-01 by `bench/plot_failover.py` from the committed run files.*
+
+**What these numbers don't show:**
+
+- One group on one machine: no network between replicas, no second shard, no AWS. The
+  CPUs are WSL's virtual CPUs, pinned with `taskset`.
+- A small state machine: each snapshot the follower installed was at an index between
+  2,064 and 2,350. On CI, snapshot installs stalled a replica's loop for up to 2.36 s
+  ([#52](https://github.com/suryatejb/geodispatch/issues/52)); here the restarted
+  follower's longest gap between two ticks was at most 103 ms, against a 100 ms tick.
+  A larger state, or a slower machine, could bring those stalls back.
+- The 10 runs do not record whether the replicas ran batched. The runner refuses the
+  tests' switch that turns batching off, and the failure test checks each replica's
+  batch line when it stops, so a passing run ran batched; that is inferred from the test's
+  code, not recorded ([#81](https://github.com/suryatejb/geodispatch/issues/81)).
+- The time to the new leader's line is taken on the wall clock, the others on the
+  monotonic clock ([#79](https://github.com/suryatejb/geodispatch/issues/79)).
+- The terminal output that the outline pairs with the failover chart is not here yet: the
+  tool for it waits for a decision on its self-test.
