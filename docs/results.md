@@ -112,7 +112,12 @@ a run, were written before the runs; they were revised during the reviews, after
 run's numbers had been seen, as [the
 notes](notes/2027-01-01-the-failover-measured-at-productions-timing.md) record. The run
 files are in `bench/results/phase1-failover`; `bench/summarize_failover.py` makes the
-summary from them, and CI checks that the committed summary is what they give.
+summary from them, and CI checks that the committed summary is what they give. That
+committed copy was made again after the run: WSL's `/tmp`, which held the runner's clone,
+was emptied before the runner's copy could be taken. So the AI tool copied the per-run
+records saved in the evidence folder and ran `bench/summarize_failover.py` on them, as the
+runner does. The summary it made is, line for line, the one the runner printed at the end
+of the call ([the notes](notes/2027-01-01-the-failover-measured.md) say how).
 
 **The numbers** (ms from the kill; all 10 runs count):
 
