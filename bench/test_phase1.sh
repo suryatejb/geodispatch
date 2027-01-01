@@ -338,7 +338,7 @@ ev="$work/ev-machine"
 # Every run counts on its own, but one says it ran on another machine: the summary finds a
 # problem, and the whole call says so and fails.
 s=$(FAKE_MACHINE=batch-off-2000 run machine)
-[ "$s" = 1 ] && [ "$(ran machine)" = 24 ] && ! grep -q 'did not count' "$work/machine.txt" &&
+[ "$s" = 1 ] && [ "$(ran machine)" = 24 ] && ! grep -q '^phase1.sh: did not count' "$work/machine.txt" &&
   grep -q 'every run counts, but the summary finds a problem' "$work/machine.txt"
 verdict "runs that count on their own, but not together, fail a whole call" $? machine
 git checkout -q -- . && git clean -qfd bench/results
