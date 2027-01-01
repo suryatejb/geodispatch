@@ -13,7 +13,8 @@ or a reading at the histogram's top. Both leave no upper bound at all. A third c
 left out: an upper bound exists (the p99.9, with at most 0.9% censored), but it is not
 under the limit. There the reason named a cause that had not happened. The reason now
 names the cause the first such run shows: the two causes of no bound, as before, or "its
-upper bound, the p99.9, was N ms". A test covers each. The docstring of the figures now
+upper bound, the p99.9, was N ms". Tests cover all three: too many censored, a p99.9 at
+the histogram's top, and a p99.9 not under the limit. The docstring of the figures now
 says that `assign_p99_upper_ms` is an upper bound that need not be under the limit. The
 numbers do not change, only the text.
 
@@ -31,7 +32,8 @@ row is unchanged.
 ### Issue #62: the linearizability notes
 
 Run b4's pre-vote came 2.525 s after the second kill, not 2.52 s (the saved lines give
-41.353884 and 43.879106). Three paragraphs are re-wrapped. No claim changes.
+41.353884 and 43.879106). Two paragraphs and one item of the checks list are re-wrapped.
+No claim changes.
 
 ### Left open
 

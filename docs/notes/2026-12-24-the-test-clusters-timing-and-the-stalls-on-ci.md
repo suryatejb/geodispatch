@@ -105,7 +105,7 @@ stalls with no message between them, about 1.8 s, would keep the leadership. Thr
 encountered). The test does not check that the follower sends between syncs. In run
 51607969975, the 700 ms case at the test timing (a 30 ms tick) showed a tick gap of
 724 ms, one stall, and in run 51617148142 (CI on c1f8aa0), the 900 ms case at the test
-timing showed 906 ms.
+timing (a 40 ms tick by then) showed 906 ms.
 
 ### The rule, and the timing
 

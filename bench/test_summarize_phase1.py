@@ -301,6 +301,18 @@ class Summary(unittest.TestCase):
         self.assertIn("): not met: run 1's assign p99 was only a lower bound, with no upper bound under 500 ms\n",
                       p1.markdown(s))
 
+    def test_a_p99_9_at_the_histogram_top_gives_a_censored_run_no_bound_at_all(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            runs[("batch-on-500", 1)]["assign"]["censored"] = 5  # at most 0.9%, so only the top stops the bound
+            runs[("batch-on-500", 1)]["assign"]["latency_from_scheduled"]["p99_9_ms"] = 60_000.0
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertIsNone(s["settings"]["batch-on-500"]["runs"][0]["assign_p99_upper_ms"])
+        self.assertEqual(s["stopped_at"]["on"], (500, "a run's assign p99 was only a lower bound, with no upper bound "
+                                                      "under 500 ms (censored assigns over 0.9% of the measured ones, "
+                                                      "or a reading at the histogram's top), so not shown to be under it"))
+
     def test_values_past_the_histogram_mark_only_a_reading_at_its_top(self):
         with tempfile.TemporaryDirectory() as tmp:
             runs = self.all_runs()
