@@ -2,8 +2,8 @@
 
 An AI tool wrote this change and these notes; I have not reviewed them. They are dated by
 their last revision (UTC). The rules below were first written before any run at
-production's tick, with no number seen; their one revision, which came after one such
-run's numbers had been seen, is described under "Runs at production's tick before the
+production's tick, with no number seen; their revision, which came after one such run's
+numbers had been seen, is described under "Runs at production's tick before the
 measurement". All of them come before the measurement's runs.
 
 ### Why
@@ -41,8 +41,11 @@ ticks of 100 ms (#66).
   binary once, on Linux's own disk rather than the Windows drive, checks that the tree
   and HEAD did not change while it built, and pins each run to CPUs 0-7. Each run's
   folder records, beside the test's report, the run's elapsed time by the wall clock and
-  by the monotonic clock, who built the binary, and the load average before the run. The
-  test hooks it has for its own tests are refused outside them.
+  by the monotonic clock, who built the binary, the memory available and where that
+  figure came from, and the load average before the run. It refuses any build flag in
+  `GOFLAGS` but `-buildvcs` (the race detector, say). Its own tests put a fake `go`
+  first on `PATH` rather than hand it a binary, and their one other hook, a memory
+  figure, makes a run that uses it not count.
 - `bench/summarize_failover.py` applies the rules below, says what the charts may be
   drawn from, and lists every attempt. `bench/plot_failover.py` draws the two Phase 1
   charts from the drawn run: the failover timeline, and the snapshot catch-up, which shows
@@ -63,12 +66,16 @@ ticks of 100 ms (#66).
     file system;
   - its elapsed times by the wall clock and by the monotonic clock agree within 2 s (a
     sleep of the machine shows as a gap between them);
+  - the runner built its test binary itself, from the run's commit, and took the memory
+    figure from the machine (`/proc/meminfo`);
   - its folder holds the calls (`leader-killed.csv`), the commit and the machine, and its
     four times are non-negative numbers.
-- Nothing is reported if the runs come from more than one commit or machine set-up.
+- Nothing is reported if the runs come from more than one commit or machine set-up, or
+  differ in their settings or their data's file system.
 - **Every attempt is listed.** The committed results hold a list of every attempt, at
-  every commit, with how many of its runs counted and its verdict, so the reported one
-  can't hide an earlier one.
+  every commit, in the order they started, with how many of its runs counted and its
+  verdict, and the reported one marked, so the reported one can't hide an earlier one.
+  A call refused before its first run leaves no attempt.
 - **Writable again** is the time from the kill to the end of the first write started
   after the kill that the group answered with a result (the test's `FirstAnswered`).
 - **The target is met** only if all 10 runs count and each one's time to writable again
@@ -81,8 +88,8 @@ ticks of 100 ms (#66).
 - **The run drawn**, in both charts, is the lower of the two middle runs by time to
   writable again (the earlier on a tie). The charts are drawn only if the summary reports
   in full and still matches the runs, and the drawn run counts, has calls, and its
-  follower installed a snapshot after its restart and before the test sent its first
-  write, which it answered no earlier than it was sent.
+  follower installed a snapshot after its restart, at least 500 ms (the test's wait)
+  before the test sent its first write, which it answered no earlier than it was sent.
 - **Idle machine:** the call is made with nothing else running, under the sleep check,
   and the load average before each run is recorded. It is not judged: I set no threshold.
 - A try that is not answered within 300 ms is given up and sent to another replica, so a
@@ -108,10 +115,20 @@ from `main`, not under the runner, and not among the 10.
   where it fails before it measures anything. That was once on the draft, as a trial,
   and it is again on the commit that merges, for the gate.
 
-**The rules were revised** after the first review of this change, after the AI tool had
-read that one run's numbers. The revision only adds conditions for a run to count (the
-settings, the clocks), the list of every attempt, and conditions for drawing the charts.
-What is measured, what counts as writable again, and the target are as first written.
+**The rules were revised** after the first two reviews of this change, after the AI tool
+had read that one run's numbers. What counts as writable again, the target and the
+number of runs are as first written. Everything else in the revision:
+
+- new conditions for a run to count: its settings and its data's file system recorded,
+  the two clocks agreeing, the binary built by the runner from the run's commit, and the
+  memory figure from the machine;
+- nothing reported if the runs' settings differ;
+- the list of every attempt;
+- the idle-machine rule: the load average recorded before each run, not judged;
+- what the catch-up records, and the chart shows: the time the first write was sent,
+  beside when it was answered, and the installs only up to that answer; the settings,
+  the try timeout and the data's file system in the report;
+- the conditions for drawing the charts.
 
 ### The known-bad inputs
 
@@ -127,37 +144,49 @@ What is measured, what counts as writable again, and the target are as first wri
   - runs at the test tick, or at other election ticks, do not count;
   - neither does a run whose checks found a problem, a failed test, a missing commit,
     machine, call file, clocks or setting, a malformed commit, a time that is not a
-    number, or clocks that disagree;
+    number, clocks that disagree, a binary the runner did not build from the run's
+    commit, or a memory figure that is not the machine's;
   - one run at 2 s misses the target;
   - a missing run leaves the target unjudged;
-  - two commits, or two machines, report nothing;
-  - every attempt is listed with its verdict;
+  - two commits, two machines, or two sets of settings report nothing;
+  - every attempt is listed, in the order they started, with its verdict, the reported
+    one marked;
   - the charts are not drawn from a summary that does not report in full or no longer
     matches the runs, nor if the drawn run has no calls, its follower installed no
-    snapshot, or none before the first write was sent, or a malformed one, or never
-    answered, or the sending time is missing.
-- `bench/test_failover.sh`, with a fake test binary that refuses to run unless it is asked
-  for the good case at production's tick:
+    snapshot, or one before its restart, or none 500 ms before the first write was
+    sent, or never answered, or the sending time is missing, or its catch-up is
+    malformed.
+- `bench/test_failover.sh`, with a fake `go` whose test binary refuses to run unless it is
+  asked for the good case at production's tick, and a fake `cmd.exe` that answers nothing,
+  so that no case can find the real evidence folder:
   - a failed run and a run at the test tick do not count, and neither does a run with a
     problem;
   - a cut-off run, or a run whose runner was killed, is not made again and does not
     count;
   - too little memory, a tree that is not clean, a tree or HEAD that changes during the
-    runs, a commit not on `main`, the lock held, and a test hook set outside the tests
-    all stop it;
+    runs, a commit not on `main`, the lock held, a build flag in `GOFLAGS`, and the
+    memory hook set outside the tests all stop it, and a call refused before its first
+    run leaves no attempt;
+  - runs whose memory figure came from the tests' hook do not count;
+  - without `FAILOVER_EVIDENCE` outside WSL, nothing is written;
+  - a killed call's work folder is listed by the next call;
   - a run during which the tree changed is not credited to the commit;
   - a tree that changes while the binary is built stops it, and each run records who
     built the binary;
-  - an attempt at a second commit is listed beside the first.
+  - an attempt at a second commit is listed after the first, and marked as the one
+    reported.
 - `bench/check_plot_failover.py` (by hand, since CI's bench job has no matplotlib): both
-  charts are drawn, the catch-up chart marks the write sent and the write answered and
-  never calls the answer the catch-up's end, and the captions take the settings from the
-  report.
+  charts are drawn, the timeline says each bar is one try, the catch-up chart marks the
+  first write sent and the first write answered and never calls the answer the
+  catch-up's end, and the captions take the settings from the report.
 
 ### Not in this change
 
 - The measurement itself: it runs from `main` after this is merged, on an otherwise idle
-  machine, with the sleep check.
+  machine, with the sleep check. Before it, the evidence folder is checked for
+  `phase1-failover-results` left by anything but a measurement. The pull request that
+  commits its results adds a CI check that the committed summary is what the committed
+  run files give, as the baseline's has.
 - The terminal output that the outline's failover visual pairs with the chart. The tool
   for it, GeoPulse's docs-capture, is not yet in this repository (its self-test's made-up
   values need my decision on the leak scan).
