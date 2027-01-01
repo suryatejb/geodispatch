@@ -354,11 +354,13 @@ s=$(GOENV="$work/go.env-change" FAKE_GOENV_W=batch-on-250 run gochange batch-on)
 verdict "a Go set-up that changes during the runs stops them" $? gochange
 
 ev="$work/ev-gosetup"
-# A later call at the same commit with another Go set-up (GOFLAGS differs here) is refused.
+# A later call at the same commit with another Go set-up (GOFLAGS differs here) is
+# refused; so is one whose attempt has a start but no go-setup recorded.
 s=$(run gosetup-1 batch-on-250) && s2=$(GOFLAGS=-buildvcs=true run gosetup-2 batch-on-250)
 [ "$s" = 0 ] && [ "$s2" = 1 ] && grep -q 'the Go set-up is not the one this attempt started with' "$work/gosetup-2.txt" &&
-  grep -q '^go version go' "$(echo "$ev"/phase1-trials/*)/go-setup"
-verdict "a later call with another Go set-up is refused" $? gosetup
+  grep -q '^go version go' "$(echo "$ev"/phase1-trials/*)/go-setup" && rm "$(echo "$ev"/phase1-trials/*)/go-setup" &&
+  s3=$(run gosetup-3 batch-on-250) && [ "$s3" = 1 ] && grep -q 'has no go-setup recorded' "$work/gosetup-3.txt" && [ "$(ran gosetup-3)" = 0 ]
+verdict "a later call with another Go set-up, or with none recorded, is refused" $? gosetup
 
 ev="$work/ev-untracked"
 # An untracked Go file hidden from a plain git status (status.showUntrackedFiles=no) still

@@ -103,8 +103,9 @@ came from this change's own review.
   the list and the summary say they come from a folder set by `PHASE1_EVIDENCE`; each of
   the seven Go variables set is refused, and so are `GOFLAGS=-race` (from the
   environment, and from `go env -w`'s file), `GOFLAGS=-buildvcs=false`, `GOAMD64=v3` and a
-  `go` whose `go env -changed` fails; a later call with another Go set-up is refused, and
-  a Go set-up changed during the runs stops them; an untracked Go file hidden from
+  `go` whose `go env -changed` fails; a later call with another Go set-up, or at a
+  commit whose attempt has no `go-setup` recorded, is refused, and a Go set-up changed
+  during the runs stops them; an untracked Go file hidden from
   `git status`, an ignored Go file (also listed before 6,000 other ignored files), and a
   file marked assume-unchanged or skip-worktree each make the tree not clean; a signal during a run stops it within seconds, the run stays cut off, and
   no later run starts; a whole call whose runs each count, but one of which ran on
