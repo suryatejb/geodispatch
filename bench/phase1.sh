@@ -27,10 +27,11 @@
 # moved), and holds a lock so that no second call runs beside it. Before each run, it
 # stops if the tree is not clean (see clean), HEAD moved, the Go set-up changed (see
 # gocheck), or less than 3 GB of memory is available, and it logs the load average; after
-# it, it stops if the result was built from another commit or the Go set-up changed (the
-# run then does not count). It refuses these Go variables set in the environment: GOWORK,
-# GOEXPERIMENT, CGO_ENABLED, GODEBUG, GOMAXPROCS, GOGC and GOMEMLIMIT (and gocheck those
-# set anywhere that change a build), and the runs build with GOWORK=off. A signal to it
+# it, it stops if the result was built from another commit, or if the Go set-up changed,
+# was refused or could not be read (the run then does not count). It refuses these Go
+# variables set in the environment: GOWORK, GOEXPERIMENT, CGO_ENABLED, GODEBUG,
+# GOMAXPROCS, GOGC and GOMEMLIMIT; gocheck refuses the build settings it lists wherever
+# they were set (the environment or go env -w); and the runs build with GOWORK=off. A signal to it
 # (INT, TERM or HUP) stops the run in progress and every run after it. A whole call fails
 # if its runs count but the summary finds a problem. Nothing it writes names a local
 # path. Only 127.0.0.1 is used.
@@ -260,7 +261,8 @@ for run in $(seq "$runs"); do
     # The Go set-up again, after the run: a change after the check before it, or during
     # its builds, may have built this run from another set-up, so the run does not count.
     if ! gocheck; then
-      echo "exit $status; the Go set-up could not be read after the run" > "$status_file"
+      echo "exit $status; the Go set-up after the run was refused or could not be read (see the log)" > "$status_file"
+      echo "phase1.sh: $name run $run does not count: the Go set-up after it was refused or could not be read; stopping" >&2
       exit 1
     fi
     if [ "$gosetup" != "$gosetup_start" ]; then

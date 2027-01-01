@@ -148,8 +148,8 @@ count and the target's verdict, and marks the one reported. It and the summary s
 folder that was: the default one, or one set by `PHASE1_EVIDENCE`, for the script's
 tests, whose runs are not a measurement. The measurements use the default folder, and
 their list and summary must say so (added with the memory rule). An attempt's runs share
-one Go set-up, as far as the recorded settings show, recorded in the summary (added with
-it too).
+one Go set-up (as far as the recorded settings show), which the summary records (added
+with it too); a change made during a run and undone before its end is not seen.
 
 ## What is reported
 

@@ -14,7 +14,7 @@ set -uo pipefail
 # the caller's go env file (GOENV is an empty file of the tests' own), and the fakes'
 # switches. The rest of the caller's environment (PATH, HOME and GOTOOLCHAIN among it)
 # does.
-unset PHASE1_EVIDENCE PHASE1_MEMINFO GOFLAGS GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT GOAMD64 GOARCH GOOS
+unset PHASE1_EVIDENCE PHASE1_MEMINFO GOFLAGS GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT GOAMD64 GOFIPS140 GOARCH GOOS
 for v in "${!FAKE_@}"; do unset "$v"; done
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,7 +34,8 @@ cat > tools/assigntest.sh <<'FAKE'
 # that leaves a stray file in the tree, and one that commits in it, one that says it ran
 # on another machine, and one that sleeps (its PID in FAKE_PIDFILE); FAKE_KILL_RUNNER
 # kills bench/phase1.sh itself. FAKE_GOENV_W changes the Go set-up (go env -w, in GOENV)
-# during a run.
+# during a run, before anything else the fake does: to FAKE_GOENV_W_VALUE, by default
+# GOFLAGS=-buildvcs=true, a set-up that is not refused.
 if [ -n "${FAKE_KILL_RUNNER:-}" ] && [[ "$1" == "phase1-$FAKE_KILL_RUNNER-"* ]]; then
   kill -9 "$PPID"
   exit 1
@@ -60,6 +61,8 @@ def picked(var):
 c = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 v = {flags[i]: flags[i + 1] for i in range(0, len(flags), 2)}
 rate = float(v["-rate"])
+if picked("FAKE_GOENV_W"):
+    subprocess.run(["go", "env", "-w", os.environ.get("FAKE_GOENV_W_VALUE", "GOFLAGS=-buildvcs=true")], check=True)
 if picked("FAKE_NO_RESULT"):
     sys.exit(1)
 if picked("FAKE_DIRTY"):
@@ -67,8 +70,6 @@ if picked("FAKE_DIRTY"):
 if picked("FAKE_COMMIT_DURING"):
     subprocess.run(["git", "-C", root, "-c", "user.email=test@example.invalid", "-c", "user.name=test",
                     "commit", "-q", "--allow-empty", "-m", "during"], check=True)
-if picked("FAKE_GOENV_W"):
-    subprocess.run(["go", "env", "-w", "GOFLAGS=-buildvcs=true"], check=True)
 if picked("FAKE_OTHER_COMMIT"):
     c = "f" * 40
 valid = not picked("FAKE_INVALID")
@@ -334,7 +335,7 @@ ev="$work/ev-goflags"
 # wrapper first on PATH that fails the call whose words match GOFAIL_ON).
 printf 'GOFLAGS=-race\n' > "$work/go.env-race"
 # shellcheck disable=SC2016 # $*, $GOFAIL_ON and $@ are the wrapper's own, not expanded here
-mkdir -p "$work/gofail" && printf '#!/usr/bin/env bash\n# shellcheck disable=SC2254\ncase "$*" in $GOFAIL_ON) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v go)" > "$work/gofail/go" &&
+mkdir -p "$work/gofail" && printf '#!/usr/bin/env bash\n# shellcheck disable=SC2254\ncase "$*" in $GOFAIL_ON) exit 1 ;; esac\nexec %s "$@"\n' "$(printf %q "$(command -v go)")" > "$work/gofail/go" &&
   chmod +x "$work/gofail/go"
 failclosed() { # failclosed <name> <var> <wrapper folder> <pattern:message>...: each call refused
   local name=$1 var=$2 dir=$3 call n=0 s ok=0; shift 3
@@ -367,6 +368,24 @@ s=$(GOENV="$work/go.env-change" FAKE_GOENV_W=batch-on-250 run gochange batch-on)
 [ "$s" = 1 ] && grep -q 'the Go set-up changed during the runs' "$work/gochange.txt" && [ "$(ran gochange)" = 1 ] &&
   [ "$(cat "$ev"/phase1-trials/*/batch-on-250/run1.status)" = "exit 0; the Go set-up changed during the run" ]
 verdict "a Go set-up that changes during the runs stops them" $? gochange
+
+ev="$work/ev-gorefused"
+# The Go set-up changed during a run to one that is refused (GOAMD64=v3): that run does
+# not count (its status says why), and the next run is not made.
+: > "$work/go.env-refused"
+s=$(GOENV="$work/go.env-refused" FAKE_GOENV_W=batch-on-250 FAKE_GOENV_W_VALUE=GOAMD64=v3 run gorefused batch-on)
+[ "$s" = 1 ] && grep -q "GOAMD64 is not Go's default" "$work/gorefused.txt" && [ "$(ran gorefused)" = 1 ] &&
+  grep -q 'batch-on-250 run 1 does not count: the Go set-up after it was refused or could not be read' "$work/gorefused.txt" &&
+  [ "$(cat "$ev"/phase1-trials/*/batch-on-250/run1.status)" = "exit 0; the Go set-up after the run was refused or could not be read (see the log)" ]
+verdict "a Go set-up refused after a run stops the runs, and that run does not count" $? gorefused
+
+ev="$work/ev-goprerun"
+# The Go set-up changed during a run that left no result (so no check follows it): the
+# check before the next run stops the call, and that run is not made.
+: > "$work/go.env-prerun"
+s=$(GOENV="$work/go.env-prerun" FAKE_GOENV_W=batch-on-250 FAKE_NO_RESULT=batch-on-250 run goprerun batch-on)
+[ "$s" = 1 ] && grep -q 'the Go set-up changed during the runs' "$work/goprerun.txt" && [ "$(ran goprerun)" = 1 ]
+verdict "a Go set-up changed during a run that left no result stops the runs before the next" $? goprerun
 
 ev="$work/ev-gosetup"
 # A later call at the same commit with another Go set-up (GOFLAGS differs here) is
@@ -414,7 +433,7 @@ ev="$work/ev-gitfail"
 # A git that fails any of clean's three listings (a wrapper first on PATH that fails the
 # call whose words match GITFAIL_ON): not clean.
 # shellcheck disable=SC2016 # $*, $GITFAIL_ON and $@ are the wrapper's own, not expanded here
-mkdir -p "$work/gitfail" && printf '#!/usr/bin/env bash\n# shellcheck disable=SC2254\ncase "$*" in $GITFAIL_ON) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v git)" > "$work/gitfail/git" &&
+mkdir -p "$work/gitfail" && printf '#!/usr/bin/env bash\n# shellcheck disable=SC2254\ncase "$*" in $GITFAIL_ON) exit 1 ;; esac\nexec %s "$@"\n' "$(printf %q "$(command -v git)")" > "$work/gitfail/git" &&
   chmod +x "$work/gitfail/git"
 failclosed gitfail GITFAIL_ON "$work/gitfail" 'status *:the tree is not clean (git status failed)' \
   'ls-files --others *:the tree is not clean (git ls-files failed)' 'ls-files -v:the tree is not clean (git ls-files -v failed)' &&
