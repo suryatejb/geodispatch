@@ -59,12 +59,13 @@ runner's tests sets `PHASE1_EVIDENCE`.
   when they start. A change found before a run stops the call; one found after a run (made
   after the check before it, or during its builds) also marks that run as not counting
   (found in the third review), and so does a set-up refused after a run. A run that leaves
-  no result is not checked after it; the check before the next run covers it. A change
-  made during a run and undone before its end is not seen. A later call at the same commit
-  with another Go set-up is refused, and so is one whose attempt has a start but no
-  `go-setup`. So an attempt's runs share one set-up, as far as these settings show. Not
-  refused: `CC` and the other `CGO_` variables, and a `GOTOOLCHAIN` set alone (it is
-  recorded, so a change between calls is refused).
+  no result is not checked after it; the check before the next run covers it, or, after a
+  call's last run, the next call's checks. A change made during a run and undone before
+  its end is not seen. A later call at the same commit with another Go set-up is refused,
+  and so is one whose attempt has a start but no `go-setup`. So an attempt's runs share
+  one set-up, as far as these settings show. Not refused: `CC` and the other `CGO_`
+  variables, and a `GOTOOLCHAIN` set alone (it is recorded, so a change between calls is
+  refused).
 - **A signal stops the runs.** Before, the runner had no trap. From how bash handles
   signals (inferred, not observed): TERM or HUP ended the runner at once and left the
   run in progress going; an INT sent to the runner alone made it wait for the run and
@@ -113,16 +114,16 @@ came from this change's own review.
   env -w`'s file), `GOFLAGS=-buildvcs=false`, `GOAMD64=v3`, `GOFIPS140=latest`, and a `go`
   that fails any of the four calls that read the set-up; a later call with another Go
   set-up, or at a commit whose attempt has no `go-setup` recorded, is refused; a Go set-up
-  changed during a run stops the runs, and that run's status says it does not count; so
-  does one changed during a run to a refused set-up (`GOAMD64=v3`); one changed during a
-  run that left no result stops the call before the next run; an untracked Go file hidden
-  from `git status`, an ignored Go file (also listed before 6,000 other ignored files), a
-  file marked assume-unchanged or skip-worktree, and a git that fails any of the three
-  listings each make the tree not clean; a signal during a run stops it within seconds,
-  the run stays cut off, and no later run starts; a whole call whose runs each count, but
-  one of which ran on another machine set-up, fails; the fake `tools/assigntest.sh`
-  refuses to run without `GOWORK=off`; a relative evidence folder, from the repository's
-  root, works.
+  changed during a run stops the runs, and that run's status says why (so it is not `exit
+  0` and does not count); so does one changed during a run to a refused set-up
+  (`GOAMD64=v3`); one changed during a run that left no result stops the call before the
+  next run; an untracked Go file hidden from `git status`, an ignored Go file (also listed
+  before 6,000 other ignored files), a file marked assume-unchanged or skip-worktree, and
+  a git that fails any of the three listings each make the tree not clean; a signal during
+  a run stops it within seconds, the run stays cut off, and no later run starts; a whole
+  call whose runs each count, but one of which ran on another machine set-up, fails; the
+  fake `tools/assigntest.sh` refuses to run without `GOWORK=off`; a relative evidence
+  folder, from the repository's root, works.
 - `tools/test_assigntest.sh`: a TERM while the generator runs ends the script within
   seconds with 143, and leaves no replica or generator running; a good run shows the
   generator's `result:` line.

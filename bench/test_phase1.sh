@@ -34,7 +34,8 @@ cat > tools/assigntest.sh <<'FAKE'
 # that leaves a stray file in the tree, and one that commits in it, one that says it ran
 # on another machine, and one that sleeps (its PID in FAKE_PIDFILE); FAKE_KILL_RUNNER
 # kills bench/phase1.sh itself. FAKE_GOENV_W changes the Go set-up (go env -w, in GOENV)
-# during a run, before anything else the fake does: to FAKE_GOENV_W_VALUE, by default
+# during a run, before any other FAKE_ switch the Python part handles (FAKE_NO_RESULT
+# among them): to FAKE_GOENV_W_VALUE, by default
 # GOFLAGS=-buildvcs=true, a set-up that is not refused.
 if [ -n "${FAKE_KILL_RUNNER:-}" ] && [[ "$1" == "phase1-$FAKE_KILL_RUNNER-"* ]]; then
   kill -9 "$PPID"
@@ -376,7 +377,8 @@ ev="$work/ev-gorefused"
 s=$(GOENV="$work/go.env-refused" FAKE_GOENV_W=batch-on-250 FAKE_GOENV_W_VALUE=GOAMD64=v3 run gorefused batch-on)
 [ "$s" = 1 ] && grep -q "GOAMD64 is not Go's default" "$work/gorefused.txt" && [ "$(ran gorefused)" = 1 ] &&
   grep -q 'batch-on-250 run 1 does not count: the Go set-up after it was refused or could not be read' "$work/gorefused.txt" &&
-  [ "$(cat "$ev"/phase1-trials/*/batch-on-250/run1.status)" = "exit 0; the Go set-up after the run was refused or could not be read (see the log)" ]
+  grep -qx 'exit 0; the Go set-up after the run was refused or could not be read; see [0-9-]*/phase1-[0-9TZ]*/batch-on-250-run1.out in the evidence folder' "$ev"/phase1-trials/*/batch-on-250/run1.status &&
+  grep -q "GOAMD64 is not Go's default" "$ev"/*/phase1-*/batch-on-250-run1.out && ! grep -rqF "$work" "$ev/phase1-trials"
 verdict "a Go set-up refused after a run stops the runs, and that run does not count" $? gorefused
 
 ev="$work/ev-goprerun"
