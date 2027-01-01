@@ -570,6 +570,20 @@ class Summary(unittest.TestCase):
                                 "| bbbbbbbbbbbb | 2027-01-02T10:00:00Z | 24 of 24 | met |",
                                 "| aaaaaaaaaaaa (reported here) | 2027-01-03T10:00:00Z | 24 of 24 | not met |"])
 
+    def test_the_summary_says_which_evidence_folder_and_go_set_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write(tmp, self.all_runs())
+            self.assertIn("Evidence folder: not recorded", p1.markdown(p1.summarize(tmp)))
+            for name, text in (("evidence-folder", "PHASE1_EVIDENCE\n"), ("go-setup", "go version go0.0 fake/amd64; x\n")):
+                with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            md = p1.markdown(p1.summarize(tmp))
+            self.assertIn("Evidence folder: one set by PHASE1_EVIDENCE, for the script's tests: these runs are not a measurement", md)
+            self.assertIn("Go: go version go0.0 fake/amd64; x", md)
+            with open(os.path.join(tmp, "evidence-folder"), "w", encoding="utf-8") as f:
+                f.write("default\n")
+            self.assertIn("Evidence folder: the default one", p1.markdown(p1.summarize(tmp)))
+
     def test_the_attempts_say_which_folder_they_cover(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIn("recorded in the default evidence folder", p1.attempts(tmp, "aaaaaaaaaaaa", "default"))

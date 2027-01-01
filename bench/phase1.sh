@@ -37,9 +37,15 @@ shopt -s nullglob
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
-# Go marks a build from a tree with any uncommitted or untracked file; a result must
-# name the clean commit it came from.
-clean() { [ -z "$(git status --porcelain --untracked-files=all)" ]; }
+# A result must name the clean commit it came from, and Go builds every .go file in a
+# package's folder: so no uncommitted or untracked file (even one a local setting hides
+# from git status), no ignored Go source or module file, and no tracked file marked
+# assume-unchanged or skip-worktree.
+clean() {
+  [ -z "$(git status --porcelain --untracked-files=all)" ] &&
+    ! git ls-files --others --ignored --exclude-standard | grep -qE '(^|/)(go\.(mod|sum|work|work\.sum)|[^/]*\.go)$' &&
+    ! git ls-files -v | grep -qE '^([a-z]|S) '
+}
 head="$(git rev-parse HEAD)"
 if ! clean; then
   echo "phase1.sh: the tree is not clean (commit or remove what git status shows)" >&2
@@ -63,15 +69,34 @@ for v in GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT; do
     exit 1
   fi
 done
-# A call with PHASE1_EVIDENCE (the tests, or one outside WSL) says so in its list of
-# attempts, which covers only the folder it used.
+# The Go set-up, wherever it was made (the environment or go env -w): build flags in
+# GOFLAGS but -buildvcs, and a GOEXPERIMENT, CGO_ENABLED, GOAMD64, GOARCH or GOOS other
+# than Go's default, are refused. The Go version and these settings are recorded with the
+# attempt (go-setup), and a later call at the same commit must have the same.
+goflags="$(go env GOFLAGS 2>/dev/null || true)"
+for f in $goflags; do
+  case "$f" in
+    -buildvcs|-buildvcs=true|-buildvcs=false) ;;
+    *) echo "phase1.sh: GOFLAGS has $f; a measurement builds without it (unset GOFLAGS)" >&2; exit 1 ;;
+  esac
+done
+changed="$(GOWORK=off go env -changed 2>/dev/null || true)"
+for v in GOEXPERIMENT CGO_ENABLED GOAMD64 GOARCH GOOS; do
+  if grep -q "^$v=" <<< "$changed"; then
+    echo "phase1.sh: $v is not Go's default ($(grep "^$v=" <<< "$changed")); a measurement builds with the default" >&2
+    exit 1
+  fi
+done
+gosetup="$(go version 2>/dev/null || echo 'go: not found'); $(GOWORK=off go env GOFLAGS GOTOOLCHAIN GOEXPERIMENT CGO_ENABLED GOAMD64 GOOS GOARCH 2>/dev/null | paste -sd' ' -)"
+# A call with PHASE1_EVIDENCE is the tests', not a measurement: it says so in its list of
+# attempts, which covers only the folder it used, and in its summary.
 if [ -n "${PHASE1_EVIDENCE:-}" ]; then
   base="$PHASE1_EVIDENCE"
   folder=PHASE1_EVIDENCE
 else
   folder=default
   windows="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r' || true)"
-  [ -n "$windows" ] || { echo "phase1.sh: not in WSL; set PHASE1_EVIDENCE to the evidence folder" >&2; exit 1; }
+  [ -n "$windows" ] || { echo "phase1.sh: not in WSL; a measurement runs in WSL (PHASE1_EVIDENCE, another folder, is for the script's tests, and its runs are not a measurement)" >&2; exit 1; }
   base="$(wslpath "$windows")/geodispatch/evidence"
 fi
 base="$(realpath -m "$base")"
@@ -92,8 +117,14 @@ if ! flock -n 9; then
   echo "phase1.sh: another call is running; stopping" >&2
   exit 1
 fi
-# A signal stops the run in progress (tools/assigntest.sh stops its processes as it
-# exits) and ends the script, so no later run starts.
+if [ -f "$results/go-setup" ] && [ "$(cat "$results/go-setup")" != "$gosetup" ]; then
+  echo "phase1.sh: the Go set-up is not the one this attempt started with: $(cat "$results/go-setup"), now $gosetup; stopping" >&2
+  exit 1
+fi
+# A signal stops the run in progress (tools/assigntest.sh, sent TERM, stops its replicas
+# and its generator as it exits) and ends the script, so no later run starts. A signal
+# ignored when the script started (INT, for a background job of a script) can't be
+# trapped.
 child=""
 stop() {
   trap - INT TERM HUP
@@ -152,6 +183,8 @@ for run in $(seq "$runs"); do
     if [ ! -e "$results/attempt-started" ]; then
       mkdir -p "$results"
       date -u +%Y-%m-%dT%H:%M:%SZ > "$results/attempt-started"
+      echo "$gosetup" > "$results/go-setup"
+      echo "$folder" > "$results/evidence-folder"
     fi
     mkdir -p "$results/$name"
     echo "started; did not finish" > "$status_file"

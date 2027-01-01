@@ -16,32 +16,51 @@ runner's tests sets `PHASE1_EVIDENCE`.
 - **Every attempt is listed.** A new commit gives a fresh results folder, and a whole
   call replaces `bench/results/phase1`, so an earlier attempt at another commit stayed
   only outside the repository. A whole call now writes `attempts.md` beside the results:
-  every whole call's attempt recorded in the evidence folder the call used, at every
-  commit, in the order they started (each attempt's folder has an `attempt-started`
-  time), with how many of its 24 runs count and the target's verdict, the reported one
-  marked. It says which folder that was: the default one, or one set by
-  `PHASE1_EVIDENCE` (the tests, or a call outside WSL), whose list leaves out attempts
-  recorded anywhere else. The measurements use the default folder.
+  one line per commit whose attempt is recorded in the evidence folder the call used
+  (several calls at one commit make one attempt, which started with the first), in the
+  order they started (each attempt's folder has an `attempt-started` time), with how
+  many of its 24 runs count and the target's verdict, the reported one marked. It says
+  which folder that was: the default one, or one set by `PHASE1_EVIDENCE`, for the
+  script's tests, whose runs are not a measurement; attempts recorded in any other
+  folder are not listed. The summary says it too ("Evidence folder: ..."). The
+  measurements use the default folder: the script does not enforce that (its tests need
+  another folder), so the pull request that commits the results will check both
+  sentences.
 - **No attempt from a refused call.** The attempt's folder used to be made before the
   lock and the checks, so a refused call could leave an empty one. It is now made just
   before its first run.
 - **The tests can't reach the real evidence folder.** They put a `cmd.exe` that answers
   nothing first on `PATH`, so a call that loses `PHASE1_EVIDENCE` (a planted fault, say)
-  stops at "not in WSL" rather than writing there.
-- **A clean tree, one Go set-up.** A tree that is not clean now includes an untracked file
-  that a local setting hides from `git status`. A call is refused if any of the Go
-  variables that change a build or a run is set (`GOWORK`, `GOEXPERIMENT`,
-  `CGO_ENABLED`, `GODEBUG`, `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`), and the runs build with
-  `GOWORK=off`.
-- **A signal stops the runs.** A signal to the runner (INT, TERM or HUP) used to wait for
-  the run in progress to end, and the script then went on to the next run. The run is
-  now waited for in the background, so the signal stops it at once (it stays recorded as
-  cut off, and does not count), and no later run starts.
+  stops at "not in WSL" rather than writing there, and they first unset the script's
+  hooks and the Go settings, whatever the caller's shell has.
+- **A clean tree.** A tree that is not clean now also includes an untracked file that a
+  local setting hides from `git status`, an ignored Go source or module file, and a
+  tracked file marked assume-unchanged or skip-worktree.
+- **One Go set-up.** A call is refused if any of the Go variables that change a build or
+  a run is set in the environment (`GOWORK`, `GOEXPERIMENT`, `CGO_ENABLED`, `GODEBUG`,
+  `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`); if `GOFLAGS` has a build flag but `-buildvcs`;
+  or if `go env` (which includes what `go env -w` set) gives a `GOEXPERIMENT`,
+  `CGO_ENABLED`, `GOAMD64`, `GOARCH` or `GOOS` other than Go's default. The runs build
+  with `GOWORK=off`. The Go version and those settings are recorded with the attempt
+  (`go-setup`, also in the summary), and a later call at the same commit with another
+  Go set-up is refused, so an attempt's runs share one.
+- **A signal stops the runs.** Before, the runner had no trap. From how bash handles
+  signals (inferred, not observed): TERM or HUP ended the runner at once and left the
+  run in progress going; an INT sent to the runner alone made it wait for the run and
+  then go on to the next; Ctrl-C at a terminal ended both. Now the run is waited for in
+  the background, and a signal sends TERM to `tools/assigntest.sh`, which now traps it
+  too and stops its replicas and its generator as it exits (before, its generator ran
+  in the foreground, so a TERM to it waited for the generator, up to about 281 s). The
+  run in progress stays recorded as cut off and does not count, and no later run
+  starts. A signal ignored when the runner started (INT, for a background job of a
+  script) can't be trapped; only TERM is tested. The generator's output now appears in
+  the run's log when it ends, not as it runs.
 - **A whole call fails if its summary finds a problem**, even when each run counts on its
   own (runs from two machine set-ups, say). It used to end with exit 0.
 - The evidence folder's path is made absolute before use.
 
-These are the same changes the third review of the failover runner asked of it.
+Most of these are the changes the reviews of the failover runner asked of it; the rest
+came from this change's own review.
 
 ### The known-bad inputs
 
@@ -51,13 +70,19 @@ These are the same changes the third review of the failover runner asked of it.
   reported one marked.
 - `bench/test_summarize_phase1.py`: the list of attempts says which evidence folder it
   covers.
+- `bench/test_summarize_phase1.py`: the summary says which evidence folder its runs came
+  from, and the Go set-up.
 - `bench/test_phase1.sh`: the memory hook without `PHASE1_EVIDENCE` is refused; without
-  `PHASE1_EVIDENCE` outside WSL, nothing is written; runs whose memory figure came from
-  the hook do not count; too little memory and the lock each stop a call and leave no
+  `PHASE1_EVIDENCE` outside WSL, no run is made; runs whose memory figure came from the
+  hook do not count; too little memory and the lock each stop a call and leave no
   attempt; a whole call at a second commit lists both attempts, the second marked, and
-  the list says it covers a folder set by `PHASE1_EVIDENCE`; `GOGC` or `GOWORK` set is
-  refused; an untracked file hidden from `git status` makes the tree not clean; a signal
-  during a run stops it within seconds, the run stays cut off, and no later run starts;
-  a whole call whose runs each count, but one of which ran on another machine set-up,
-  fails; the fake `tools/assigntest.sh` refuses to run without `GOWORK=off`; a relative
-  evidence folder works.
+  the list and the summary say they come from a folder set by `PHASE1_EVIDENCE`; each of
+  the seven Go variables set is refused, and so are `GOFLAGS=-race` and `GOAMD64=v3`; a
+  later call with another Go set-up is refused; an untracked Go file hidden from
+  `git status`, an ignored Go file and a file marked assume-unchanged each make the tree
+  not clean; a signal during a run stops it within seconds, the run stays cut off, and
+  no later run starts; a whole call whose runs each count, but one of which ran on
+  another machine set-up, fails; the fake `tools/assigntest.sh` refuses to run without
+  `GOWORK=off`; a relative evidence folder, from the repository's root, works.
+- `tools/test_assigntest.sh`: a TERM while the generator runs ends the script within
+  seconds with 143, and leaves no replica or generator running.

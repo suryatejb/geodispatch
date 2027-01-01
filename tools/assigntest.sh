@@ -67,6 +67,13 @@ cleanup() {
   rm -rf ${work:+"$work"} ${shm:+"$shm"}
 }
 trap cleanup EXIT
+# A signal ends the script through cleanup, which stops the replicas and the generator
+# (each under timeout, which passes the signal on). Bash runs a trap only once the
+# command in the foreground has ended, so every long step (the generator, the replicas)
+# runs in the background and is waited for.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 work="$(mktemp -d)"
 fs="$(findmnt -no FSTYPE -T "$work")"
 if [ "$fs" != ext4 ]; then
@@ -167,8 +174,13 @@ fi
 machine="kernel $(uname -r), $(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1), $(nproc --all) CPUs, $(awk '/MemTotal/ {printf "%.1f GiB", $2 / 1048576}' /proc/meminfo) of memory"
 note="three assignd replicas on CPUs ${cpus[*]}, assignload on CPUs $loadgen_cpus (taskset); replica data directories on $fs (findmnt); $machine; leader: replica $leader; extra assignd flags: '${SERVER_FLAGS:-}'"
 status=0
+# Its output is shown once it has ended (the "result:" line among it).
 timeout "$loadgen_limit" taskset -c "$loadgen_cpus" "$work/assignload" -target "$target" -metrics "http://$metrics/metrics" \
-  -label "$label" -note "$note" "$@" | tee "$work/assignload.out" || status=${PIPESTATUS[0]}
+  -label "$label" -note "$note" "$@" > "$work/assignload.out" &
+pids+=($!)
+wait "${pids[3]}" || status=$?
+pids=("${pids[@]:0:3}")
+cat "$work/assignload.out"
 
 replica_status=0
 for id in 1 2 3; do

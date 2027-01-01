@@ -59,15 +59,15 @@ FAKE
 
 cat > "$bin/assignload" <<'FAKE'
 #!/usr/bin/env python3
-# Fake assignload: writes a result recording its flags, waits two seconds, and exits
-# FAKE_LOADGEN_EXIT (default 0).
+# Fake assignload: writes a result recording its flags, waits two seconds (or
+# FAKE_LOADGEN_SLEEP), and exits FAKE_LOADGEN_EXIT (default 0).
 import json, os, sys, time
 a = sys.argv[1:]
 v = {a[i]: a[i + 1] for i in range(0, len(a) - 1, 2)}
 path = os.path.join(os.environ["GEODISPATCH_EVIDENCE"], "assignload-" + v["-label"] + ".json")
 json.dump({"config": {"note": v["-note"]}, "target": v["-target"]}, open(path, "w"))
 print("result:", path, flush=True)
-time.sleep(2)
+time.sleep(int(os.environ.get("FAKE_LOADGEN_SLEEP", "2")))
 sys.exit(int(os.environ.get("FAKE_LOADGEN_EXIT", "0")))
 FAKE
 chmod +x "$bin/assignd" "$bin/assignload"
@@ -151,6 +151,17 @@ verdict "a missing -duration is refused" $? noduration
 s=$(run twocpus 'REPLICA_CPUS=0 0')
 [ "$s" = 2 ] && grep -q 'REPLICA_CPUS must name three CPU lists' "$work/twocpus.txt"
 verdict "REPLICA_CPUS without three lists is refused" $? twocpus
+
+# A signal to the script while the generator runs (it sleeps 60 s): the script ends within
+# seconds, with 128 plus the signal, and leaves no replica or generator running.
+env TMPDIR="$work/tmp" ASSIGNTEST_BIN_DIR="$bin" GEODISPATCH_EVIDENCE="$work/ev" REPLICA_CPUS="0 1 0" LOADGEN_CPUS=0 \
+  FAKE_LOADGEN_SLEEP=60 bash "$repo/tools/assigntest.sh" signal -duration 1s > "$work/signal.txt" 2>&1 &
+runner=$!
+for _ in $(seq 300); do [ -e "$work/ev/assignload-signal.json" ] && break; sleep 0.1; done
+t0=$SECONDS
+kill -TERM "$runner"; wait "$runner"; s=$?
+[ -e "$work/ev/assignload-signal.json" ] && [ "$s" = 143 ] && [ $((SECONDS - t0)) -lt 20 ]
+verdict "a signal during the run stops the generator and the replicas at once" $? signal
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"

@@ -142,12 +142,13 @@ them; `summary.json` then leaves them out too, marking each setting's as left ou
 figures of runs that did not count stay in the problems, each then labelled with the
 commit and machine set-up it was measured on. A setting not reported because the runs come from more than one commit or machine
 set-up says so, in its row and where the highest rate stops. Beside the committed
-results, `attempts.md` lists every whole call's attempt recorded in the evidence folder
-the call used, at every commit, in the order they started, with how many of its runs
-count and the target's verdict, and marks the one reported. It says which folder that
-was: the default one, or one set by `PHASE1_EVIDENCE`, in which case attempts recorded
-anywhere else are not listed. The measurements use the default folder, and their list
-must say so (added with the memory rule).
+results, `attempts.md` lists, one line per commit, every attempt recorded in the
+evidence folder the call used, in the order they started, with how many of its runs
+count and the target's verdict, and marks the one reported. It and the summary say which
+folder that was: the default one, or one set by `PHASE1_EVIDENCE`, for the script's
+tests, whose runs are not a measurement. The measurements use the default folder, and
+their list and summary must say so (added with the memory rule). An attempt's runs share
+one Go set-up, recorded in the summary (added with it too).
 
 ## What is reported
 

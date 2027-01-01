@@ -9,6 +9,11 @@
 #
 # Needs git and python3. Exits 1 if any case fails.
 set -uo pipefail
+# Nothing from the caller's shell reaches a case: not the script's hooks (a case without
+# PHASE1_EVIDENCE must find no evidence folder), nor the Go settings it refuses or
+# records, nor the fakes' switches.
+unset PHASE1_EVIDENCE PHASE1_MEMINFO GOFLAGS GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT GOAMD64 GOARCH GOOS
+for v in "${!FAKE_@}"; do unset "$v"; done
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
@@ -131,6 +136,8 @@ s=$(run whole)
   [ "$(sed 's/.*, from //' bench/results/phase1/*/run*.memory | sort | uniq -c | sed 's/^ *//')" = "24 /proc/meminfo" ] &&
   grep -q "^| ${fake:0:12} (reported here) | [0-9T:Z-]* | 24 of 24 | met |$" bench/results/phase1/attempts.md &&
   grep -q 'recorded in a folder set by PHASE1_EVIDENCE' bench/results/phase1/attempts.md &&
+  grep -q '^Evidence folder: one set by PHASE1_EVIDENCE, for the script.s tests: these runs are not a measurement' bench/results/phase1/summary.md &&
+  grep -q '^Go: go version go' bench/results/phase1/summary.md &&
   python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if not s["problems"] and s["target"] is True and s["highest_rate"] == {"on": 2000, "off": 2000} else 1)' bench/results/phase1/summary.json &&
   [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | head -8 | sort -u)" = " run 1 (" ] &&
   [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | sed -n '9,16p' | sort -u)" = " run 2 (" ]
@@ -232,8 +239,8 @@ verdict "the memory hook without PHASE1_EVIDENCE is refused" $? hooks
 
 # Without PHASE1_EVIDENCE, outside WSL (cmd.exe answers nothing): it stops before it writes anything.
 timeout 300 bash bench/phase1.sh batch-on-250 > "$work/nowsl.txt" 2>&1; s=$?
-[ "$s" = 1 ] && grep -q 'not in WSL; set PHASE1_EVIDENCE' "$work/nowsl.txt" && [ "$(ran nowsl)" = 0 ]
-verdict "without PHASE1_EVIDENCE outside WSL, nothing is written" $? nowsl
+[ "$s" = 1 ] && grep -q 'not in WSL; a measurement runs in WSL' "$work/nowsl.txt" && [ "$(ran nowsl)" = 0 ]
+verdict "without PHASE1_EVIDENCE outside WSL, no run is made" $? nowsl
 
 ev="$work/ev-dirty"
 # A tree that isn't clean is refused before any run.
@@ -305,20 +312,51 @@ verdict "settings other than the eight expected are refused" $? settings
 git reset -q --hard "$fake" && git update-ref refs/remotes/origin/main "$fake" && git clean -qfd bench/results
 
 ev="$work/ev-goenv"
-# A Go variable that changes a build or a run, set in the shell: refused.
-s=$(GOGC=off run goenv batch-on-250) && s2=$(GOWORK="$work/go.work" run goenv-work batch-on-250)
-[ "$s" = 1 ] && grep -q 'GOGC is set; a measurement builds and runs without it' "$work/goenv.txt" && [ "$(ran goenv)" = 0 ] &&
-  [ "$s2" = 1 ] && grep -q 'GOWORK is set' "$work/goenv-work.txt" && [ ! -e "$ev/phase1-trials" ]
-verdict "a Go variable that changes the build or the run is refused" $? goenv
+# Each Go variable that changes a build or a run, set in the shell: refused.
+ok=0
+for v in GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT; do
+  s=$(env "$v=x" bash -c "$(declare -f run); ev='$ev' work='$work'; run goenv-$v batch-on-250")
+  { [ "$s" = 1 ] && grep -q "$v is set; a measurement builds and runs without it" "$work/goenv-$v.txt" && [ "$(ran "goenv-$v")" = 0 ]; } || { ok=1; cat "$work/goenv-$v.txt"; }
+done
+[ "$ok" = 0 ] && [ ! -e "$ev/phase1-trials" ]
+verdict "each Go variable that changes the build or the run is refused" $? goenv
+
+ev="$work/ev-goflags"
+# A build flag in GOFLAGS, and a Go setting other than the default (from the environment
+# here; go env -w gives the same to go env), are refused.
+s=$(GOFLAGS=-race run goflags batch-on-250) && s2=$(GOAMD64=v3 run goamd64 batch-on-250)
+[ "$s" = 1 ] && grep -q 'GOFLAGS has -race' "$work/goflags.txt" && [ "$(ran goflags)" = 0 ] &&
+  [ "$s2" = 1 ] && grep -q "GOAMD64 is not Go's default" "$work/goamd64.txt" && [ "$(ran goamd64)" = 0 ]
+verdict "a build flag in GOFLAGS, or a Go setting other than the default, is refused" $? goflags
+
+ev="$work/ev-gosetup"
+# A later call at the same commit with another Go set-up (GOFLAGS differs here) is refused.
+s=$(run gosetup-1 batch-on-250) && s2=$(GOFLAGS=-buildvcs=true run gosetup-2 batch-on-250)
+[ "$s" = 0 ] && [ "$s2" = 1 ] && grep -q 'the Go set-up is not the one this attempt started with' "$work/gosetup-2.txt" &&
+  grep -q '^go version go' "$(echo "$ev"/phase1-trials/*)/go-setup"
+verdict "a later call with another Go set-up is refused" $? gosetup
 
 ev="$work/ev-untracked"
-# An untracked file hidden from a plain git status (status.showUntrackedFiles=no) still
-# makes the tree not clean: a Go build would be marked modified.
-git config status.showUntrackedFiles no && touch cmd/assignd/stray_test.go
+# An untracked Go file hidden from a plain git status (status.showUntrackedFiles=no) still
+# makes the tree not clean: Go would build it in, and its own mark of a modified tree
+# would not see it.
+git config status.showUntrackedFiles no && touch cmd/assignd/stray.go
 s=$(run untracked batch-on-250)
-rm -f cmd/assignd/stray_test.go && git config --unset status.showUntrackedFiles
+rm -f cmd/assignd/stray.go && git config --unset status.showUntrackedFiles
 [ "$s" = 1 ] && grep -q 'the tree is not clean' "$work/untracked.txt" && [ "$(ran untracked)" = 0 ]
 verdict "an untracked file is seen even when git status is set to hide it" $? untracked
+
+ev="$work/ev-ignored"
+# An ignored Go file, and a changed tracked file marked assume-unchanged: not clean.
+echo stray_ignored.go >> .git/info/exclude && touch cmd/assignd/stray_ignored.go
+s=$(run ignored batch-on-250)
+rm -f cmd/assignd/stray_ignored.go && sed -i '/^stray_ignored.go$/d' .git/info/exclude
+echo "changed" >> README.md && git update-index --assume-unchanged README.md
+s2=$(run unchanged batch-on-250)
+git update-index --no-assume-unchanged README.md && git checkout -q -- README.md
+[ "$s" = 1 ] && grep -q 'the tree is not clean' "$work/ignored.txt" && [ "$(ran ignored)" = 0 ] &&
+  [ "$s2" = 1 ] && grep -q 'the tree is not clean' "$work/unchanged.txt" && [ "$(ran unchanged)" = 0 ]
+verdict "an ignored Go file, or a tracked file marked assume-unchanged, is not clean" $? ignored
 
 ev="$work/ev-signal"
 # A signal to the runner during a run (the fake sleeps 60 s) stops that run at once, and
@@ -344,10 +382,11 @@ verdict "runs that count on their own, but not together, fail a whole call" $? m
 git checkout -q -- . && git clean -qfd bench/results
 
 ev="../ev-relative"
-# A relative evidence folder is taken from the repository's root.
+# A relative evidence folder is taken from the repository's root (where the tests call
+# the script from, so this case shows only that such a folder works).
 s=$(run relative batch-on-250)
 [ "$s" = 0 ] && [ "$(ran relative)" = 3 ] && [ -d "$work/ev-relative/phase1-trials" ]
-verdict "a relative evidence folder is where the script was called from" $? relative
+verdict "a relative evidence folder, from the repository's root, works" $? relative
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"

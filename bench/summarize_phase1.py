@@ -210,6 +210,12 @@ def note_machine(note):
 def summarize(results):
     """The summary of a results folder: results/<setting>/runN.json and runN.status."""
     out = {"settings": {}, "problems": [], "machine": "", "limits": LIMITS}
+    for key, name in (("evidence_folder", "evidence-folder"), ("go_setup", "go-setup")):
+        try:
+            with open(os.path.join(results, name), encoding="utf-8") as f:
+                out[key] = f.read().strip()
+        except OSError:
+            out[key] = ""
     notes, commits = set(), set()
     measured_on = {}  # a not-counted run's problem, by its start, to the commit and machine it ran on
     for setting in settings():
@@ -460,6 +466,8 @@ def markdown(s):
                 f"{', '.join(s['no_snapshot'])}" if s["no_snapshot"] else "")
              + ". With few snapshots in a run, its snapshot p99 is in effect the slowest one's bucket.", "",
              f"Commit: {', '.join(s['commits']) or 'none counted'}", "",
+             "Evidence folder: " + EVIDENCE_FOLDERS.get(s.get("evidence_folder", ""), "not recorded") + "", "",
+             f"Go: {s.get('go_setup') or 'not recorded'}", "",
              f"Limits: {s['limits']}", "",
              f"Where they ran: {s['machine'] or 'not recorded'}", "",
              f"Latency limit (provisional; the outline sets none): in every run, the generator's assign p99 under "
@@ -502,12 +510,17 @@ def markdown(s):
     return "\n".join(lines)
 
 
+EVIDENCE_FOLDERS = {
+    "default": "the default one (from WSL, the Windows user's local application data).",
+    "PHASE1_EVIDENCE": "one set by PHASE1_EVIDENCE, for the script's tests: these runs are not a measurement.",
+}
+
 FOLDERS = {
     "default": "These are the attempts recorded in the default evidence folder (from WSL, the "
                "Windows user's local application data).",
-    "PHASE1_EVIDENCE": "These are the attempts recorded in a folder set by PHASE1_EVIDENCE (the "
-                       "script's tests, or a call outside WSL): attempts recorded in the default "
-                       "evidence folder, or anywhere else, are not listed.",
+    "PHASE1_EVIDENCE": "These are the attempts recorded in a folder set by PHASE1_EVIDENCE, for the "
+                       "script's tests, whose runs are not a measurement: attempts recorded in any "
+                       "other folder are not listed.",
 }
 
 
@@ -556,7 +569,10 @@ def main(argv):
         print(" ".join(REPLICA_CPUS))
         print(LOADGEN_CPUS)
         return 0
-    if argv[1:2] == ["--attempts"] and len(argv) in (3, 4, 5):
+    if argv[1:2] == ["--attempts"]:
+        if len(argv) not in (3, 4, 5):
+            print("summarize_phase1.py: --attempts <root> [<reported> [<folder>]]", file=sys.stderr)
+            return 2
         sys.stdout.write(attempts(*argv[2:]))
         return 0
     if argv[1:2] == ["--check"]:
