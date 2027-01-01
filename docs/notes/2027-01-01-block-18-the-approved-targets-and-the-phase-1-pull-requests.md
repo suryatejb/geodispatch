@@ -208,3 +208,64 @@ and was pushed, and the failover change became #75, from `main`.
   the rest: 10 of 10 runs passed, each with a take of 256. The fix is #80, a change to
   the test's set-up only, with no check weakened. #75 waits for it, since its CI must be
   green on the commit that merges.
+
+### #80 merged (to 16:58 UTC)
+
+- Two review rounds each found one honesty problem in #80's notes: they claimed a wide
+  timing margin that CI's logged stalls did not support, and the fault's expected result
+  had lost its "anticipated" label. The AI tool corrected both, and the test now logs
+  every take, so a failure shows what happened. Under the old set-up the takes were
+  174 then 126, where the AI tool's first guess had them the other way round. The
+  final-diff review found 4 nits and nothing else; they stay as they are.
+- Its one planted fault (every proposal started at once, as before the fix) failed
+  7, 11 and 12 of 20 one-CPU runs in its three runs; the fixed test passed its baseline.
+  #80 merged as a860c3e with no main merge (main had not moved).
+- Main was then merged into #75 and #78. Both PRs' CI had failed only on this test, and
+  their CI must pass on the commit that merges (rule change 5.1).
+
+### #75 merged, and #78's third round (to 18:04 UTC)
+
+- #75's last allowed final-diff review found no blocker and no should-fix item, and five
+  nits, which are in #81. The first matters for the measurement: no run records whether
+  the replicas ran batched, and the runner's test binary stand-in does not refuse the
+  switch. The runner itself refuses it at its start. Its planted faults, 87 and 8, were
+  all caught on the commit that merged, and #75 merged as 708bc99, closing #66.
+- #78's third round found two should-fix items. One of its planted faults expected a
+  message the test never prints, so it could never have passed the gate. And a run could
+  count after the Go set-up changed during its builds. The AI tool fixed both: the runner
+  now reads the set-up after every run, and a change or a refused set-up marks that run
+  as not counting. Its first final-diff review found that a refused set-up's status said
+  "could not be read", with no test. That is fixed and tested too.
+- Main was merged into #78, because both change `.github/workflows/ci.yml` (rule change
+  5.1).
+- The failover measurement started at 18:03 UTC from main, with nothing else running.
+
+### The failover measured, and #78's last reviews (to 18:55 UTC)
+
+- The AI tool ran the failover measurement from `main` at 708bc99, with nothing else
+  running and the sleep check VALID. All 10 runs count: writable again in 1.66 s at the
+  median and 1.88 s at the longest, so the 2-second target is met. Its results, charts,
+  a CI check of the committed results, the Phase 1 section of the results and its notes
+  are in #82, which is under review.
+- WSL's `/tmp` was found emptied at about 18:12 UTC, after the measurement ended at
+  18:08, taking the clone it ran from before its results were copied. The records were
+  safe in the evidence folder, and the AI tool rebuilt the committed copy from them the
+  way the runner does. The summary it made is line for line what the runner printed. No
+  number changed.
+- #52 is judged in #82's notes: it did not stop the target being met, within one limit:
+  the test kills the leader only after the restarted follower has installed its snapshot,
+  so these runs cannot show an install under way during a failover. It stays open.
+- #82's first review found a blocker: the first version of its notes quoted the
+  restarted follower's first start's tick gap (101 to 103 ms) as its restart's. The
+  restart's was 124 to 134 ms. Afterwards the AI tool found that the killed leader's
+  restart also installed a snapshot, with gaps of up to 136 ms, so every start that
+  installed one had longer gaps than every start that did not. Both are corrected there.
+- The leak scan flagged the kernel's version number in the results as an IPv4 address.
+  The AI tool excepted those 12 lines for that one commit, under my rule for
+  fingerprint exceptions, and removed the exceptions afterwards.
+- #78's last final-diff review found no blocker and no should-fix item; its nits are in
+  #83. Its 49 planted faults run `bench/test_phase1.sh`, which takes about 153 s, three
+  times each: about 5.3 hours, or 1.8 split three ways. That does not fit before this
+  block's wrap-up, so the 38 slow ones wait for the next block; the 11 fast ones ran on
+  the same commit, and 11 of 11 were caught. The Phase 1 runner's measurements wait for
+  #78.

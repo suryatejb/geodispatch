@@ -291,11 +291,14 @@ the replica's loop, the transport between replicas and its snapshots and compact
 them, and the fix to the replica's loop for a write waiting on a replica that installs a
 snapshot (#28), the replica's measures of its commits and snapshots (`internal/raftnode`
 and `cmd/assignd`, #30), the election timeout as a setting with its upper limit (#40 and
-#50). In a pull request still open on 2026-12-31 it also wrote proposal
-batching with a switch to turn it off (`internal/raftnode` and `cmd/assignd`, #29). It
-also wrote the Phase 1 checks: the Porcupine model (`check/linear`, #22), the TLA+ model
-(`spec/Assign.tla`, #23), and, open on 2026-12-31, the failure test and its checks
-(`check/history`, #21), and the Phase 1 measurement scripts (#47). I decided on
+#50). It also wrote proposal batching with a switch to turn it off (`internal/raftnode`
+and `cmd/assignd`, #29, merged on 2027-01-01), and the Phase 1 checks: the Porcupine
+model (`check/linear`, #22), the TLA+ model (`spec/Assign.tla`, #23), the failure test and
+its checks (`check/history`, #21, merged on 2027-01-01), and the Phase 1 measurement
+scripts (#47). On 2027-01-01 it also changed the failure test in `cmd/assignd` so it can
+run at production's timing, and wrote the failover runner, summary and charts (#75); it
+fixed the set-up of the batching tests in `internal/raftnode` (#80); and it made the
+failover measurement (its results are in #82). I decided on
 2026-12-23 that these are not the outline's hand-written simulation harness, which belongs
 to Phase 4. I decided on 2026-12-23 that each pull request's notes go in a dated file of
 their own; an AI tool moved the earlier notes into `docs/notes/` and wrote the script
