@@ -41,12 +41,16 @@ whether that stops the failover target being met.
 
 - In every run, the restarted follower installed one snapshot (at an index between 2,064
   and 2,350), 156 to 829 ms after its restart. In that start, its longest gap between two
-  ticks was 124 to 134 ms, against a 100 ms tick. Each replica's first start, which
-  installed nothing, had 101 to 103 ms. But the killed leader's restart, later in each
-  run, had 124 to 136 ms as well, so the longer gaps of a second start are not shown to
-  come from the install. (The first version of these notes quoted 101 to 103 ms for the
+  ticks was 124 to 134 ms, against a 100 ms tick. The killed leader's restart, later in
+  each run, also installed a snapshot (at an index between 3,772 and 4,788), and had 124
+  to 136 ms. Each replica's first start, which installed nothing, had 101 to 103 ms. So
+  every start that installed a snapshot had a gap 21 to 35 ms longer than every start
+  that did not; these runs cannot tell the install apart from the rest of a restart's
+  catching up. (The first version of these notes quoted 101 to 103 ms for the
   restarted follower: it took the first start's line for the restart's. The review of
-  this change found it; each line in the runs' logs names its start.)
+  this change found it; each line in the runs' logs names its start. The answer to that
+  review then implied that the killed leader's restart installed nothing; the AI tool
+  found from the same logs, before the next review, that it installed a snapshot too.)
 - Gaps between messages were longer. Apart from the killed leader's silence until its
   restart (7.0 to 7.5 s) and the stopped follower's downtime, the longest were in run 6,
   where replicas 1 and 2 heard nothing from each other for 704 and 705 ms, and in run 8,
