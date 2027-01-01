@@ -23,6 +23,25 @@ import (
 	"github.com/suryatejb/geodispatch/internal/raftnode"
 )
 
+// afterEachKill is how long the load stays on after each kill in
+// TestContendedHistoryIsLinearizable: past the test replicas' longest election timeout
+// (twice their election ticks), after which a follower that heard nothing from a killed
+// leader has started an election, and half a second more for the clients' tries to meet
+// the change. At a shorter wait, a kill of the leader could end the run, or be followed by
+// the next kill, before the election, and the run would show no failover.
+const afterEachKill = 2*testReplicaElectionTicks*testReplicaTick + 500*time.Millisecond
+
+// The kills leave time for an election, and the run still ends within a lease: every
+// assignment is made with a 30 s lease, which the model leaves out.
+func TestTheKillsLeaveTimeForAnElection(t *testing.T) {
+	if longest := 2 * testReplicaElectionTicks * testReplicaTick; afterEachKill <= longest {
+		t.Fatalf("the load stays on for %v after each kill, not past the test replicas' longest election timeout (%v)", afterEachKill, longest)
+	}
+	if run := 1500*time.Millisecond + 3*afterEachKill; run >= 30*time.Second {
+		t.Fatalf("the kills alone take %v, as long as a lease", run)
+	}
+}
+
 // Six clients compete for two vehicles on three replicas, as processes on 127.0.0.1,
 // while each replica in turn is killed (SIGKILL) and restarted. Every call is recorded,
 // and Porcupine must find the history linearizable against check/linear's model of a
@@ -72,19 +91,23 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	rec.down, rec.changed = 0, 0 // a try before the replicas listen finds one down too: count from here
 	rec.mu.Unlock()
 	for _, r := range rs {
+		killed := time.Now()
 		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
 		r.wait(t, 5*time.Second)
 		time.Sleep(time.Second)
 		r.start(t)
-		time.Sleep(1500 * time.Millisecond)
+		// Before the next kill, or the end of the run, a kill of the leader has to have
+		// led to an election, which comes only after a follower's election timeout.
+		time.Sleep(max(1500*time.Millisecond, afterEachKill-time.Since(killed)))
 	}
 	halt()
 	// Leases are not modelled: an expiry inside the run would show up as an illegal
 	// history. Every assignment of the run is made after began, with a 30 s lease.
-	if d := time.Since(began); d >= 30*time.Second {
-		t.Fatalf("the run took %v, as long as a lease: an expiry could be in it", d)
+	took := time.Since(began)
+	if took >= 30*time.Second {
+		t.Fatalf("the run took %v, as long as a lease: an expiry could be in it", took)
 	}
 
 	history := rec.all()
@@ -153,6 +176,10 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	// not that a kill of the leader caused it.)
 	if changed == 0 {
 		t.Fatal("no try saw the leader or the term change: the run did not fail over")
+	}
+	// Each kill waited out an election (afterEachKill).
+	if took < 1500*time.Millisecond+3*afterEachKill {
+		t.Fatalf("the run took %v: the load did not stay on for %v after each kill", took, afterEachKill)
 	}
 	// The rules for retries and for stale tokens must have been exercised.
 	if retried == 0 || stale == 0 {
