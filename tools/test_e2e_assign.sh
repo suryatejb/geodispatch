@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Tests of tools/e2e_assign.sh with a fake tools/assigntest.sh (E2E_ASSIGNTEST), so that
 # each of its own checks has a run it must fail: the run script's exit status, a run that
-# left no result or more than one, and a result that does not pass tools/e2e_check.py.
+# left no result or more than one, a result with a valid verdict that does not pass
+# tools/e2e_check.py, a run past its limit (which must also leave nothing running), and a
+# keep directory that is not empty; and a fake run script is said to be one.
 # The real run is CI's e2e job. Needs git and python3. Exits 1 if any case fails.
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$root"
+cd "$root" || exit 1
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 # The fake: FAKE says what it does. It writes, as the real script would, a result built
@@ -23,6 +25,8 @@ d = t.good()
 d["git_commit"] = d["server"]["info"]["git_commit"] = sys.argv[2]
 if sys.argv[3] == "invalid":
     d["valid"], d["invalid_because"] = False, ["planted"]
+if sys.argv[3] == "unchecked":  # a valid verdict, but the election check's record missing
+    del d["server"]["raft_checks"]
 with open(sys.argv[1], "w", encoding="utf-8") as f:
     json.dump(d, f)
 PY
@@ -33,6 +37,8 @@ case "$FAKE" in
   replica) write "$GEODISPATCH_EVIDENCE/a.json" good; exit 1 ;;
   none) exit 1 ;;
   two) write "$GEODISPATCH_EVIDENCE/a.json" good; write "$GEODISPATCH_EVIDENCE/b.json" good ;;
+  unchecked) write "$GEODISPATCH_EVIDENCE/a.json" unchecked ;;
+  hang) timeout 300 sleep 299 & wait ;;  # as tools/assigntest.sh's timeouts, in a group of its own
 esac
 FAKE
 
@@ -53,6 +59,16 @@ case_ "an invalid run fails, saying why" invalid 1 "assignload says the run is i
 case_ "a valid result from a run script that failed fails" replica 1 "exited with status 1"
 case_ "a run that left no result fails" none 1 "left no result"
 case_ "a run that left two results fails" two 1 "expected one result, found 2"
+case_ "a valid verdict with a check not recorded fails" unchecked 1 "the election check's state"
+case_ "a fake run script is said to be one" good 0 "FAKE RUN SCRIPT"
+E2E_TIMEOUT=3 case_ "a run past its limit fails" hang 1 "timed out after 3 s"
+if pgrep -f "sleep 299" > /dev/null; then
+  echo "FAILED: the timed-out run left a process running"; pkill -f "sleep 299"; fails=$((fails + 1))
+else
+  echo "ok: the timed-out run left nothing running"
+fi
+mkdir -p "$work/keep" && touch "$work/keep/old"
+E2E_KEEP="$work/keep" case_ "a keep directory that is not empty is refused" good 2 "is not empty"
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"

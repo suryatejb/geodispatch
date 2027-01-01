@@ -15,8 +15,10 @@ leader. The run is short and fixed:
 - 200 vehicles, at most 64 assigns in flight, seed 1.
 
 It is a check that the pieces work together, not a measurement: its numbers are not
-reported anywhere. On my laptop (WSL 2, 16 CPUs), the AI tool's run took 22 s, the
-builds included, and left nothing running.
+reported anywhere. Before the first push, the AI tool ran it from a clean copy on my
+laptop (WSL 2, 16 CPUs): it passed ("the run counts, and every check ran") in 31 s, the
+builds included, and left nothing running. On CI's runner, the first push's run passed
+too.
 
 The replicas run at the test clusters' timing, 50 ticks of 40 ms, not production's 10
 ticks of 100 ms. An election during the run makes it invalid, and the notes on the test
@@ -39,11 +41,19 @@ own list, with GOMAXPROCS 2.
   the run was valid:
   - the election check was done, the target led at both ends of the window, and the
     Raft term did not change;
-  - the server reported its own Assign times, and commit times;
+  - the server reported its own Assign times, and commit times; `assignload` checks only
+    that some Assign times were counted, so the checker also wants the server's count in
+    the window to be at least 99% of the assigns `assignload` measured in it, and their
+    mean above 0 (in a real run both counts were 500);
   - the generator sent at least 99% of what it scheduled, and measured some;
   - no assign was answered with an error, and none was censored, unfinished or unsent;
   - every ride was completed, no assign found every vehicle busy, no ride failed, and
     every vehicle was free at the end.
+
+The run script runs in a session of its own, under a limit of 480 s. At the limit, or
+when the script exits for any reason, every process left in that session is stopped:
+`tools/assigntest.sh` starts its processes under timeouts that each put them in a process
+group of their own, so stopping one group would not reach them.
 
 `tools/e2e_assign.sh` also fails if `tools/assigntest.sh` did not end cleanly (a replica
 not running at the end, or not stopping cleanly), or if the run left no result or more
@@ -51,17 +61,21 @@ than one.
 
 ### Known-bad inputs
 
-- `tools/test_e2e_check.py`: each check above refuses a made-up result built to fail it.
+- `tools/test_e2e_check.py`: each check above refuses a made-up result built to fail it,
+  including fields written as null or left out.
 - `tools/test_e2e_assign.sh`: with a fake `tools/assigntest.sh`, a run that counts
-  passes, and an invalid run, a valid result from a run script that failed, a run with
-  no result and one with two results each fail.
-- Planted faults, each run three times on the final commit (the evidence is in my
-  evidence folder):
-  - the server stops recording its Assign times, as I asked: `assignload` marks the run
-    invalid ("the server reported no Assign times") and the test fails;
-  - the script runs the replicas at production's timing: the checker refuses the run
-    (on the server's tick);
-  - the script ignores `tools/assigntest.sh`'s exit status, or accepts two results: its
-    own test fails;
-  - the checker skips the Assign times, the election check, the server's timing, the
-    ride failures or the commit: its own test fails.
+  passes, and says the run script was a fake; an invalid run, a valid result from a run
+  script that failed, a run with no result, one with two results, a result with a valid
+  verdict but the election check's record missing, a run past its limit (which must leave
+  nothing running), and a keep directory that is not empty each fail.
+- Planted faults: the AI tool ran them, each three times in a clean copy, with the output
+  saved in my evidence folder (not in the repository). On the pull request's first commit,
+  all 9 were caught in 3 of 3 runs. For the one I asked for, the server not recording its
+  Assign times, the saved output shows `assignload` marking the run invalid ("the server
+  reported no Assign times: none of its Assign calls answered OK was counted in the
+  window") and the checker refusing it on that and on its own reading. The others: the
+  script running the replicas at production's timing (the checker refuses the server's
+  tick and election ticks), ignoring `tools/assigntest.sh`'s exit status or accepting two
+  results (the script's own test fails), and the checker skipping the Assign times, the
+  election check, the server's timing, the ride failures or the commit (its own tests
+  fail). The final commit's runs are listed in the pull request.

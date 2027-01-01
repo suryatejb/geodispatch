@@ -32,6 +32,15 @@ LEADER, TERM = "geodispatch_raft_is_leader", "geodispatch_raft_term"
 SHARE = 0.99
 
 
+def number(x):
+    """x if it is a number (not a bool, not null), else None."""
+    return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+
+def positive(x):
+    return number(x) is not None and x > 0
+
+
 def problems(d, commit):
     """Every reason the result does not pass, in the order of the checks."""
     out = []
@@ -58,20 +67,29 @@ def problems(d, commit):
     gauges = server.get("gauges", {})
     need(gauges.get(LEADER) == {"start": 1, "end": 1}, f"the target did not lead at both ends of the window: {gauges.get(LEADER)}")
     term = gauges.get(TERM, {})
-    need("start" in term and term.get("start") == term.get("end"), f"the Raft term changed, or was not read, in the window: {term}")
+    need(number(term.get("start")) is not None and term.get("start") == term.get("end"),
+         f"the Raft term changed, or was not read, in the window: {term}")
     assign_times = server.get("call_times", {}).get("Assign", {})
-    need(assign_times.get("count", 0) > 0, f"the server reported no Assign times: {assign_times or 'none'}")
-    need(server.get("histograms", {}).get(COMMIT_HISTOGRAM, {}).get("count", 0) > 0, "the server reported no commit times")
+    need(positive(assign_times.get("count")), f"the server reported no Assign times: {assign_times or 'none'}")
     a = d.get("assign", {})
+    # assignload checks only that the server counted some Assign times; read again, the
+    # server's count in the window must also be about the assigns assignload measured
+    # in it (the same window, scraped at its ends), and their mean above 0.
+    measured = a.get("latency_from_scheduled", {}).get("count")
+    if positive(assign_times.get("count")) and positive(measured):
+        need(assign_times["count"] >= SHARE * measured,
+             f"the server counted {assign_times['count']} Assign times, under {SHARE:.0%} of the {measured} assigns measured")
+        need(positive(assign_times.get("mean_ms")), f"the server's Assign times have a mean of {assign_times.get('mean_ms')!r} ms, not above 0")
+    need(positive(server.get("histograms", {}).get(COMMIT_HISTOGRAM, {}).get("count")), "the server reported no commit times")
     rates = a.get("rates", {})
-    need(rates.get("valid") is True and rates.get("achieved_share", 0) >= SHARE,
+    need(rates.get("valid") is True and number(rates.get("achieved_share")) is not None and rates["achieved_share"] >= SHARE,
          f"the generator sent under {SHARE:.0%} of what it scheduled: {rates or 'not recorded'}")
-    need(a.get("latency_from_scheduled", {}).get("count", 0) > 0, "no assign was measured")
+    need(positive(measured), "no assign was measured")
     need(a.get("errors", None) == {}, f"assigns answered with an error: {a.get('errors', 'not recorded')}")
     for field in ("censored", "unfinished", "unsent_at_end"):
         need(a.get(field, None) == 0, f"the assigns' {field} is {a.get(field, 'not recorded')}, not 0")
     r = d.get("rides", {})
-    need(r.get("assigns_sent", 0) > 0 and r.get("completed") == r.get("assigns_sent"),
+    need(positive(r.get("assigns_sent")) and r.get("completed") == r.get("assigns_sent"),
          f"rides completed {r.get('completed')!r} of {r.get('assigns_sent')!r} assigns sent")
     need(r.get("assigns_not_sent_no_free_vehicle", None) == 0,
          f"assigns found no free vehicle: {r.get('assigns_not_sent_no_free_vehicle', 'not recorded')}")

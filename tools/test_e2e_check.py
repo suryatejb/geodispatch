@@ -26,7 +26,7 @@ def good():
         "server": {
             "info": {"server": "assignd", "git_commit": COMMIT, "faults": "none (built without faultinject)",
                      "tick": "40ms", "election_ticks": "50"},
-            "call_times": {"Assign": {"count": 760}, "Complete": {"count": 760}},
+            "call_times": {"Assign": {"count": 500, "mean_ms": 4.3}, "Complete": {"count": 500, "mean_ms": 4.2}},
             "histograms": {e.COMMIT_HISTOGRAM: {"count": 1520}},
             "gauges": {e.LEADER: {"start": 1, "end": 1}, e.TERM: {"start": 2, "end": 2}},
             "raft_checks": "done",
@@ -50,7 +50,8 @@ class Checks(unittest.TestCase):
         self.assertEqual(e.problems(good(), COMMIT), [])
 
     def test_another_commit_is_refused(self):
-        self.assertTrue(any("not 'ffff" in p for p in e.problems(good(), "f" * 40)))
+        found = e.problems(good(), "f" * 40)
+        self.assertTrue(any("not 'ffff" in p for p in found), f"want a problem with another commit, got {found}")
 
     def test_a_dirty_build_is_refused(self):
         def f(d):
@@ -125,6 +126,30 @@ class Checks(unittest.TestCase):
 
     def test_ride_failures_are_refused(self):
         self.refused(lambda d: d["rides"].update(failures={"Complete": 1}), "rides failed")
+
+    def test_ride_failures_not_recorded_are_refused(self):
+        self.refused(lambda d: d["rides"].pop("failures"), "rides failed: not recorded")
+
+    def test_no_free_vehicle_not_recorded_is_refused(self):
+        self.refused(lambda d: d["rides"].pop("assigns_not_sent_no_free_vehicle"), "no free vehicle: not recorded")
+
+    def test_a_term_written_as_null_is_refused(self):
+        self.refused(lambda d: d["server"]["gauges"].update({e.TERM: {"start": None, "end": None}}), "the Raft term changed, or was not read")
+
+    def test_a_count_written_as_null_is_refused_without_an_error(self):
+        self.refused(lambda d: d["server"]["call_times"]["Assign"].update(count=None), "no Assign times")
+        self.refused(lambda d: d["assign"]["latency_from_scheduled"].update(count=None), "no assign was measured")
+        self.refused(lambda d: d["rides"].update(assigns_sent=None), "rides completed")
+        self.refused(lambda d: d["assign"]["rates"].update(achieved_share=None), "the generator sent under")
+
+    def test_too_few_server_assign_times_are_refused(self):
+        self.refused(lambda d: d["server"]["call_times"]["Assign"].update(count=494), "under 99% of the 500 assigns measured")
+
+    def test_server_assign_times_of_zero_are_refused(self):
+        self.refused(lambda d: d["server"]["call_times"]["Assign"].update(mean_ms=0), "not above 0")
+
+    def test_no_commit_times_are_refused(self):
+        self.refused(lambda d: d["server"]["histograms"][e.COMMIT_HISTOGRAM].update(count=0), "no commit times")
 
     def test_vehicles_left_busy_are_refused(self):
         self.refused(lambda d: d["rides"].update(vehicles_free_at_end=199), "vehicles free at the end")

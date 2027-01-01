@@ -16,25 +16,60 @@
 # Environment (defaults for a machine with at least four CPUs, as CI's runners have):
 #   E2E_REPLICA_CPUS  three CPU lists of two CPUs each (default "0-1 2-3 0-1")
 #   E2E_LOADGEN_CPUS  CPUs for assignload (default "2-3")
-#   E2E_KEEP          a directory to copy the result and the replicas' logs into
+#   E2E_KEEP          a directory, new or empty, to copy the result and the replicas'
+#                     logs into
+#   E2E_TIMEOUT       the run's limit in seconds (default 480)
 #   E2E_ASSIGNTEST    for this script's own test only (tools/test_e2e_assign.sh): the
-#                     run script to call in place of tools/assigntest.sh
+#                     run script to call in place of tools/assigntest.sh; the script then
+#                     says, first, that the run is not real
 #
 # Exit status: 0 if the run ended cleanly and passed every check; otherwise not 0, with
-# the reason on stderr. Everything it starts is stopped on exit (tools/assigntest.sh's
-# trap), and the whole run is bounded by a timeout.
+# the reason on stderr. The run script runs in a session of its own; at the limit, or when
+# this script exits for any reason, every process left in that session is stopped
+# (tools/assigntest.sh starts its processes under timeouts, each in a process group of its
+# own, so stopping one process group would not reach them).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 [ "$(nproc)" -ge 4 ] || { echo "e2e_assign.sh: needs at least 4 CPUs, has $(nproc)" >&2; exit 2; }
+if [ -n "${E2E_ASSIGNTEST:-}" ]; then
+  echo "e2e_assign.sh: FAKE RUN SCRIPT $E2E_ASSIGNTEST: this is a test of this script, not a real run" >&2
+fi
+if [ -n "${E2E_KEEP:-}" ] && [ -e "$E2E_KEEP" ] && [ -n "$(ls -A "$E2E_KEEP")" ]; then
+  echo "e2e_assign.sh: E2E_KEEP ($E2E_KEEP) is not empty: it would mix runs" >&2
+  exit 2
+fi
+limit="${E2E_TIMEOUT:-480}"
 out="$(mktemp -d)"
-trap 'rm -rf "$out"' EXIT
+ctl="$(mktemp -d)"
+sid="" watchdog=""
+stop_session() { # every process left in the run script's session
+  if [ -z "$sid" ] && [ -s "$ctl/sid" ]; then sid="$(tr -d ' ' < "$ctl/sid")"; fi
+  if [ -n "$sid" ]; then pkill -KILL -s "$sid" 2>/dev/null || true; fi
+}
+cleanup() {
+  if [ -n "$watchdog" ]; then pkill -P "$watchdog" 2>/dev/null || true; kill "$watchdog" 2>/dev/null || true; fi
+  stop_session
+  rm -rf "$out" "$ctl"
+}
+trap cleanup EXIT
 status=0
+# setsid: the run script leads a new session, whose id it writes down first.
 GEODISPATCH_EVIDENCE="$out" REPLICA_CPUS="${E2E_REPLICA_CPUS:-0-1 2-3 0-1}" LOADGEN_CPUS="${E2E_LOADGEN_CPUS:-2-3}" \
   SERVER_FLAGS="-tick 40ms -election-ticks 50" \
-  timeout 480 bash "${E2E_ASSIGNTEST:-tools/assigntest.sh}" e2e -duration 15s -warmup 5s -rate 50 -vehicles 200 \
-  -max-in-flight 64 -arrivals even -seed 1 || status=$?
+  setsid bash -c 'ps -o sid= -p $$ > "$0"; exec "$@"' "$ctl/sid" \
+  bash "${E2E_ASSIGNTEST:-tools/assigntest.sh}" e2e -duration 15s -warmup 5s -rate 50 -vehicles 200 \
+  -max-in-flight 64 -arrivals even -seed 1 &
+run=$!
+( sleep "$limit"; touch "$ctl/timedout"; stop_session ) &
+watchdog=$!
+wait "$run" || status=$?
+if [ -e "$ctl/timedout" ]; then
+  echo "e2e_assign.sh: the run timed out after ${limit} s; every process in its session was stopped" >&2
+  exit 1
+fi
+stop_session
 if [ -n "${E2E_KEEP:-}" ]; then
   mkdir -p "$E2E_KEEP"
   cp -r "$out"/. "$E2E_KEEP"/
