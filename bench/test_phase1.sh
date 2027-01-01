@@ -332,6 +332,7 @@ ev="$work/ev-goflags"
 # its own), -buildvcs=false (no commit in the results), and a Go setting other than the
 # default, are refused; so is a go whose go env -changed fails (a wrapper first on PATH).
 printf 'GOFLAGS=-race\n' > "$work/go.env-race"
+# shellcheck disable=SC2016 # $1, $2 and $@ are the wrapper's own, not expanded here
 mkdir -p "$work/gofail" && printf '#!/usr/bin/env bash\n[ "$1 $2" = "env -changed" ] && exit 1\nexec %s "$@"\n' "$(command -v go)" > "$work/gofail/go" &&
   chmod +x "$work/gofail/go"
 s=$(GOFLAGS=-race run goflags batch-on-250) && s2=$(GOAMD64=v3 run goamd64 batch-on-250) &&
