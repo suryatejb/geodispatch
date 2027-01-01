@@ -38,7 +38,9 @@ case "$FAKE" in
   none) exit 1 ;;
   two) write "$GEODISPATCH_EVIDENCE/a.json" good; write "$GEODISPATCH_EVIDENCE/b.json" good ;;
   unchecked) write "$GEODISPATCH_EVIDENCE/a.json" unchecked ;;
-  hang) timeout 300 sleep 299 & wait ;;  # as tools/assigntest.sh's timeouts, in a group of its own
+  # As tools/assigntest.sh's processes: under a timeout, in a process group of its own. The
+  # process writes its own PID, which the test then checks.
+  hang) timeout 300 bash -c 'echo $$ > "$0"; exec sleep 299' "$HANG_PID" & wait ;;
 esac
 FAKE
 
@@ -61,9 +63,13 @@ case_ "a run that left no result fails" none 1 "left no result"
 case_ "a run that left two results fails" two 1 "expected one result, found 2"
 case_ "a valid verdict with a check not recorded fails" unchecked 1 "the election check's state"
 case_ "a fake run script is said to be one" good 0 "FAKE RUN SCRIPT"
-E2E_TIMEOUT=3 case_ "a run past its limit fails" hang 1 "timed out after 3 s"
-if pgrep -f "sleep 299" > /dev/null; then
-  echo "FAILED: the timed-out run left a process running"; pkill -f "sleep 299"; fails=$((fails + 1))
+HANG_PID="$work/hang.pid" E2E_TIMEOUT=3 case_ "a run past its limit fails" hang 1 "timed out after 3 s"
+# Only the process the fake recorded is checked, never a process found by name.
+if [ ! -s "$work/hang.pid" ]; then
+  echo "FAILED: the hanging fake did not record its process"; fails=$((fails + 1))
+elif kill -0 "$(cat "$work/hang.pid")" 2> /dev/null; then
+  echo "FAILED: the timed-out run left its process $(cat "$work/hang.pid") running"
+  kill "$(cat "$work/hang.pid")"; fails=$((fails + 1))
 else
   echo "ok: the timed-out run left nothing running"
 fi
