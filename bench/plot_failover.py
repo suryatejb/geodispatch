@@ -79,7 +79,7 @@ def timeline(s, rep, ops):
     m = s["median"]
     fig.text(0.01, 0.01, textwrap.fill(
         f"Run {s['drawn']} of {sf.RUNS}, the lower of the two middle runs by time to writable again. Each bar is one "
-        f"call (assign or complete), from its start to its end. A try that is not answered in {rep['TryTimeoutMs']:g} ms "
+        f"try of a call (assign or complete), from its start to its end. A try that is not answered in {rep['TryTimeoutMs']:g} ms "
         f"is given up and sent to another replica. The replicas run at production's timing: a {s['tick']} tick and "
         f"{s['election_ticks']} ticks, with their data on {rep['DataFS']}. "
         f"Over all {sf.RUNS} runs, the median time to writable again was {m['FirstAnsweredMs'] / 1000:.2f} s "

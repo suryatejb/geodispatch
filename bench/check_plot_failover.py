@@ -37,13 +37,15 @@ class Plot(unittest.TestCase):
 
     def test_the_timeline_is_drawn(self):
         fig = self.plot.timeline(*sf.drawable(self.base))
-        self.assertIn("the lower of the two middle runs", fig.texts[-1].get_text())
+        caption = fig.texts[-1].get_text().replace("\n", " ")
+        self.assertIn("the lower of the two middle runs", caption)
+        self.assertIn("Each bar is one try of a call", caption)
 
     def test_the_catch_up_is_drawn_with_the_test_s_wait_marked(self):
         fig = self.plot.catch_up(*sf.drawable(self.base))
         labels = " ".join(t.get_text() for t in fig.axes[0].texts)
         self.assertIn("first write sent", labels)
-        self.assertIn("answered", labels)
+        self.assertIn("first write answered", labels)
         self.assertNotIn("caught up", labels)  # the answer only bounds the catch-up's end
 
     def test_the_captions_take_the_settings_from_the_report(self):

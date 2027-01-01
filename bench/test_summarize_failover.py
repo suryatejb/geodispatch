@@ -20,7 +20,8 @@ COMMIT = "a" * 40
 
 def write_run(base, n, first=800.0, tick="100ms", ticks=10, problems=(), status="exit 0", commit=COMMIT,
               machine="kernel k; cpu; 16000 MiB memory; CPUs 0-7 of 16", unavailable=None, csv=True,
-              clocks="wall 31.2 monotonic 31.1"):
+              clocks="wall 31.2 monotonic 31.1", binary="built by failover.sh from {commit}",
+              memory="MemAvailable 6000 MiB before the run, from /proc/meminfo"):
     d = os.path.join(base, f"run{n}")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "run.status"), "w") as f:
@@ -34,10 +35,16 @@ def write_run(base, n, first=800.0, tick="100ms", ticks=10, problems=(), status=
     if clocks is not None:
         with open(os.path.join(d, "clocks"), "w") as f:
             f.write(clocks + "\n")
+    if binary is not None:
+        with open(os.path.join(d, "binary"), "w") as f:
+            f.write(binary.format(commit=commit) + "\n")
+    if memory is not None:
+        with open(os.path.join(d, "memory"), "w") as f:
+            f.write(memory + "\n")
     rep = {"Name": "leader killed", "Tick": tick, "ElectionTicks": ticks, "Lagging": 3, "Report": {"Problems": list(problems)},
            "ElectionMs": 500.0, "FirstAnsweredMs": first, "UnavailableMs": first + 200 if unavailable is None else unavailable,
            "LongestGapMs": first + 50, "SnapshotEvery": 20, "KeepEntries": 100, "TryTimeoutMs": 300.0, "DataFS": "ext4",
-           "CatchUp": {"RestartedMs": -3000.0, "SentMs": -2100.0, "AnsweredMs": -2000.0,
+           "CatchUp": {"RestartedMs": -3000.0, "SentMs": -1950.0, "AnsweredMs": -1800.0,
                        "Installs": [{"AtMs": -2500.0, "Index": 321}]}}
     with open(os.path.join(d, sf.REPORT), "w") as f:
         json.dump(rep, f)
@@ -156,15 +163,42 @@ class Rules(unittest.TestCase):
         self.assertTrue(any("KeepEntries is not recorded" in x for x in p))
         self.assertIn("the data's file system is not recorded", p)
 
+    def test_a_run_whose_binary_failover_sh_did_not_build_does_not_count(self):
+        d = write_run(self.base, 1, binary="given by FAILOVER_TEST_BIN (a test of this script)")
+        self.assertTrue(any("the binary was not built by failover.sh" in p for p in sf.problems(d)))
+        d = write_run(self.base, 2, binary="built by failover.sh from " + "b" * 40)  # another commit
+        self.assertTrue(any("the binary was not built by failover.sh" in p for p in sf.problems(d)))
+        self.assertTrue(any("the binary was not built by failover.sh" in p for p in sf.problems(write_run(self.base, 3, binary=None))))
+
+    def test_a_run_whose_memory_figure_is_not_the_machine_s_does_not_count(self):
+        d = write_run(self.base, 1, memory="MemAvailable 6000 MiB before the run, from FAILOVER_MEMINFO (a test)")
+        self.assertTrue(any("the memory figure is not from /proc/meminfo" in p for p in sf.problems(d)))
+        self.assertTrue(any("the memory figure is not from /proc/meminfo" in p for p in sf.problems(write_run(self.base, 2, memory=None))))
+
+    def test_runs_with_two_sets_of_settings_report_nothing(self):
+        for n in range(1, sf.RUNS + 1):
+            d = write_run(self.base, n)
+        with open(os.path.join(d, sf.REPORT)) as f:
+            rep = json.load(f)
+        rep["DataFS"] = "XFS"
+        with open(os.path.join(d, sf.REPORT), "w") as f:
+            json.dump(rep, f)
+        s = sf.summarize(self.base)
+        self.assertIn("2 sets of settings", s.get("problems", [""])[0])
+        self.assertNotIn("target_met", s)
+
     def test_every_attempt_is_listed(self):
-        for c, first in (("a" * 40, 800.0), ("b" * 40, 2500.0)):
+        for c, first, started in (("b" * 40, 800.0, "2027-01-02T10:00:00Z"), ("a" * 40, 2500.0, "2027-01-03T10:00:00Z")):
             for n in range(1, sf.RUNS + 1):
                 write_run(os.path.join(self.base, c[:12]), n, first=first, commit=c)
+            with open(os.path.join(self.base, c[:12], "attempt-started"), "w") as f:
+                f.write(started + "\n")
         os.makedirs(os.path.join(self.base, "cccccccccccc"))
-        out = sf.attempts(self.base)
-        self.assertIn("| aaaaaaaaaaaa | 10 of 10 | met |", out)
-        self.assertIn("| bbbbbbbbbbbb | 10 of 10 | not met |", out)
-        self.assertIn("| cccccccccccc | 0 of 10 | not judged |", out)
+        out = sf.attempts(self.base, "aaaaaaaaaaaa")
+        rows = [x for x in out.splitlines() if x.startswith("| ") and "Commit" not in x]
+        self.assertEqual(rows, ["| cccccccccccc | unknown | 0 of 10 | not judged |",  # no start recorded: first
+                                "| bbbbbbbbbbbb | 2027-01-02T10:00:00Z | 10 of 10 | met |",
+                                "| aaaaaaaaaaaa (reported here) | 2027-01-03T10:00:00Z | 10 of 10 | not met |"])
 
 
 class Drawable(unittest.TestCase):
@@ -240,9 +274,27 @@ class Drawable(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
             sf.drawable(self.base)
 
-    def test_a_drawn_run_with_a_malformed_install_is_not_drawn(self):
+    def test_a_drawn_run_whose_write_was_sent_within_the_test_s_wait_is_not_drawn(self):
+        # The test waits 500 ms after it sees the install: a write sent sooner was not the
+        # one it sent after that wait.
         s = self.full()
-        self.change_report(s["drawn"], lambda r: r["CatchUp"].update(Installs=[{"Index": 7}]))
+        self.change_report(s["drawn"], lambda r: r["CatchUp"].update(SentMs=r["CatchUp"]["Installs"][0]["AtMs"] + 499))
+        with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
+            sf.drawable(self.base)
+
+    def test_a_drawn_run_whose_install_came_before_its_restart_is_not_drawn(self):
+        s = self.full()
+        self.change_report(s["drawn"], lambda r: r["CatchUp"]["Installs"].insert(0, {"AtMs": -3100.0, "Index": 300}))
+        with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
+            sf.drawable(self.base)
+
+    def test_a_drawn_run_with_a_malformed_catch_up_is_not_drawn(self):
+        s = self.full()
+        for bad in ({"Installs": [{"AtMs": "late", "Index": 7}]}, {"Installs": [{"Index": 7}]}, {"Installs": None}):
+            self.change_report(s["drawn"], lambda r: r["CatchUp"].update(bad))
+            with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
+                sf.drawable(self.base)
+        self.change_report(s["drawn"], lambda r: r.update(CatchUp="none"))
         with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
             sf.drawable(self.base)
 

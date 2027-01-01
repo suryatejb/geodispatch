@@ -14,8 +14,10 @@
 # runN, in the records folder: run.status ("started; did not finish" before it, then how
 # the test ended), commit (HEAD, written only if the tree is still clean at HEAD after the
 # run), machine (where it ran), clocks (the run's elapsed time by the wall clock and by the
-# monotonic clock, which does not count a sleep), binary (who built the test binary), load
-# (the load average before it), and the test's leader-killed.json and .csv. A run is made
+# monotonic clock, which does not count a sleep), binary (who built the test binary),
+# memory (the memory available before it, and where that figure came from), load (the load
+# average before it), and the test's leader-killed.json and .csv; the folder itself gets
+# attempt-started (when its first run started). A run is made
 # at most once per commit, never again: a later call skips every run that has a
 # run.status, and checks it again. At the end the records are copied into
 # bench/results/phase1-failover, to be committed as they are, with the summary and a list
@@ -23,7 +25,8 @@
 #
 # It holds the same lock as bench/phase1.sh, so that it never runs beside the Phase 1
 # measurements. Before each run, it stops if the tree is not clean or HEAD moved, or if
-# less than 3 GB of memory is available. Nothing it copies into the repository names a
+# less than 3 GB of memory is available; it refuses any build flag in GOFLAGS but
+# -buildvcs. Nothing it copies into the repository names a
 # local path. Only 127.0.0.1 is used.
 set -euo pipefail
 shopt -s nullglob
@@ -40,14 +43,23 @@ if ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
   echo "failover.sh: HEAD is not on origin/main; measurements come only from main (fetch first if main moved)" >&2
   exit 1
 fi
-# FAILOVER_EVIDENCE replaces the evidence folder, FAILOVER_MEMINFO /proc/meminfo, and
-# FAILOVER_TEST_BIN the test binary (not built then), for the script's own tests. The last
-# two are refused without the first, so that one left set in a shell can't change a real
-# measurement; the binary file of each run says which binary ran.
-if [ -z "${FAILOVER_EVIDENCE:-}" ] && { [ -n "${FAILOVER_TEST_BIN:-}" ] || [ -n "${FAILOVER_MEMINFO:-}" ]; }; then
-  echo "failover.sh: FAILOVER_TEST_BIN and FAILOVER_MEMINFO are for the script's tests, with FAILOVER_EVIDENCE; unset them" >&2
+# FAILOVER_EVIDENCE replaces the evidence folder, and FAILOVER_MEMINFO /proc/meminfo, for
+# the script's own tests (which also put a fake go first on PATH). FAILOVER_MEMINFO is
+# refused without FAILOVER_EVIDENCE; and each run records who built its binary and where
+# its memory figure came from, and counts only if the script built the binary itself
+# and the figure came from /proc/meminfo (bench/summarize_failover.py).
+if [ -z "${FAILOVER_EVIDENCE:-}" ] && [ -n "${FAILOVER_MEMINFO:-}" ]; then
+  echo "failover.sh: FAILOVER_MEMINFO is for the script's tests, with FAILOVER_EVIDENCE; unset it" >&2
   exit 1
 fi
+# The binary is built as the tests build it: no -race or other build flag but -buildvcs.
+goflags="$(go env GOFLAGS 2>/dev/null || true)"
+for f in $goflags; do
+  case "$f" in
+    -buildvcs|-buildvcs=true|-buildvcs=false) ;;
+    *) echo "failover.sh: GOFLAGS has $f; a measurement builds without it (unset GOFLAGS)" >&2; exit 1 ;;
+  esac
+done
 if [ -n "${FAILOVER_EVIDENCE:-}" ]; then
   base="$FAILOVER_EVIDENCE"
 else
@@ -58,27 +70,28 @@ fi
 meminfo="${FAILOVER_MEMINFO:-/proc/meminfo}"
 cpus="${FAILOVER_CPUS:-0-7}"
 evidence="$base/$(date -u +%F)/failover-$(date -u +%Y%m%dT%H%M%SZ)"
+# The attempt's folder is made only just before its first run (see below), so that a
+# call refused before it runs nothing leaves no attempt behind.
 results="$base/phase1-failover-results/${head:0:12}"
-mkdir -p "$results" "$evidence"
+mkdir -p "$evidence"
 exec 9> "$base/phase1.lock"
 if ! flock -n 9; then
   echo "failover.sh: another measurement is running; stopping" >&2
   exit 1
 fi
 runs="$(python3 bench/summarize_failover.py --runs)"
-work="$(mktemp -d)"
+# A work folder left by an earlier call that was killed (its trap never ran) is listed.
+for old in "${TMPDIR:-/tmp}"/failover-work.*; do
+  echo "failover.sh: left by an earlier call that was killed (remove it): $old" >&2
+done
+work="$(mktemp -d -t failover-work.XXXXXX)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tmp"
 started="$work/started"
 : > "$started"
-if [ -n "${FAILOVER_TEST_BIN:-}" ]; then
-  bin="$FAILOVER_TEST_BIN"
-  built="given by FAILOVER_TEST_BIN (a test of this script)"
-else
-  bin="$work/assignd.test"
-  go test -c -o "$bin" ./cmd/assignd
-  built="built by failover.sh from $head"
-fi
+bin="$work/assignd.test"
+go test -c -o "$bin" ./cmd/assignd
+built="built by failover.sh from $head"
 # The binary must come from the clean HEAD: check again now that it is built.
 if ! clean || [ "$(git rev-parse HEAD)" != "$head" ]; then
   echo "failover.sh: the tree or HEAD changed while the test binary was built; stopping" >&2
@@ -108,11 +121,17 @@ for run in $(seq "$runs"); do
   fi
   log="$work/run$run.out"
   logname="${evidence#"$base"/}/run$run.out"
+  if [ ! -e "$results/attempt-started" ]; then
+    mkdir -p "$results"
+    date -u +%Y-%m-%dT%H:%M:%SZ > "$results/attempt-started"
+  fi
   mkdir -p "$dir"
   load="$(cut -d' ' -f1-3 /proc/loadavg)"
   echo "failover.sh: run $run ($(date -u +%H:%M:%S), load average $load), CPUs $cpus" | tee "$log"
   echo "started; did not finish" > "$dir/run.status"
   echo "$built" > "$dir/binary"
+  if [ "$meminfo" = /proc/meminfo ]; then from=/proc/meminfo; else from="FAILOVER_MEMINFO (a test)"; fi
+  echo "MemAvailable $avail MiB before the run, from $from" > "$dir/memory"
   echo "load average before the run: $load" > "$dir/load"
   # Where it ran, in words that name no local path: the kernel, the CPU model, the memory,
   # the CPUs given, and the Go that built the binary. The file system of the replicas'
@@ -120,11 +139,13 @@ for run in $(seq "$runs"); do
   printf 'kernel %s; %s; %s MiB memory; CPUs %s of %s; %s, GOFLAGS=%s\n' "$(uname -r)" \
     "$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)" \
     "$(awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo)" "$cpus" "$(nproc --all)" \
-    "$(go version 2>/dev/null | cut -d' ' -f3- || echo 'go: not found')" "$(go env GOFLAGS 2>/dev/null || true)" > "$dir/machine"
+    "$(go version 2>/dev/null | cut -d' ' -f3- || echo 'go: not found')" "$goflags" > "$dir/machine"
   status=0
   w0="$(date -u +%s.%N)" m0="$(mono)"
+  # From cmd/assignd, as go test runs it (env -C, not a subshell: the test binary's
+  # parent's parent is this script).
   TMPDIR="$work/tmp" GEODISPATCH_FAILURE_TICK=production GEODISPATCH_FAILURE_OUT="$dir" \
-    taskset -c "$cpus" timeout -k 10 300 "$bin" -test.run '^TestFailureLeaderKilledUnderLoad$/^leader_killed$' \
+    taskset -c "$cpus" env -C cmd/assignd timeout -k 10 300 "$bin" -test.run '^TestFailureLeaderKilledUnderLoad$/^leader_killed$' \
     -test.count=1 -test.v >> "$log" 2>&1 || status=$?
   w1="$(date -u +%s.%N)" m1="$(mono)"
   python3 -c 'import sys; a = [float(x) for x in sys.argv[1:]]; print(f"wall {a[1] - a[0]:.3f} monotonic {a[3] - a[2]:.3f}")' \
@@ -147,10 +168,12 @@ rm -rf bench/results/phase1-failover
 mkdir -p bench/results/phase1-failover
 cp -r "$results"/. bench/results/phase1-failover/
 python3 bench/summarize_failover.py bench/results/phase1-failover || true
-python3 bench/summarize_failover.py --attempts "$base/phase1-failover-results" > bench/results/phase1-failover/attempts.md
-# A run cut off by its timeout can leave the replicas' boot markers in /dev/shm.
-left="$(find /dev/shm -maxdepth 1 -name 'assignd-test-*' -newer "$started" 2>/dev/null || true)"
-[ -z "$left" ] || printf 'failover.sh: left in /dev/shm by the runs (remove them): %s\n' "$left" >&2
+python3 bench/summarize_failover.py --attempts "$base/phase1-failover-results" "${head:0:12}" > bench/results/phase1-failover/attempts.md
+# A run cut off by its timeout can leave the replicas' boot markers in /dev/shm, and the
+# test's data folder in the home folder (its fallback when the temporary folder is not on
+# a local disk).
+left="$(find /dev/shm "$HOME" -maxdepth 1 -name 'assignd-test-*' -newer "$started" 2>/dev/null || true)"
+[ -z "$left" ] || printf 'failover.sh: left by the runs (remove them): %s\n' "$left" >&2
 if [ ${#failed[@]} != 0 ]; then
   printf 'failover.sh: did not count: %s\n' "${failed[@]}" >&2
   exit 1

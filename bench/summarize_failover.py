@@ -3,21 +3,24 @@
     python3 bench/summarize_failover.py bench/results/phase1-failover   # the summary
     python3 bench/summarize_failover.py --check <run folder>              # does one run count?
     python3 bench/summarize_failover.py --runs                            # how many runs
-    python3 bench/summarize_failover.py --attempts <results root>         # every attempt
+    python3 bench/summarize_failover.py --attempts <results root> [<reported>]  # every attempt
 
 bench/failover.sh makes RUNS runs of the failure test's good case ("leader killed") with
 GEODISPATCH_FAILURE_TICK=production, each in a folder of its own (run1, run2, ...) holding:
 run.status (how the test ended), commit (the clean commit it was built from), machine
 (where it ran), clocks (the run's elapsed time by the wall clock and by the monotonic
-clock), binary (who built the test binary), load (the load average before it), and the
-test's leader-killed.json and leader-killed.csv. The rules were written before any run
+clock), binary (who built the test binary), memory (the memory available before it, and
+where that figure came from), load (the load average before it), and the test's
+leader-killed.json and leader-killed.csv. The rules were first written before any run at
+production's tick, and revised once
 (docs/notes/2027-01-01-the-failover-measured-at-productions-timing.md).
 
 A run counts only if the test ended with exit 0, its report lists no problem, it names
 production's timing (TICK, ELECTION_TICKS) and the run's settings, its wall-clock and
 monotonic times agree within CLOCKS_AGREE_S (no sign that the machine slept during it),
-and its folder holds the calls, the commit and the machine. Nothing is reported unless
-every run names the same commit and the same machine. "Writable again" is the time from
+failover.sh built its binary from the run's commit, its memory figure came from
+/proc/meminfo, and its folder holds the calls, the commit and the machine. Nothing is
+reported unless every run names the same commit, the same machine and the same settings. "Writable again" is the time from
 the kill to the end of the first write started after the kill that the shard answered
 with a result (FirstAnsweredMs). The outline's target (the shard writable again within
 2 s) is met only if all RUNS runs count and each one's FirstAnsweredMs is under TARGET_MS.
@@ -41,6 +44,7 @@ TICK = "100ms"
 ELECTION_TICKS = 10
 TARGET_MS = 2000.0
 CLOCKS_AGREE_S = 2.0
+SEND_WAIT_MS = 500.0  # the failure test sends the catch-up's first write this long after it sees an install
 REPORT = "leader-killed.json"
 OPS = "leader-killed.csv"
 FIGURES = ("ElectionMs", "FirstAnsweredMs", "UnavailableMs", "LongestGapMs")
@@ -49,6 +53,19 @@ SETTINGS = ("SnapshotEvery", "KeepEntries", "TryTimeoutMs")
 
 def is_time(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+
+
+def read(run_dir: str, name: str) -> str:
+    try:
+        with open(os.path.join(run_dir, name), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def setup_of(rep: dict) -> tuple:
+    """The run's settings, which every run must share: the captions take them from one."""
+    return tuple(rep.get(k) for k in SETTINGS + ("DataFS",))
 
 
 def clocks_of(run_dir: str):
@@ -104,6 +121,10 @@ def problems(run_dir: str) -> list[str]:
         found.append(f"no {OPS}")
     if not commit_of(run_dir):
         found.append("no commit")
+    elif read(run_dir, "binary") != f"built by failover.sh from {commit_of(run_dir)}":
+        found.append(f"the binary was not built by failover.sh from the run's commit: {read(run_dir, 'binary')!r}")
+    if not read(run_dir, "memory").endswith(", from /proc/meminfo"):
+        found.append(f"the memory figure is not from /proc/meminfo: {read(run_dir, 'memory')!r}")
     if not machine_of(run_dir):
         found.append("no machine")
     return found
@@ -128,7 +149,7 @@ def commit_of(run_dir: str) -> str:
 
 def summarize(results: str) -> dict:
     """The summary of results/run1 .. runRUNS. A run folder that is missing does not count."""
-    runs, commits, machines = [], set(), set()
+    runs, commits, machines, setups = [], set(), set(), set()
     for n in range(1, RUNS + 1):
         d = os.path.join(results, f"run{n}")
         if not os.path.isdir(d):
@@ -146,6 +167,7 @@ def summarize(results: str) -> dict:
             with open(os.path.join(d, REPORT), encoding="utf-8") as f:
                 rep = json.load(f)
             entry.update({k: float(rep[k]) for k in FIGURES})
+            setups.add(setup_of(rep))
         runs.append(entry)
     out = {"runs": runs, "target_ms": TARGET_MS, "tick": TICK, "election_ticks": ELECTION_TICKS}
     if len(commits) > 1:
@@ -153,6 +175,9 @@ def summarize(results: str) -> dict:
         return out
     if len(machines) > 1:
         out["problems"] = [f"the runs come from {len(machines)} machine set-ups: {sorted(machines)}; nothing is reported"]
+        return out
+    if len(setups) > 1:
+        out["problems"] = [f"the runs have {len(setups)} sets of settings {SETTINGS + ('DataFS',)}: {sorted(map(str, setups))}; nothing is reported"]
         return out
     out["commit"] = next(iter(commits), "")
     out["machine"] = next(iter(machines), "")
@@ -193,33 +218,46 @@ def drawable(results: str):
         ops = list(csv.DictReader(f))
     if not ops:
         raise ValueError("the drawn run has no calls")
-    # The test sends the first write only once it has seen an install, so the first install
-    # comes after the restart and before the write is sent.
-    cu = rep.get("CatchUp")
-    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
-    if not isinstance(cu, dict) or not isinstance(cu.get("Installs"), list) or not cu["Installs"] \
-            or not all(isinstance(i, dict) and number(i.get("AtMs")) for i in cu["Installs"]) \
-            or not all(number(cu.get(k)) for k in ("RestartedMs", "SentMs", "AnsweredMs")) \
-            or not cu["RestartedMs"] < min(i["AtMs"] for i in cu["Installs"]) < cu["SentMs"] <= cu["AnsweredMs"]:
-        raise ValueError(f"the drawn run has no snapshot catch-up to draw: {cu!r}")
+    if not catch_up_drawable(rep.get("CatchUp")):
+        raise ValueError(f"the drawn run has no snapshot catch-up to draw: {rep.get('CatchUp')!r}")
     return s, rep, ops
 
 
-def attempts(root: str) -> str:
-    """Every attempt under root (one folder per commit, as bench/failover.sh keeps them),
-    with how many of its runs count and its verdict, as Markdown."""
+def catch_up_drawable(cu) -> bool:
+    """Whether the catch-up can be drawn: an install after the restart, and the first write
+    sent at least SEND_WAIT_MS after the first install (the test sends it only once it has
+    seen one, and waits that long) and answered no earlier than it was sent."""
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    try:
+        first = min(i["AtMs"] for i in cu["Installs"])
+        return all(number(i["AtMs"]) for i in cu["Installs"]) \
+            and all(number(cu[k]) for k in ("RestartedMs", "SentMs", "AnsweredMs")) \
+            and cu["RestartedMs"] < first and first + SEND_WAIT_MS <= cu["SentMs"] <= cu["AnsweredMs"]
+    except (KeyError, TypeError, ValueError):  # not a dict, a missing time, no install
+        return False
+
+
+def attempts(root: str, reported: str = "") -> str:
+    """Every attempt under root (one folder per commit, as bench/failover.sh keeps them), in
+    the order they started, with how many of its runs count and its verdict, as Markdown;
+    the one named reported is marked."""
     lines = ["# Every attempt at the failover measurement", "",
-             "One line per commit the runs were made from, in the order of their folders' names; "
-             "the measurement reported is the one in this folder.", "",
-             "| Commit | Runs that count | Target (every run writable again within 2 s) |", "|---|---|---|"]
-    for name in sorted(os.listdir(root)):
+             "One line per commit the runs were made from, in the order the attempts started; "
+             "the measurement reported is the one in this folder, marked.", "",
+             "| Commit | Started (UTC) | Runs that count | Target (every run writable again within 2 s) |",
+             "|---|---|---|---|"]
+    rows = []
+    for name in os.listdir(root):
         d = os.path.join(root, name)
         if not os.path.isdir(d):
             continue
         s = summarize(d)
         verdict = {True: "met", False: "not met", None: "not judged"}[s.get("target_met")] \
             if "target_met" in s else "not reported: " + "; ".join(s.get("problems", []))
-        lines.append(f"| {name} | {s.get('counted', 0)} of {RUNS} | {verdict} |")
+        started = read(d, "attempt-started")  # none recorded: sorted first, as "unknown"
+        mark = " (reported here)" if name == reported else ""
+        rows.append((started, name, f"| {name}{mark} | {started or 'unknown'} | {s.get('counted', 0)} of {RUNS} | {verdict} |"))
+    lines += [r for *_, r in sorted(rows)]
     return "\n".join(lines) + "\n"
 
 
@@ -265,8 +303,8 @@ def main(argv: list[str]) -> int:
         for x in p:
             print(f"does not count: {x}")
         return 1 if p else 0
-    if len(argv) == 3 and argv[1] == "--attempts":
-        sys.stdout.write(attempts(argv[2]))
+    if len(argv) in (3, 4) and argv[1] == "--attempts":
+        sys.stdout.write(attempts(argv[2], argv[3] if len(argv) == 4 else ""))
         return 0
     if len(argv) != 2 or argv[1].startswith("-"):
         print(__doc__.strip().splitlines()[0], file=sys.stderr)
