@@ -148,13 +148,16 @@ gone_ "the run stopped by SIGQUIT" "$work/hang8.pid" "$work/hang8"
 # A signal to the script's process group (GNU timeout sends one) reaches the watchdog too,
 # which must ignore it: had it ended at the moment the same signal's trap took the script out
 # of its wait, bash could lose its exit status, and the cleanup would wait for the run. Here
-# every process of the group but timeout and the script (so the watchdog, at least one) gets
-# HUP, INT, QUIT and TERM; the watchdog must still stop the run at its limit.
+# every process of the group but timeout and the script (the watchdog among them, which the
+# case requires) gets HUP, INT, QUIT and TERM; the watchdog must still stop the run at its
+# limit.
 HANG_PID="$work/hang9.pid" HANG_DIR="$work/hang9" FAKE=hang E2E_ASSIGNTEST="$work/fake.sh" E2E_TIMEOUT=3 \
   timeout -k 5 20 bash tools/e2e_assign.sh > "$work/group.txt" 2>&1 &
 grp=$! # timeout leads a process group of its own
 sleep 1
 script="$(pgrep -P "$grp" -x bash)"
+# The watchdog: the script's child in its process group (the run has a session of its own).
+watchdog="$(pgrep -P "$script" -g "$grp")"
 targets=() # the case tests nothing unless the watchdog is among them
 for p in $(pgrep -g "$grp"); do
   if [ "$p" != "$grp" ] && [ "$p" != "$script" ]; then targets+=("$p"); fi
@@ -164,8 +167,8 @@ for sig in HUP INT QUIT TERM; do
 done
 s=0
 wait "$grp" || s=$?
-if [ "${#targets[@]}" = 0 ]; then
-  echo "FAILED: the group-signal case found no process in the group but timeout and the script"
+if [ -z "$watchdog" ] || [[ " ${targets[*]} " != *" $watchdog "* ]]; then
+  echo "FAILED: the group-signal case did not find the watchdog among its targets (${targets[*]})"
   cat "$work/group.txt"; fails=$((fails + 1))
 elif [ "$s" = 1 ] && grep -q "timed out after 3 s" "$work/group.txt"; then
   echo "ok: a signal to the script's process group leaves its watchdog running"

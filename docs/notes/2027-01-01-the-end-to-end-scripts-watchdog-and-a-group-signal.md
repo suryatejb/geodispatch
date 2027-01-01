@@ -78,7 +78,7 @@ Three changes, each closing one way to the hang:
    writes a file, `armed`, right after its `trap ''`, and the script polls for it with a
    foreground `sleep 0.01`, up to 5 s, before its `wait` for the run. A forked subshell
    keeps the parent's traps' defaults until its first command runs, so without this there
-   is a window of some microseconds at the watchdog's start (the traces show about 60 µs
+   is a window of some microseconds at the watchdog's start (one trace shows about 60 µs
    between the script's `wait` and the watchdog's first command) in which the group signal
    still kills it. A signal during the poll cannot cause the loss: bash runs the trap after
    the foreground `sleep` ends, and it records the status of any child that ended
@@ -87,7 +87,9 @@ Three changes, each closing one way to the hang:
    sleeps in a `sleep` process. It waits in bash's builtin `read -t` on a FIFO that the
    script holds open, and the cleanup wakes it by writing to the FIFO. The watchdog then
    ends by itself: no PID is signalled, so none can be a reused one, and no "Killed" or
-   "Terminated" notice reaches the log. `stop_watchdog` clears its record of the watchdog
+   "Terminated" notice reaches the log. The wake needs no PID, so it is written whenever
+   the FIFO is open, also for a watchdog forked just before a signal's trap ran, before
+   `watchdog=$!` could record it. `stop_watchdog` clears its record of the watchdog
    before it waits. A wait cut short by a trap (a signal just as the run ends) is not made
    again from the cleanup, because bash may have lost that status too.
 
@@ -98,24 +100,33 @@ The new cases of `tools/test_e2e_assign.sh`:
   was none. The watchdog must still stop the run at its 3 s limit. With `main`'s script
   this case fails.
 - **None of the script's own processes left.** A run that passes must leave no process of
-  the script's process group once the script has exited. With the cleanup's wake removed,
-  the watchdog would wait out its whole limit.
+  the script's process group once the script has exited. Its planted fault makes the
+  woken watchdog leave a `sleep 30` behind (which inherits the ignored signals), and the
+  check fails.
 - **The notice check** now looks for "Killed" as well as "Terminated". The cleanup's wait
   for the watchdog no longer sends its stderr to `/dev/null`, so a watchdog ended by a
   signal shows in the log. With the watchdog stopped by SIGKILL instead of woken, the check
   fails. (With the redirect kept, it did not: bash prints the notice from that wait.)
 
-The AI tool ran these, and the planted faults and sweep in the PR's spec check.
+The AI tool ran these, and the planted faults in the PR's spec check. It also ran sweep 3's
+400 runs again on each version of the fix, with the sleep check valid each time: none of
+400 hung on the first version (7d224ed, the watchdog stopped by SIGKILL), none of 400 on
+the second (a1e3924, woken through the FIFO). The sweep of this last version's script runs
+after this note is committed; its result is in the PR's spec check.
 
 ### Left as it is
 
 - **A wait cut short in the timed-out path.** If a signal's trap cuts short the script's
   wait for a watchdog that is still stopping the session after the limit, the cleanup
-  does not wait for it again. It goes on to its own `stop_session`, which runs at the same
-  time as the watchdog's and may find the session already empty. If the session's number
-  were reused in that moment, the cleanup could signal another session. That takes a
-  signal during a timed-out stop, and no run has shown it ("anticipated, not yet
-  encountered").
+  does not wait for it again. Usually the cleanup then stops nothing itself (the script
+  has already noted that the watchdog's stop is the stop), and the script exits with the
+  signal's status while the watchdog, now orphaned, finishes stopping the session: the
+  run's processes can outlive the script by up to about 10 s. In a narrower case, where
+  the limit passes between the script's check for it and its wake, the cleanup's own
+  `stop_session` runs beside the watchdog's and may find the session already empty; if
+  the session's number were reused in that moment, it could signal another session. Both
+  take a signal during a timed-out stop, and no run has shown either ("anticipated, not
+  yet encountered").
 - **An unarmed watchdog after 5 s.** If the watchdog has not written `armed` within 5 s,
   the script waits for the run anyway, and the start window is open again. No run has
   come near it (the watchdog arms within milliseconds); this too is "anticipated, not yet
@@ -125,5 +136,5 @@ The AI tool ran these, and the planted faults and sweep in the PR's spec check.
   the same way. Nothing waits for the run after the script's trap, so that loss cannot
   hang the cleanup.
 - **An orphaned watchdog.** If the script is killed with SIGKILL, the orphaned watchdog
-  now ignores every other signal for the rest of its limit. It stops nothing, because it
+  now ignores TERM, INT, HUP and QUIT for the rest of its limit. It stops nothing, because it
   sees that it was orphaned.
