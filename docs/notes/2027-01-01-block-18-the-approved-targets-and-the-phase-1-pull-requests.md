@@ -269,3 +269,17 @@ and was pushed, and the failover change became #75, from `main`.
   block's wrap-up, so the 38 slow ones wait for the next block; the 11 fast ones ran on
   the same commit, and 11 of 11 were caught. The Phase 1 runner's measurements wait for
   #78.
+
+### #82 merged, and what is left for Phase 1 (to 19:30 UTC)
+
+- #82, the failover's results, charts, CI check and the Phase 1 section of the results,
+  merged after three full reviews. The second found one should-fix item: only one
+  reported start had no install, and it ended before the kill, so the notes claimed more
+  than the logs show. The third found no blocker and no should-fix item; its 8 nits are
+  in #84, left so the merged commit is the one reviewed and checked. Its 8 planted faults
+  were caught, 8 of 8, on that commit.
+- Phase 1's "done when" is not met yet. The failover target is met. Still to do: the
+  Phase 1 runner's measurements (commit latency with and without batching, assignments
+  per second at the latency limit, the latency-versus-rate curve, snapshot time), which
+  wait for #78 and its 38 slow planted faults; the terminal half of the failover visual;
+  and the Phase 1 update to `docs/fault-report.md`. Phase 2 has not started.

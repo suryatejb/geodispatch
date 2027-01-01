@@ -331,7 +331,8 @@ its checks (`check/history`, #21, merged on 2027-01-01), and the Phase 1 measure
 scripts (#47). On 2027-01-01 it also changed the failure test in `cmd/assignd` so it can
 run at production's timing, and wrote the failover runner, summary and charts (#75); it
 fixed the set-up of the batching tests in `internal/raftnode` (#80); and it made the
-failover measurement (its results are in #82). I decided on
+failover measurement and wrote its results, charts and CI check (#82, merged on
+2027-01-01). I decided on
 2026-12-23 that these are not the outline's hand-written simulation harness, which belongs
 to Phase 4. I decided on 2026-12-23 that each pull request's notes go in a dated file of
 their own; an AI tool moved the earlier notes into `docs/notes/` and wrote the script
