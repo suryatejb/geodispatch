@@ -117,9 +117,12 @@ func leaderNow(t *testing.T, rs []*replica) (id, term uint64) {
 var productionTicks = []string{"-election-ticks", fmt.Sprint(raftnode.DefaultElectionTicks), "-tick", electionTestTick.String()}
 
 // afterKill is how long the failure test keeps its load on after it kills the leader:
-// the longest election timeout (twice ElectionTicks ticks), then the 2 s the test gives
-// the clients to have a write answered by the new leader.
-const afterKill = 2*raftnode.DefaultElectionTicks*electionTestTick + 2*time.Second
+// two of the longest election timeouts (twice ElectionTicks ticks each), so that a split
+// vote, which takes another election, still ends in time; one stall as long as the worst
+// seen on CI (worstStall) on the way; then the 2 s the test gives the clients to have a
+// write answered by the new leader. At electionTestTick that is 12.9 s. A shorter wait
+// would let a correct run fail with a client that had no write answered after the kill.
+const afterKill = 2*(2*raftnode.DefaultElectionTicks*electionTestTick) + worstStall + 2*time.Second
 
 // requireProductionTicks fails the test unless each replica says, as it starts, that it
 // runs at the production election timeout. A test calls it after every start: a

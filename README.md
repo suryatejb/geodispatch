@@ -8,13 +8,13 @@ questions in milliseconds: *which available vehicles are nearest to this point?*
 [GeoPulse](https://github.com/suryatejb/geopulse), the asynchronous ingest and analytics
 path.
 
-**Status:** Phase 0 of 10 (skeleton and baseline) is built and measured, and done except my
-approval of the revised targets it proposes. Phase 1 (one Raft group of the assignment
-tier) is in progress: the assignment state machine, the replicated log, the replica
-process and the linearizability and TLA+ checks are merged; the failure test, the
-batching of proposals and the measurement scripts are in open pull requests, and nothing
-of Phase 1 is measured yet. Everything so far ran on one machine, under WSL, over
-127.0.0.1. Nothing has run on AWS yet.
+**Status:** Phase 0 of 10 (skeleton and baseline) is done: built, measured, and its
+revised targets approved. Phase 1 (one Raft group of the assignment tier) is in progress.
+The merged parts are the assignment state machine, the replicated log, the replica
+process, the linearizability and TLA+ checks, the measurement scripts with their rules,
+and a short end-to-end test of assignments in CI. The failure test and the batching of
+proposals are in open pull requests. Nothing of Phase 1 is measured yet. Everything so far
+ran on one machine, under WSL, over 127.0.0.1. Nothing has run on AWS yet.
 
 **Stack:** Go, gRPC and protobuf (`buf`), H3, HdrHistogram, Prometheus metrics, etcd's
 Raft library, Porcupine, TLA+ and TLC. Planned: Kubernetes, Terraform and AWS.
@@ -59,7 +59,7 @@ flowchart LR
 
 | Phase | Result | Where it ran |
 |---|---|---|
-| 0 | Nearest-k p99 1.47 ms, p99.9 1.82 ms at 2,000 queries/s, k = 10 (target: under 20 ms and 50 ms) | Local, one process |
+| 0 | Nearest-k p99 1.47 ms, p99.9 1.82 ms at 2,000 queries/s, k = 10 (Phase 0's target: under 20 ms and 50 ms; revised to 10 ms and 25 ms through the gateway) | Local, one process |
 | 0 | One process kept up with 1,280,000 updates/s (target: 10,000) | Local, one process |
 
 More in [docs/results.md](docs/results.md).
