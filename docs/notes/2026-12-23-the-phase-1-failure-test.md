@@ -266,3 +266,11 @@ Two of main's test fields clashed with this branch's names: `internal/raftnode`'
 `logf` (this branch's cluster already has a `logf` for the replicas' log) and
 `cmd/assignd`'s `report` (this branch has a `report` method, and `go vet` refused the
 pair). Both became `reportf`.
+
+`main` had also moved `internal/raftnode`'s test tick from 10 to 40 ms. This branch's
+`TestSlowSyncsAndLateTicksAreLogged` matched its log lines on "(the tick is 10ms)", so after
+the merge it found no line and failed; its patterns are now built from `testTick`. Its
+slowed syncs are five ticks, 200 ms now, still over the tick that makes a sync slow. The
+same run of the tests under the race detector failed `main`'s own
+`TestContendedHistoryIsLinearizable` too, which was `main`'s flaky test, fixed in #59 and
+merged here with it.
