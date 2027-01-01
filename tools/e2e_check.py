@@ -1,0 +1,101 @@
+"""The checks of the end-to-end assign run (tools/e2e_assign.sh): that the run counts and
+that every check assignload makes ran.
+
+    python3 tools/e2e_check.py <result.json> <commit>
+
+prints nothing and exits 0 if the result passes every check below; otherwise it prints
+each problem to stderr and exits 1. <commit> is the commit the run must come from (the
+checkout's HEAD).
+
+assignload's own verdict ("valid") is not taken on trust: each check it makes is read
+again from the part of the result that records it, so a check that did not run (its part
+missing, or empty) fails here even if the verdict says the run was valid.
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench"))
+from runcheck import provenance_problem, same  # noqa: E402
+
+# The run tools/e2e_assign.sh asks for: assignload flag -> the field of "config".
+RUN = {"-duration": ("duration", "15s"), "-warmup": ("warmup", "5s"), "-rate": ("assign_rate_per_sec", "50"),
+       "-vehicles": ("vehicles", "200"), "-max-in-flight": ("max_in_flight", "64"),
+       "-arrivals": ("arrivals", "even"), "-seed": ("seed", "1")}
+# The replicas' timing: the test clusters' (50 ticks of 40 ms), not production's, so that
+# a stall of the CI runner can't end a leadership during the run (an election makes the
+# run invalid).
+SERVER = {"tick": "40ms", "election_ticks": "50"}
+COMMIT_HISTOGRAM = "geodispatch_commit_duration_seconds"
+LEADER, TERM = "geodispatch_raft_is_leader", "geodispatch_raft_term"
+SHARE = 0.99
+
+
+def problems(d, commit):
+    """Every reason the result does not pass, in the order of the checks."""
+    out = []
+
+    def need(ok, why):
+        if not ok:
+            out.append(why)
+
+    p = provenance_problem(d)
+    need(p is None, p)
+    need(d.get("git_commit") == commit, f"the run was built from {d.get('git_commit')!r}, not {commit!r}")
+    # assignload's verdict.
+    need(d.get("valid") is True, f"assignload says the run is invalid: {d.get('invalid_because')}")
+    need(d.get("invalid_because") == [], f"assignload lists reasons the run is invalid: {d.get('invalid_because')}")
+    # The run asked for, and the replicas' timing.
+    config, info = d.get("config", {}), d.get("server", {}).get("info", {})
+    for flag, (field, want) in RUN.items():
+        need(field in config and same(want, config[field]), f"the run's {field} is {config.get(field)!r}, not {want!r} ({flag})")
+    for field, want in SERVER.items():
+        need(info.get(field) == want, f"the server's {field} is {info.get(field)!r}, not {want!r}")
+    # Each of assignload's checks, from what it recorded.
+    server = d.get("server", {})
+    need(server.get("raft_checks") == "done", f"the election check's state is {server.get('raft_checks')!r}, not 'done'")
+    gauges = server.get("gauges", {})
+    need(gauges.get(LEADER) == {"start": 1, "end": 1}, f"the target did not lead at both ends of the window: {gauges.get(LEADER)}")
+    term = gauges.get(TERM, {})
+    need("start" in term and term.get("start") == term.get("end"), f"the Raft term changed, or was not read, in the window: {term}")
+    assign_times = server.get("call_times", {}).get("Assign", {})
+    need(assign_times.get("count", 0) > 0, f"the server reported no Assign times: {assign_times or 'none'}")
+    need(server.get("histograms", {}).get(COMMIT_HISTOGRAM, {}).get("count", 0) > 0, "the server reported no commit times")
+    a = d.get("assign", {})
+    rates = a.get("rates", {})
+    need(rates.get("valid") is True and rates.get("achieved_share", 0) >= SHARE,
+         f"the generator sent under {SHARE:.0%} of what it scheduled: {rates or 'not recorded'}")
+    need(a.get("latency_from_scheduled", {}).get("count", 0) > 0, "no assign was measured")
+    need(a.get("errors", None) == {}, f"assigns answered with an error: {a.get('errors', 'not recorded')}")
+    for field in ("censored", "unfinished", "unsent_at_end"):
+        need(a.get(field, None) == 0, f"the assigns' {field} is {a.get(field, 'not recorded')}, not 0")
+    r = d.get("rides", {})
+    need(r.get("assigns_sent", 0) > 0 and r.get("completed") == r.get("assigns_sent"),
+         f"rides completed {r.get('completed')!r} of {r.get('assigns_sent')!r} assigns sent")
+    need(r.get("assigns_not_sent_no_free_vehicle", None) == 0,
+         f"assigns found no free vehicle: {r.get('assigns_not_sent_no_free_vehicle', 'not recorded')}")
+    need(r.get("failures", None) == {}, f"rides failed: {r.get('failures', 'not recorded')}")
+    need("vehicles" in r and r.get("vehicles_free_at_end") == r.get("vehicles"),
+         f"vehicles free at the end: {r.get('vehicles_free_at_end')!r} of {r.get('vehicles')!r}")
+    return out
+
+
+def main(argv):
+    if len(argv) != 3:
+        print("usage: e2e_check.py <result.json> <commit>", file=sys.stderr)
+        return 2
+    try:
+        with open(argv[1], encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        print(f"e2e_check.py: no readable result: {type(e).__name__}", file=sys.stderr)
+        return 1
+    found = problems(d, argv[2])
+    for p in found:
+        print(f"e2e_check.py: {p}", file=sys.stderr)
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
