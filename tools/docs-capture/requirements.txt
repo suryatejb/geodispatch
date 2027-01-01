@@ -1,0 +1,9 @@
+# docs-capture only (not the app). Install into tools/docs-capture/.venv (git-ignored) with
+#   python -m pip install --require-hashes -r tools/docs-capture/requirements.txt
+# The hashes are PyPI's for Pillow 13.0.0's wheels: CPython 3.12 on Linux x86_64 (CI), and
+# CPython 3.11, 3.12 and 3.13 on Windows x86_64.
+Pillow==13.0.0 \
+    --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca \
+    --hash=sha256:d7710eb676e9bb68965cb045be0d333b4c0d7f9dfbaa7fbf121385b1588683d3 \
+    --hash=sha256:ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b \
+    --hash=sha256:9dda0788a9932776a75d8bcc020076edc308ce2508b51f6739a45e3158b3fc42

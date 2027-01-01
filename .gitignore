@@ -11,3 +11,6 @@
 *.out
 *.prof
 __pycache__/
+
+# The docs-capture tool's virtual environment.
+tools/docs-capture/.venv/

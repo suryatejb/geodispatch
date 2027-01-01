@@ -1,0 +1,98 @@
+## 2027-01-01: the docs-capture tool, ported for terminal captures
+
+An AI tool wrote this change and these notes, and ran every check below; I have not
+reviewed them. The outline's capture rules ask for GeoPulse's docs-capture tool: terminal
+output rendered as images, redacted first, with a leak check before anything is saved.
+This change brings over its terminal half, for the Phase 1 visuals' terminal output.
+
+### What came over, and what did not
+
+- From GeoPulse's `tools/docs-capture` (at its commit 2bdbe4c, unchanged apart from what
+  follows): `capture_cmd.py`, `render.py`, `redaction.py`, `check_files.py` and
+  `selftest.py`, with its README and requirements.
+- Not ported: `capture_web.py` (browser, JSON, Grafana and Airflow captures), `make_gif.py`
+  and the offline test pages. No GeoDispatch visual needs them yet; the phases that show
+  a web page or a GIF will bring them over.
+- Renamed for this repository: the default raw-output folder
+  (`%LOCALAPPDATA%\geodispatch-docs-capture\raw`), the Terraform state bucket the account
+  ID is read from (`geodispatch-tfstate-<id>`, once Phase 8 creates it), and the examples.
+
+### The self-test
+
+- **Kept:** every redaction and leak rule check of the GeoPulse self-test, the refused and
+  allowed commands, and the PowerShell CLIXML checks.
+- **Kept, in a new form:** the terminal capture from a saved file, with a fake ALB
+  hostname in the title, the shown command and the output. Every written file must have
+  it replaced.
+- **Dropped:** the web, JSON, Grafana and Airflow checks, which test `capture_web.py`.
+- **New:**
+  - a capture with a value no rule can redact (an unknown 12-digit number) must be
+    refused and write nothing;
+  - addresses in the IPv4 documentation ranges are kept and not flagged;
+  - a private node address is not flagged.
+- **The made-up values are built at run time.** The owner's answer of 2027-01-01 asked for
+  this for the 12-digit ID and the user path. The AI tool did the same for every other
+  made-up value that the leak scan or the secret scan refuses:
+  - the email address, the ARN and the AWS resource IDs;
+  - the IAM ID, the password in the database URL, and an image tag that gitleaks reads
+    as a key;
+  - the public and the private address, which cannot come from the documentation ranges
+    because the rules under test treat those ranges as neither;
+  - the CLIXML version string, four dotted numbers that read as an address.
+
+  "Your IP" is a documentation address (198.51.100.23). For the same reason,
+  `redaction.py` builds the start of its ARN pattern at run time. No allowlist was
+  widened for this; the scans themselves are unchanged apart from the rules below.
+- The self-test passes on Windows with Python 3.11, with Pillow 13.0.0 installed with
+  `--require-hashes`. It also passes with the Pillow 12.2.0 already installed there.
+- It also passes on Linux (WSL) with Python 3.12. There the same Linux wheel CI installs
+  was unpacked by hand, since WSL's Python has no pip; CI is the first pip install on
+  Linux.
+
+### The leak scan, and the proof that it still catches real values
+
+The leak scan that runs on every commit is local, outside the repository. As the owner
+approved on 2027-01-01, it now allows the IPv4 documentation ranges 192.0.2.0/24,
+198.51.100.0/24 and 203.0.113.0/24, as it already allowed 2001:db8::/32. Such an address
+is allowed only standing alone; one run into a longer dotted string is still caught.
+Its tests cover an allowed address in each range and 12 real-looking ones that are still
+caught. To show that the scans still catch each kind of value when it is real, the AI tool
+wrote every value the self-test builds out whole, in a throwaway repository, and ran both
+scans on it:
+- The first run found three kinds the leak scan missed:
+  - a user path written with forward slashes;
+  - a password in a URL;
+  - an AWS IAM unique ID.
+- The AI tool added a rule for each. A redacted `<user>:<password>@` is not caught.
+- In the last run, the leak scan caught all 14 kinds. gitleaks, which runs in CI,
+  catches only the image tag.
+- The leak scan's tests pass, and 32 of its 32 planted faults are caught.
+
+### Pillow, and the CI job
+
+- `requirements.txt` pins Pillow 13.0.0 by PyPI's hashes, and the install uses
+  `--require-hashes`. The hashes cover the CPython 3.12 Linux wheel (CI) and the
+  CPython 3.11, 3.12 and 3.13 Windows wheels. Each of the four matches the SHA-256 that
+  PyPI publishes for that file.
+- A new CI job, "Docs capture self-test", installs Pillow that way and runs the self-test.
+  It then runs `check_files.py` over `docs/` and `README.md`; today neither has a private
+  value in it.
+- Before the first commit, the AI tool ran the repository's pinned gitleaks and
+  actionlint on the files; both were clean. gitleaks scans every commit in CI, so a
+  made-up secret must never be committed, even once.
+
+### The known-bad inputs
+
+Each is planted alone in a clean copy, committed, and run three times; each run must fail
+with the message named for it:
+- ARNs not redacted; a public address kept; every address redacted (so the documentation
+  ranges and private addresses would be too);
+- emails not redacted; node hostnames kept; unknown 12-digit numbers not flagged;
+- `printenv` allowed; CLIXML not flagged;
+- a capture written despite a leak; a title not redacted;
+- a public address planted in `docs/results.md`, which `check_files.py` must catch.
+
+### Not in this change
+
+The terminal half of the failover visual, captured with this tool, comes next, in its
+own pull request.

@@ -1,0 +1,214 @@
+"""Self-test for the redaction rules and the terminal capture, using only made-up values.
+
+  python tools/docs-capture/selftest.py [--keep <folder for the test images>]
+
+Every made-up value that looks private (an account ID, a user path, an email address, an
+ARN, a resource ID, a key or password, an address outside the IPv4 documentation ranges)
+is built at run time from short pieces, so none of them appears whole in this file: the
+repository's leak scan and secret scan would refuse the file, and they must keep refusing
+such values when they are real. Addresses come from the documentation ranges
+(192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) wherever the rule under test allows it.
+"""
+
+from __future__ import annotations
+
+import html
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from redaction import PrivateValues, _Numberer, find_leaks, forbidden_reason, redact
+
+HERE = Path(__file__).resolve().parent
+
+
+def _cat(*parts: object) -> str:
+    """Join pieces into one made-up value at run time."""
+    return "".join(str(p) for p in parts)
+
+
+def _dots(*octets: int) -> str:
+    return ".".join(str(o) for o in octets)
+
+
+ACCOUNT = _cat("1111", "2222", "3333")          # a 12-digit account ID
+OTHER_NUMBER = _cat("9876", "5432", "1098")     # another 12-digit number, in a temp path
+UNKNOWN_ACCOUNT = _cat("4444", "5555", "6666")  # a 12-digit number not in the private values
+MY_IP = "198.51.100.23"                         # documentation range: "your IP"
+PUBLIC_IP = _dots(8, 8, 8, 8)                   # a public address: must become <public-ip>
+PRIVATE_IP = _dots(10, 40, 7, 126)              # a private address: kept as it is
+PRIVATE_IP_2 = _dots(10, 40, 9, 3)
+EMAIL = _cat("someone", "@", "example", ".com")
+USER = "testuser"
+COMPUTER = "DESKTOP-TEST01"
+USERS_DIR = _cat("C:", "\\", "Users", "\\")      # the Windows users folder
+USERS_DIR_FWD = _cat("C:", "/", "Users", "/")
+ARN_PREFIX = _cat("arn", ":", "aws")
+IAM_ID = _cat("AIDA", "EXAMPLE", "EXAMPLE", "1234")
+PASSWORD = _cat("s3cret", "passw0rd")
+VPC = _cat("vpc", "-", "0a1b2c3d4e5f60718")
+SUBNET = _cat("subnet", "-", "0123456789abcdef0")
+SG = _cat("sg", "-", "00c77aacdbce1e6d1")
+VOL = _cat("vol", "-", "0abb3b33c61c816e0")
+INSTANCE = _cat("i", "-", "0123456789abcdef0")
+ENI = _cat("eni", "-", "0123456789abcdef0")
+LAUNCH_TEMPLATE = _cat("lt", "-", "092f1e9db0364c421")
+EIP = _cat("eipalloc", "-", "0123456789abcdef0")
+NAT = _cat("nat", "-", "0123456789abcdef0")
+IMAGE_TAG = _cat("abc123", "def456")             # reads as a key to the secret scan
+DB_URL = _cat("postgresql", "://", "geodispatch", ":", PASSWORD, "@geodispatch-db:5432/geodispatch")
+
+FAKE = PrivateValues(
+    account_ids={ACCOUNT},
+    ips={MY_IP},
+    emails={EMAIL},
+    usernames={USER},
+    computer_names={COMPUTER},
+)
+
+SAMPLE = f"""\
+{ARN_PREFIX}:iam::{ACCOUNT}:user/geodispatch-admin
+image: {ACCOUNT}.dkr.ecr.us-east-1.amazonaws.com/geodispatch-api:{IMAGE_TAG}
+http://k8s-geodispatch-geodispatch-0a1b2c3d4e-1234567890.us-east-1.elb.amazonaws.com/health
+https://ABCDEF0123456789ABCDEF0123456789.gr7.us-east-1.eks.amazonaws.com
+https://ec2.us-east-1.amazonaws.com
+{VPC} {SUBNET} {SG} {VOL}
+{INSTANCE} {ENI} {LAUNCH_TEMPLATE} {EIP} {NAT}
+ip-10-40-7-126.ec2.internal   Ready    ip-10-40-7-126   ip-10-40-9-3.ec2.internal
+geodispatch:core-cefc6708445d0de835df032982  core-eks-node-group-5f6ab62ab9d13bdefa452947a0
+eks-core-cefc6708445d0de835df032982-6ad13b44-fc1d-341b-2ca4-d5b8c9b23d7f
+pvc-1bf8d89f-ebcd-43e8-88c9-50d5425ebbf8
+947c11e93414440d967ce102985cf4c8lA5ubWIM  0123456789abcdef0123456789abcdef
+{IAM_ID}
+api_allowed_cidrs = ["{MY_IP}/32"]   public {PUBLIC_IP}   private {PRIVATE_IP}
+budget_email = "{EMAIL}"
+{DB_URL}
+{USERS_DIR}{USER}\\AppData\\Local\\Temp\\x.txt
+{USERS_DIR}{USER}\\.kube\\config and {USERS_DIR_FWD}{USER}/AppData/Local/Temp/tool/s/{OTHER_NUMBER}/work
+"""
+
+MUST_NOT_REMAIN = [
+    ACCOUNT, MY_IP, EMAIL, PUBLIC_IP, ARN_PREFIX,
+    "elb.amazonaws.com", "eks.amazonaws.com", "ec2.us-east-1", VPC[:8], VOL[:8],
+    "ip-10-40", "cefc6708", "5f6ab62a", "6ad13b44", "1bf8d89f", "947c11e9", "0123456789abcdef0123",
+    IAM_ID[:11], PASSWORD, USER, OTHER_NUMBER,
+]
+MUST_APPEAR = [
+    "<arn>", "<account-id>.dkr.ecr.us-east-1.amazonaws.com", "<alb-dns-name>", "<eks-endpoint>",
+    "<aws-endpoint>", "<vpc-id-1>", "<volume-id-1>", "<node-1>", "<node-2>", "<my-ip>",
+    "<public-ip>", "<email>", "<user>:<password>@", "core-<suffix>", "pvc-<uuid-", "<request-id>",
+    "<iam-id>", PRIVATE_IP, USERS_DIR + "<user>", "<temp-dir>",
+]
+
+FAKE_ALB = "k8s-geodispatch-xxxx-1234567890.us-east-1.elb.amazonaws.com"
+
+
+def terminal_capture_checks(keep: Path | None) -> list[str]:
+    """End to end, with files: a terminal capture from a saved file, with a fake ALB
+    hostname in the title, the shown command and the output. Every written file must
+    have it replaced by <alb-dns-name>. The capture must also refuse a private value that
+    no rule can redact (an unknown 12-digit number), and then write nothing."""
+    failures: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="docs-capture-selftest-") as tmp:
+        out = keep or Path(tmp) / "out"
+        env = dict(os.environ, DOCS_CAPTURE_RAW_DIR=str(Path(tmp) / "raw"))
+        saved = Path(tmp) / "saved.txt"
+        saved.write_text(f"NAME      HOSTS   ADDRESS\ngeodispatch-api   *   {FAKE_ALB}\n", encoding="utf-8")
+        proc = subprocess.run([sys.executable, str(HERE / "capture_cmd.py"), "--name", "selftest-alb-cmd",
+                               "--out-dir", str(out), "--title", f"Ingress {FAKE_ALB}", "--from-file", str(saved),
+                               "--display-cmd", f"curl http://{FAKE_ALB}/health"],
+                              capture_output=True, text=True, env=env)
+        if proc.returncode != 0:
+            failures.append(f"terminal capture failed: {proc.stderr.strip()[-300:]}")
+        for name in ("selftest-alb-cmd.txt", "selftest-alb-cmd.svg", "selftest-alb-cmd.png"):
+            path = out / name
+            if not path.exists():
+                failures.append(f"missing output {name}")
+                continue
+            if name.endswith(".png"):
+                continue
+            content = html.unescape(path.read_text(encoding="utf-8"))  # SVG stores < as &lt;
+            if FAKE_ALB in content or "elb.amazonaws.com" in content:
+                failures.append(f"{name}: ALB hostname left in the file")
+            if "<alb-dns-name>" not in content:
+                failures.append(f"{name}: <alb-dns-name> missing")
+
+        leaky = Path(tmp) / "leaky.txt"
+        leaky.write_text(f"account {UNKNOWN_ACCOUNT}\n", encoding="utf-8")
+        refused_out = Path(tmp) / "refused"
+        proc = subprocess.run([sys.executable, str(HERE / "capture_cmd.py"), "--name", "selftest-leaky",
+                               "--out-dir", str(refused_out), "--title", "leaky", "--from-file", str(leaky),
+                               "--display-cmd", "cat leaky.txt"], capture_output=True, text=True, env=env)
+        if proc.returncode == 0:
+            failures.append("terminal capture: an unknown 12-digit number was not refused")
+        if refused_out.exists() and any(refused_out.iterdir()):
+            failures.append("terminal capture: a refused capture still wrote files")
+    return failures
+
+
+def main() -> int:
+    keep = Path(sys.argv[sys.argv.index('--keep') + 1]) if '--keep' in sys.argv else None
+    failures = []
+    redacted = redact(SAMPLE, FAKE, _Numberer())
+    for item in MUST_NOT_REMAIN:
+        if item in redacted:
+            failures.append(f"still present after redaction: {item}")
+    for item in MUST_APPEAR:
+        if item not in redacted:
+            failures.append(f"expected placeholder missing: {item}")
+    if redacted.count("<node-1>") != 2:
+        failures.append("the same node should map to the same placeholder twice")
+    leaks_after = find_leaks(redacted, FAKE)
+    if leaks_after:
+        failures += [f"leak check flagged redacted text: line {l.line} {l.rule} {l.snippet}" for l in leaks_after]
+    leaks_before = {l.rule for l in find_leaks(SAMPLE, FAKE)}
+    for rule in ("ARN", "account ID", "your IP", "your email", "resource ID", "node hostname", "UUID",
+                 "amazonaws.com hostname", "public IPv4 address", "credentials in URL", "IAM ID or access key",
+                 "your Windows username"):
+        if rule not in leaks_before:
+            failures.append(f"leak check missed: {rule}")
+    if not find_leaks(f"unknown account {UNKNOWN_ACCOUNT} appears here", FAKE):
+        failures.append("leak check missed an unknown 12-digit number")
+    # Addresses in the documentation ranges are not private: kept, and not flagged.
+    for doc in ("192.0.2.10", "203.0.113.7"):
+        if redact(f"peer {doc}", FAKE, _Numberer()) != f"peer {doc}" or find_leaks(f"peer {doc}", FAKE):
+            failures.append(f"a documentation address was redacted or flagged: {doc}")
+    if find_leaks(f"node {PRIVATE_IP_2}", FAKE):
+        failures.append("a private node address was flagged")
+    for cmd in ("kubectl -n geodispatch get secret geodispatch-db -o yaml", "terraform show",
+                "terraform output -json", "kubectl exec pod -- printenv", "aws ecr get-login-password"):
+        if not forbidden_reason(cmd):
+            failures.append(f"command not refused: {cmd}")
+    for cmd in ("kubectl -n geodispatch get pods,pvc -o wide", "terraform output -json api_allowed_cidrs"):
+        if forbidden_reason(cmd):
+            failures.append(f"harmless command refused: {cmd}")
+    failures += terminal_capture_checks(keep)
+
+    # PowerShell CLIXML and user/computer names outside paths.
+    # CLIXML's version string looks like an address to the leak scan; it is built too.
+    clixml = f'#< CLIXML\n<Objs Version="{_dots(1, 1, 0, 1)}"><S N="User">{COMPUTER}\\{USER}</S></Objs>'
+    rules = {l.rule for l in find_leaks(clixml, FAKE)}
+    for rule in ("PowerShell CLIXML (serialized objects)", "your Windows username", "your computer name"):
+        if rule not in rules:
+            failures.append(f"leak check missed: {rule}")
+    plain = redact(f"signed in as {COMPUTER}\\{USER} on {COMPUTER}", FAKE, _Numberer())
+    if plain != "signed in as <computer>\\<user> on <computer>":
+        failures.append(f"user/computer name not redacted: {plain!r}")
+
+    print("--- redacted sample ---")
+    print(redacted)
+    if failures:
+        print("SELFTEST FAILED:")
+        for f in failures:
+            print("  " + f)
+        return 1
+    print(f"SELFTEST PASSED ({len(MUST_NOT_REMAIN)} removals, {len(MUST_APPEAR)} placeholders, "
+          f"{len(leaks_before)} leak rules triggered on the raw sample; fake ALB hostname redacted in "
+          f"the title, command and output of a terminal capture; an unredactable value refused)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
