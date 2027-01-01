@@ -142,24 +142,31 @@ func oneReplica(t *testing.T, noBatch bool) (*Node, *heldFS) {
 }
 
 // whileHeld proposes cmds, each from its own goroutine, while the log sync of the
-// replica that takes them is held: the first proposal taken waits in the sync, and the
-// others wait to be taken. The sync is released once they have had time to arrive (the
-// sleep), and whileHeld returns once every proposal is answered, with each answer, in
-// cmds' order, and how many log syncs were made after the release.
+// replica that takes them is held. The first is proposed alone, and the others only once
+// its take waits in the held sync, so that every other one waits to be taken after it
+// (proposed together, the first take could hold many of them). The sync is released once
+// each of those goroutines is about to propose and they have then had time to arrive
+// (the sleep), and whileHeld returns once every proposal is answered, with each answer,
+// in cmds' order, and how many log syncs were made after the release.
 func whileHeld(t *testing.T, node *Node, fs *heldFS, cmds []assign.Command) ([]assign.Result, int64) {
 	t.Helper()
 	release := fs.holdSyncs(t)
 	res := make([]assign.Result, len(cmds))
 	errs := make([]error, len(cmds))
 	var wg sync.WaitGroup
-	for i, c := range cmds {
-		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			res[i], errs[i] = node.Propose(ctx, c)
-		})
+	var started atomic.Int64
+	propose := func(i int) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		started.Add(1)
+		res[i], errs[i] = node.Propose(ctx, cmds[i])
 	}
+	wg.Go(func() { propose(0) })
 	waitFor(t, func() bool { return fs.held.Load() > 0 })
+	for i := 1; i < len(cmds); i++ {
+		wg.Go(func() { propose(i) })
+	}
+	waitFor(t, func() bool { return started.Load() == int64(len(cmds)) })
 	time.Sleep(300 * time.Millisecond)
 	before := fs.syncs.Load()
 	release()
@@ -239,12 +246,17 @@ func TestATakeIsBounded(t *testing.T) {
 				t.Fatalf("the first proposal: %v, %v", res.Code, err)
 			}
 			var mu sync.Mutex
+			var takes []int
 			largest := 0
-			watchTakes(t, func(_ bool, taken int) { mu.Lock(); largest = max(largest, taken); mu.Unlock() })
+			watchTakes(t, func(_ bool, taken int) {
+				mu.Lock()
+				takes, largest = append(takes, taken), max(largest, taken)
+				mu.Unlock()
+			})
 			whileHeld(t, node, fs, tc.cmds)
 			mu.Lock()
 			defer mu.Unlock()
-			t.Logf("%d proposals: the largest take held %d", len(tc.cmds), largest)
+			t.Logf("%d proposals: the largest take held %d; the takes, in order: %v", len(tc.cmds), largest, takes)
 			switch {
 			case largest > tc.bound:
 				t.Fatalf("a take held %d proposals, over the bound of %d", largest, tc.bound)
@@ -337,9 +349,12 @@ func TestATakeWithARefusedProposal(t *testing.T) {
 	cmds[tooBig] = update("v7-" + strings.Repeat("x", limit))
 	res := make([]assign.Result, n)
 	errs := make([]error, n)
+	// As in whileHeld: every goroutine about to propose, then time for them to arrive.
+	var started atomic.Int64
 	propose := func(i int) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		started.Add(1)
 		res[i], errs[i] = node.Propose(ctx, cmds[i])
 	}
 	release := fs.holdSyncs(t)
@@ -349,6 +364,7 @@ func TestATakeWithARefusedProposal(t *testing.T) {
 	for i := 1; i < n; i++ {
 		wg.Go(func() { propose(i) })
 	}
+	waitFor(t, func() bool { return started.Load() == n })
 	time.Sleep(300 * time.Millisecond)
 	release()
 	wg.Wait()
