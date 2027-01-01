@@ -122,3 +122,89 @@ and was pushed, and the failover change became #75, from `main`.
   path) that the leak scan refuses. Allowing them, or splitting the strings so that the
   scan misses them, would loosen a check, so I decide. Until then, a visual's terminal
   half can be real log lines in a code block.
+
+### The reviews of #75 and #29 (to 14:15 UTC)
+
+- **#75, the failover at production's timing.** Its first full review found one blocker:
+  the catch-up chart's "caught up" mark included the test's own 500 ms wait. The test now
+  records when it sent that write as well as when it was answered, and the chart calls
+  the answer only the latest the catch-up can have ended. The second review found another
+  blocker, in the runner's own tests: with one planted fault, a test could have written
+  fake runs that count into my real evidence folder. None had (the AI tool checked). The
+  tests now use a fake `go` and a fake `cmd.exe`, so no test can find that folder, and a
+  run counts only if the runner built its binary from the run's commit and read the
+  machine's own memory figure. Each review's findings were all answered.
+- **#29, proposal batching.** Its fourth and last full review found that a follower
+  forwards a whole take to its leader in one message, which could pass the transport's
+  size bound. Now a take's entry that would pass 1 MiB goes in a message of its own,
+  in the same Ready. A new three-replica test fails on the code before the fix. For the
+  replica that twice exited on its own, the AI tool ran `TestThreeReplicas` and the
+  Porcupine check 10 times each in each mode: 40 of 40 passed. That does not show the
+  cause gone, so the two cases are open in #76.
+
+### The reviews that followed (to 14:40 UTC)
+
+- **#29's first final-diff review** found that the notes claimed runs that had not been
+  made (repeated runs of the failure test, and the gate's fault run, stated as done), and
+  that the new follower test could pass without reaching the split it exists to test. The
+  notes now say exactly what ran, and the test fails unless a take of three or more
+  happened (in three runs, each had one).
+- **#75's third review** found that one planted fault expected a message no run could
+  print (so it could never count as caught), and that the notes said the list of
+  attempts can't hide an earlier attempt, when it covers only the evidence folder the
+  call used. The list now says which folder that was. The AI tool then had a script check
+  every fault's expected message against the tests' own texts. The runner also refuses
+  more (untracked files, the Go variables that change a build or a run, a machine with
+  fewer than 8 CPUs), stops its runs on a signal, and fails a call whose summary does not
+  report in full. An older mix of two clocks in one of the failure test's times is open
+  as #79.
+- **#78** (fixes #77) closes in the Phase 1 runner the same gaps the failover runner's
+  reviews found, before any Phase 1 measurement is made.
+- #75's fourth review was started while its CI was still running. The gate asks for green
+  CI first; CI then passed on the same commit, so the review stands, but it was out of
+  order.
+
+### #29 merged, and what the merge changed for the others (to 15:31 UTC)
+
+- **#29's last two final-diff reviews** found one should-fix item (the notes miscounted
+  the last trial's faults, implied that every fault had been tried, and gave a result for
+  a fault that had never run) and then none: the third, the
+  last one allowed, had two nits, which I left as they are, because any change would have
+  needed a fourth final-diff review. Its 21 planted faults ran once, on the commit that
+  merged (b122b23): 21 of 21 caught, each in 3 of 3 runs, under the sleep check (VALID).
+  There was no verification review: the last review had no should-fix item, and nothing
+  changed after it, so it had nothing to verify. #29 merged at 15:19 UTC (a2cf5fc).
+- **A usage limit** paused #75's second final-diff review part-way; the same reviewer
+  resumed after the limit reset and finished it (no blocker, no should-fix item, 5 nits).
+- **GitHub's API limit**: at 15:07 UTC, `gh run watch` at its default interval, with
+  several watches running at once, was refused by GitHub's API rate limit, so one wait
+  ended without a result. I read the run's result once it reset; the watches now poll
+  every 30 seconds.
+- **Merging main into #75 and #78.** Main had changed ci.yml, which both touch, and the
+  replica code #75's failure test runs, so main was merged into both (rule change 5).
+  The merge showed a gap in #75: since #29, the tests' switch `GEODISPATCH_TEST_BATCH=off`
+  runs the failure test's replicas with batching off, so a measurement made from a shell
+  with it set would have measured the wrong mode, and nothing would have said so. The
+  failover runner now refuses it, with a test and a planted fault. The Phase 1 runner
+  passes replica flags explicitly (its settings with batching off, written before #29,
+  pass `-batch=false`) and runs no test binary, so the switch cannot reach it.
+- **#78's notes were wrong about the old signal handling.** The answer to its first review
+  said that a TERM to the old `tools/assigntest.sh` waited for the load generator. A
+  small test of the same bash showed the opposite: it ended at once (its EXIT cleanup
+  ran, and stopped the replicas), and only the generator, never in its list of
+  processes to stop, went on. The notes now say that. The same test showed that the
+  script's new TERM trap does what bash does anyway, so no planted fault removes it (such
+  a fault could not fail).
+
+### A flaky test on main (to 15:49 UTC)
+
+- #75's CI failed on a04340d, in a test that came with #29 and was already on main:
+  `TestATakeIsBounded/by_count` took 185 proposals where it needed 256. By the flake
+  rule, the AI tool did not re-run it. It reproduced the failure on one CPU with the race
+  detector (4 of 10 runs). Its first fix, waiting until every proposal's goroutine had
+  started, was not enough: 4 of 10 again. The cause was that the first take, before the
+  sync was held, could hold many proposals, leaving too few for the next. The test's
+  helper now proposes the first command alone, waits until it is held, and then starts
+  the rest: 10 of 10 runs passed, each with a take of 256. The fix is #80, a change to
+  the test's set-up only, with no check weakened. #75 waits for it, since its CI must be
+  green on the commit that merges.
