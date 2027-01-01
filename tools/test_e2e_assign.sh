@@ -2,12 +2,13 @@
 # Tests of tools/e2e_assign.sh with a fake tools/assigntest.sh (E2E_ASSIGNTEST), so that
 # each of its own checks has a run it must fail: the run script's exit status, a run that
 # left no result or more than one, a result with a valid verdict that does not pass
-# tools/e2e_check.py, a run past its limit and a run stopped by a signal (each of which must
-# leave nothing running, and let the run script's own EXIT trap clean up), and a keep
-# directory that is not empty, or a limit that is not a whole number; a second signal
-# during the cleanup must not cut it short; a run that left processes behind is reported;
-# a watchdog that outlived its script (killed by SIGKILL, so its trap never ran) must stop
-# nothing; and a fake run script is said to be one.
+# tools/e2e_check.py, a run past its limit and a run stopped by SIGTERM or SIGQUIT (each of
+# which must leave nothing running, and let the run script's own EXIT trap clean up), a
+# signal before the run's leader has written its session down, and a keep directory that
+# is not empty, or a limit that is not a whole number; a second signal during the cleanup
+# must not cut it short; a run that left processes behind is reported; a watchdog that
+# outlived its script (killed by SIGKILL, so its trap never ran) must stop nothing; a fake
+# run script is said to be one; and a run that passes prints no "Terminated" notice.
 # The real run is CI's e2e job. Needs git and python3. Exits 1 if any case fails.
 set -uo pipefail
 
@@ -63,6 +64,8 @@ case "$FAKE" in
   leftover)
     write "$GEODISPATCH_EVIDENCE/a.json" good
     timeout 300 bash -c 'echo $$ > "$0"; exec sleep 298' "$HANG_PID" &
+    n=0 # its PID written before the fake ends, so that the test has it to check
+    while [ ! -s "$HANG_PID" ] && [ "$n" -lt 100 ]; do sleep 0.05; n=$((n + 1)); done
     ;;
 esac
 FAKE
@@ -70,8 +73,9 @@ FAKE
 fails=0
 case_() { # case_ <name> <FAKE> <want exit> <want text>
   local s=0
-  # --preserve-status: the exit status is e2e_assign.sh's own, also when timeout stops it.
-  FAKE="$2" E2E_ASSIGNTEST="$work/fake.sh" timeout --preserve-status -s TERM "${OUTER:-60}" bash tools/e2e_assign.sh > "$work/$1.txt" 2>&1 || s=$?
+  # --preserve-status: the exit status is e2e_assign.sh's own, also when timeout stops it;
+  # -k: a script that hangs in its cleanup is killed 30 s later, not left to CI's limit.
+  FAKE="$2" E2E_ASSIGNTEST="$work/fake.sh" timeout --preserve-status -k 30 -s "${SIG:-TERM}" "${OUTER:-60}" bash tools/e2e_assign.sh > "$work/$1.txt" 2>&1 || s=$?
   if [ "$s" = "$3" ] && grep -q -- "$4" "$work/$1.txt"; then
     echo "ok: $1"
   else
@@ -106,7 +110,10 @@ gone_() {
   if kill -0 "$(cat "$2")" 2> /dev/null; then
     echo "FAILED: $1 left its process $(cat "$2") running"
     kill "$(cat "$2")"; fails=$((fails + 1))
-  elif [ -e "$3" ]; then
+    return
+  fi
+  rm -f "$2" # gone: its number may be reused, and stop_fakes must not kill it later
+  if [ -e "$3" ]; then
     echo "FAILED: $1 stopped its run script before the script's EXIT trap could clean up"; fails=$((fails + 1))
   else
     echo "ok: $1 left nothing running, and the run script cleaned up"
@@ -118,12 +125,33 @@ gone_ "the timed-out run" "$work/hang.pid" "$work/hang"
 # must exit as SIGTERM's usual status says (143).
 HANG_PID="$work/hang2.pid" HANG_DIR="$work/hang2" E2E_TIMEOUT=300 OUTER=3 case_ "a run stopped by a signal fails" hang 143 "FAKE RUN SCRIPT"
 gone_ "the run stopped by a signal" "$work/hang2.pid" "$work/hang2"
+HANG_PID="$work/hang8.pid" HANG_DIR="$work/hang8" E2E_TIMEOUT=300 OUTER=3 SIG=QUIT case_ "a run stopped by SIGQUIT fails" hang 131 "FAKE RUN SCRIPT"
+gone_ "the run stopped by SIGQUIT" "$work/hang8.pid" "$work/hang8"
+# A signal before the run's leader has written its session down: a ps that takes 3 s to
+# give a session keeps the file empty. The script must still stop the run, so the fake
+# never starts.
+mkdir -p "$work/shim"
+real_ps="$(command -v ps)"
+cat > "$work/shim/ps" <<SHIM
+#!/bin/bash
+if [ "\$1 \$2" = "-o sid=" ]; then sleep 3; fi
+exec $real_ps "\$@"
+SHIM
+chmod +x "$work/shim/ps"
+HANG_PID="$work/hang7.pid" HANG_DIR="$work/hang7" PATH="$work/shim:$PATH" E2E_TIMEOUT=300 OUTER=1 \
+  case_ "a run stopped before its session was written down fails" hang 143 "FAKE RUN SCRIPT"
+sleep 4 # past the slow ps: a run left running would have started the fake by then
+if [ -s "$work/hang7.pid" ]; then
+  echo "FAILED: a signal before the run's session was written down left the run running"; fails=$((fails + 1))
+else
+  echo "ok: a signal before the run's session was written down stopped the run"
+fi
 # Two signals, the second while the script waits for the session to empty (the fake's
 # EXIT trap takes a second): the cleanup must still run to its end, and remove the
 # script's own temporary folders (here under tmp4).
 mkdir -p "$work/tmp4"
 HANG_PID="$work/hang4.pid" HANG_DIR="$work/hang4" FAKE=slowhang E2E_ASSIGNTEST="$work/fake.sh" E2E_TIMEOUT=300 TMPDIR="$work/tmp4" \
-  timeout 60 bash tools/e2e_assign.sh > "$work/twice.txt" 2>&1 &
+  timeout -k 30 60 bash tools/e2e_assign.sh > "$work/twice.txt" 2>&1 &
 twice=$!
 sleep 2
 pkill -TERM -P "$twice" -x bash

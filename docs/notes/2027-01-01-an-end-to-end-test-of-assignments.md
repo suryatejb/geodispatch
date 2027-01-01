@@ -59,9 +59,12 @@ them in a process group of their own, so stopping one group would not reach them
 get SIGTERM first, so that `tools/assigntest.sh`'s own EXIT trap stops its replicas and
 removes its folders (one of them in /dev/shm), and SIGKILL after 10 s if any is left. The
 script says so if processes of the run were still running when the run script ended.
-One exception: if `tools/e2e_assign.sh` itself is killed with SIGKILL, which no trap can
-catch, the run goes on until its own timeouts end it, and the watchdog, no longer the
-script's child, stops nothing (the session's number could by then be another's).
+A signal in the run's first moments, before the run's leader has written its session
+down, waits up to 1 s for it and then takes the run's own PID, which is the session's ID
+once the run has called `setsid`. One exception: if `tools/e2e_assign.sh` itself is
+killed with SIGKILL, which no trap can catch, the run goes on until its own timeouts end
+it, and the watchdog, no longer the script's child, stops nothing (the session's number
+could by then be another's).
 
 A flaky case, found on the way: the new case for a run stopped by a signal passed in one
 trial and failed in the next, leaving the fake's process running. GNU `timeout`, at its
@@ -93,14 +96,16 @@ than one.
 - `tools/test_e2e_assign.sh`: with a fake `tools/assigntest.sh`, a run that counts
   passes, says the run script was a fake, and prints no "Terminated" notice (the
   shell's report of the stopped watchdog, which would read like a failure in a log; it
-  depends on timing, so this check catches it only in some runs); an invalid run, a valid result from a run
-  script that failed, a run with no result, one with two results, a result with a valid
-  verdict but the election check's record missing, a run past its limit and a run stopped
-  by a signal, with SIGTERM's usual exit status, or by two (each of which must leave
-  nothing running and let the fake's own EXIT trap remove its folder; after two, the
-  script's own folders must be gone too), a keep directory that is not empty, and a limit
-  that is not a whole number each fail; a run that leaves a process running is reported;
-  and a watchdog whose script was killed with SIGKILL must stop nothing.
+  depends on timing, so this check catches it only in some runs); an invalid run, a
+  valid result from a run script that failed, a run with no result, one with two
+  results, a result with a valid verdict but the election check's record missing, a run
+  past its limit, and a run stopped by SIGTERM or SIGQUIT, with the signal's usual exit
+  status, or by two SIGTERMs (each of which must leave nothing running and let the
+  fake's own EXIT trap remove its folder; after two, the script's own folders must be
+  gone too), a keep directory that is not empty, and a limit that is not a whole number
+  each fail; a signal before the run's leader has written its session down (a `ps` made
+  slow for the test) must still stop the run; a run that leaves a process running is
+  reported; and a watchdog whose script was killed with SIGKILL must stop nothing.
 - Planted faults: the AI tool ran them, each three times in a clean copy, with the output
   saved in my evidence folder (not in the repository). On the pull request's first commit,
   all 9 were caught in 3 of 3 runs. For the one I asked for, the server not recording its

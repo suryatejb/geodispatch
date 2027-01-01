@@ -29,9 +29,11 @@
 # is stopped: first with SIGTERM, so that tools/assigntest.sh's own EXIT trap stops its
 # replicas and removes its folders, then, after up to 10 s, with SIGKILL for anything left.
 # (tools/assigntest.sh starts its processes under timeouts, each in a process group of its
-# own, so stopping one process group would not reach them.) The exception: if this script
-# is killed with SIGKILL, which no trap can catch, the run goes on until its own timeouts
-# end it, and the watchdog then stops nothing.
+# own, so stopping one process group would not reach them.) A signal in the run's first
+# moments, before the run's leader has written its session down, waits up to 1 s for it,
+# then takes the run's PID, which is the session's ID once the run has called setsid. The
+# exception: if this script is killed with SIGKILL, which no trap can catch, the run goes
+# on until its own timeouts end it, and the watchdog then stops nothing.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -52,6 +54,13 @@ sid="" run="" watchdog="" stopped=""
 session_id() { # the run's session: the ID its leader wrote, or, until then, its PID
   # (started with & by a shell without job control, the run is not a process group leader,
   # so setsid does not fork, and the session's ID is the run's PID)
+  local n=0
+  run="${run:-${!:-}}" # $! is the run's PID from its fork on, also before run=$! ran
+  # The leader writes its session first thing: wait for it, up to 1 s, rather than take
+  # the PID for a session the run may not have made yet.
+  if [ -z "$sid" ] && [ -n "$run" ] && kill -0 "$run" 2> /dev/null; then
+    while [ ! -s "$ctl/sid" ] && [ "$n" -lt 20 ]; do sleep 0.05; n=$((n + 1)); done
+  fi
   if [ -z "$sid" ] && [ -s "$ctl/sid" ]; then sid="$(tr -d ' ' < "$ctl/sid")"; fi
   if [ -z "$sid" ] && [ -n "$run" ]; then sid="$run"; fi
 }
@@ -70,27 +79,33 @@ stop_session() { # every process left in the run's session: SIGTERM, then SIGKIL
   pkill -KILL -s "$sid" 2>/dev/null || true
   stopped=1
 }
+stop_watchdog() { # once; a watchdog that timed out is let finish, and its stop is the stop
+  [ -n "$watchdog" ] || return 0
+  if [ -e "$ctl/timedout" ]; then
+    wait "$watchdog" 2>/dev/null || true # it is stopping the session: let it finish
+    stopped=1 # it emptied the session, whose number may be reused from now on
+  else
+    pkill -P "$watchdog" 2>/dev/null || true
+    kill "$watchdog" 2>/dev/null || true # a child not yet waited for: its PID is not reused
+    wait "$watchdog" 2>/dev/null || true
+  fi
+  watchdog=""
+}
 cleanup() {
   # A second signal must not cut the cleanup short: GNU timeout, for one, sends SIGTERM both
   # to this script and to its process group.
-  trap '' TERM INT HUP
-  if [ -n "$watchdog" ]; then
-    if [ -e "$ctl/timedout" ]; then
-      wait "$watchdog" 2>/dev/null || true # it is stopping the session: let it finish
-    else
-      pkill -P "$watchdog" 2>/dev/null || true
-      kill "$watchdog" 2>/dev/null || true
-    fi
-  fi
+  trap '' TERM INT HUP QUIT
+  stop_watchdog
   stop_session
   rm -rf "$out" "$ctl"
 }
 trap cleanup EXIT
 # A signal ends the script through its EXIT trap, with the usual exit status; the first
 # thing each trap does is ignore further signals, so that none can end the EXIT trap early.
-trap 'trap "" TERM INT HUP; exit 129' HUP
-trap 'trap "" TERM INT HUP; exit 130' INT
-trap 'trap "" TERM INT HUP; exit 143' TERM
+trap 'trap "" TERM INT HUP QUIT; exit 129' HUP
+trap 'trap "" TERM INT HUP QUIT; exit 130' INT
+trap 'trap "" TERM INT HUP QUIT; exit 131' QUIT
+trap 'trap "" TERM INT HUP QUIT; exit 143' TERM
 status=0
 # setsid: the run script leads a new session, whose id it writes down first.
 GEODISPATCH_EVIDENCE="$out" REPLICA_CPUS="${E2E_REPLICA_CPUS:-0-1 2-3 0-1}" LOADGEN_CPUS="${E2E_LOADGEN_CPUS:-2-3}" \
@@ -113,6 +128,7 @@ run=$!
 ) &
 watchdog=$!
 wait "$run" || status=$?
+stop_watchdog # before the session is found empty: a watchdog firing later would stop a free number
 if [ -e "$ctl/timedout" ]; then
   echo "e2e_assign.sh: the run timed out after ${limit} s; every process in its session was stopped" >&2
   exit 1
