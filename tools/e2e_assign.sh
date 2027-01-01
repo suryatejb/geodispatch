@@ -33,7 +33,8 @@
 # moments, before the run's leader has written its session down, waits up to 1 s for it,
 # then takes the run's PID, which is the session's ID once the run has called setsid. The
 # exception: if this script is killed with SIGKILL, which no trap can catch, the run goes
-# on until its own timeouts end it, and the watchdog then stops nothing.
+# on until its own timeouts end it, and the watchdog then stops nothing (it waits out its
+# limit, ignoring every signal but SIGKILL, then sees it was orphaned and exits).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,6 +51,7 @@ limit="${E2E_TIMEOUT:-480}"
 [[ "$limit" =~ ^[1-9][0-9]*$ ]] || { echo "e2e_assign.sh: E2E_TIMEOUT ($limit) is not a whole number of seconds" >&2; exit 2; }
 out="$(mktemp -d)"
 ctl="$(mktemp -d)"
+mkfifo "$ctl/wake" # the cleanup wakes the watchdog through it (see the watchdog)
 sid="" run="" watchdog="" stopped=""
 session_id() { # the run's session: the ID its leader wrote, or, until then, its PID
   # (started with & by a shell without job control, the run is not a process group leader,
@@ -79,18 +81,19 @@ stop_session() { # every process left in the run's session: SIGTERM, then SIGKIL
   pkill -KILL -s "$sid" 2>/dev/null || true
   stopped=1
 }
-stop_watchdog() { # once; a watchdog that timed out is let finish, and its stop is the stop
-  [ -n "$watchdog" ] || return 0
-  if [ -e "$ctl/timedout" ]; then
-    wait "$watchdog" 2>/dev/null || true # it is stopping the session: let it finish
-    stopped=1 # it emptied the session, whose number may be reused from now on
-  else
-    # SIGKILL: the watchdog and its children ignore the other signals (see the watchdog).
-    pkill -KILL -P "$watchdog" 2>/dev/null || true
-    kill -KILL "$watchdog" 2>/dev/null || true # a child not yet waited for: its PID is not reused
-    wait "$watchdog" 2>/dev/null || true
-  fi
+stop_watchdog() { # once: the watchdog is woken through its FIFO, not signalled, and waited for
+  local w="$watchdog"
+  [ -n "$w" ] || return 0
+  # Cleared before the wait: a wait cut short by a signal's trap is not made again, since
+  # bash may then have lost the watchdog's exit status (see the watchdog).
   watchdog=""
+  # A watchdog that timed out is stopping the session: it is let finish, and its stop is
+  # the stop (once it has emptied the session, the session's number may be reused).
+  if [ -e "$ctl/timedout" ]; then stopped=1; fi
+  echo stop >&7 # into the FIFO this script holds open: never blocks, and is never lost
+  # Woken, it exits 0 with no notice; stderr is left open, so that a watchdog ended by a
+  # signal shows in the log (the script's test checks that a passing run has no notice).
+  wait "$w" || true
 }
 cleanup() {
   # A second signal must not cut the cleanup short: GNU timeout, for one, sends SIGTERM both
@@ -117,24 +120,32 @@ GEODISPATCH_EVIDENCE="$out" REPLICA_CPUS="${E2E_REPLICA_CPUS:-0-1 2-3 0-1}" LOAD
 run=$!
 # The watchdog acts only while this script is its parent: if the script was killed before
 # its trap could stop the watchdog, the watchdog is reparented, and the session number may
-# by then be another session's. It ignores the signals this script traps, and so does its
-# sleep: a signal sent to this script's process group (GNU timeout sends one) must not end the
-# watchdog at the moment the same signal's trap takes this script out of its wait for the
-# run. When both happened at once, bash could lose the watchdog's exit status: the watchdog
-# was gone, but the cleanup's wait for it blocked until the run ended, and the run went on
-# (once in CI; about 1 run in 100 in a local sweep of the signal's timing). The cleanup
-# stops the watchdog with SIGKILL.
+# by then be another session's. It ignores the signals this script traps, and this script
+# waits for the run only once the watchdog says so (the file armed): a signal sent to this
+# script's process group (GNU timeout sends one) must not end the watchdog at the moment the
+# same signal's trap takes this script out of its wait for the run. When both happened at
+# once, bash lost the watchdog's exit status: the watchdog was gone, but the cleanup's wait
+# for it blocked until the run ended, and the run went on (once in CI; 1 to 3 runs in 100 in
+# the AI tool's local sweeps of the signal's timing). The watchdog waits in a builtin read on
+# its FIFO, with no process of its own, and the cleanup wakes it there: it ends by itself,
+# with no signal and no "Killed" or "Terminated" notice in the log. This script holds the
+# FIFO open (fd 7, opened after the run started, so the run does not inherit it): a wake
+# written before the watchdog reads waits in the FIFO, where a FIFO open nowhere would drop it.
+exec 7<> "$ctl/wake"
 (
   trap '' TERM INT HUP QUIT
+  : > "$ctl/armed"
   me=$BASHPID # here, not inside $( ), where BASHPID is that subshell's own
-  # Stopped by the cleanup, the sleep ends by SIGKILL: its shell's "Killed" notice goes to
-  # /dev/null, where it cannot pass for a failure in the log.
-  { sleep "$limit"; } 2> /dev/null || exit 0
+  r=0
+  read -r -t "$limit" -u 7 _ || r=$?
+  [ "$r" -gt 128 ] || exit 0 # woken by the cleanup: not the limit
   if [ ! -d "$ctl" ] || [ "$(ps -o ppid= -p "$me" 2> /dev/null | tr -d ' ')" != "$$" ]; then exit 0; fi
   touch "$ctl/timedout"
   stop_session
 ) &
 watchdog=$!
+n=0 # a foreground wait for the watchdog to ignore the signals (see the watchdog), up to 5 s
+while [ ! -e "$ctl/armed" ] && [ "$n" -lt 500 ]; do sleep 0.01; n=$((n + 1)); done
 wait "$run" || status=$?
 stop_watchdog # before the session is found empty: a watchdog firing later would stop a free number
 if [ -e "$ctl/timedout" ]; then

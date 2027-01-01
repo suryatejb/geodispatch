@@ -12,8 +12,8 @@ GNU timeout sends `tools/e2e_assign.sh` SIGTERM after 1 s. The script should exi
 143 and stop the run. It did neither: it was still there 30 s later, when `timeout -k 30`
 killed it (exit 137), and the run went on and started the fake run script, which the
 case's second check found. The same case had passed on CI on the commit before and in
-every local run. By the flake rule I did not retry it. The fix goes in its own PR from
-`main`, and #21 waits for it.
+every local run. Following my flake rule, the AI tool did not retry it. The fix goes in
+its own PR from `main`, and #21 waits for it.
 
 ### Reproducing it
 
@@ -30,13 +30,19 @@ with timeout's SIGTERM moved through a range of delays instead of only 1 s. The 
 
 Every hung run showed what CI showed: exit 137 after the `-k`, and the run left going.
 The signal's delay does not matter much (the hangs came at 17 to 143 ms, and on CI at
-1 s): what matters is what happens at the moment it arrives.
+1 s): what matters is what happens at the moment it arrives. Over all four sweeps, 17 of
+978 runs hung; under load, 1 to 3 in 100.
+
+These are diagnostic runs, not measurements. Sweeps 1 and 2 ran under the sleep check
+and were valid. Sweep 3's sleep check wrapped an empty command by mistake, so it does
+not cover the streams, and sweep 4 ran without one. Sweep 4 traced a copy of the script
+with one line added for the trace, not the committed script.
 
 ### The cause
 
 Sweeps 3 and 4 recorded the process tree of any run still going 2.5 s after the signal,
 and sweep 4 traced the script (`set -x`, with a timestamp and the shell's PID on each
-line). In every hung run:
+line). In every hung run of sweeps 3 and 4 (16 runs; sweep 1's one hang had no tree):
 
 - The script was in the kernel's `do_wait`, with HUP, INT, QUIT and TERM ignored. It had
   taken its TERM trap, which ignores them first.
@@ -53,8 +59,8 @@ child left to end was the run. The cleanup never reached `stop_session`, so the 
 on.
 
 What the trees and traces show: the watchdog was gone, and the wait for it did not
-return. How bash lost the exit status inside its `wait` builtin is my reading of that,
-not shown: the AI tool did not trace bash itself.
+return. How bash lost the exit status inside its `wait` builtin is the AI tool's reading
+of that, not shown: it did not trace bash itself.
 
 By the same reading, the test's other SIGTERM case (the run stopped by a signal at 3 s)
 has the same exposure, though no run has shown it there; the sweeps ran only the slow-ps
@@ -64,28 +70,60 @@ case and not the other is not known.
 
 ### The fix
 
-The watchdog now ignores the four signals the script traps, with `trap '' TERM INT HUP
-QUIT` as its first command. Its `sleep` inherits the ignored signals. A signal to the
-group no longer ends it, so no child of the script ends at the moment its trap runs. The
-cleanup stops the watchdog with SIGKILL (`pkill -KILL -P` for its children, `kill -KILL`
-for itself), since the other signals no longer reach it. Its wait for the watchdog now
-runs only after the script ignores those signals too, so nothing can interrupt it.
+Three changes, each closing one way to the hang:
 
-A new case of `tools/test_e2e_assign.sh` does what timeout's group signal does, but
-without the timing. It sends HUP, INT, QUIT and TERM to every process of the script's
-process group except timeout and the script, and requires the watchdog to still stop the
-run at its 3 s limit. With `main`'s script the case fails (exit 124: the watchdog died,
-so the run went on until the outer limit). A second new check covers the cleanup's
-SIGKILL: a run that passes must leave no process of the script's process group once the
-script has exited. With `pkill -P` sending SIGTERM as before, the watchdog's sleep, which
-now ignores it, would be left for the whole limit, and the check fails. With the fix, all
-26 checks pass. The same 400-run sweep as sweep 3, on the fixed commit, is in the PR's
-spec check.
+1. **The watchdog ignores the signals.** Its first command is `trap '' TERM INT HUP QUIT`,
+   so a signal to the group no longer ends it.
+2. **The script waits for the run only once the watchdog ignores them.** The watchdog
+   writes a file, `armed`, right after its `trap ''`, and the script polls for it with a
+   foreground `sleep 0.01`, up to 5 s, before its `wait` for the run. A forked subshell
+   keeps the parent's traps' defaults until its first command runs, so without this there
+   is a window of some microseconds at the watchdog's start (the traces show about 60 µs
+   between the script's `wait` and the watchdog's first command) in which the group signal
+   still kills it. A signal during the poll cannot cause the loss: bash runs the trap after
+   the foreground `sleep` ends, and it records the status of any child that ended
+   meanwhile. That last point is the AI tool's reading of bash, like the cause.
+3. **The watchdog is woken, not signalled, and never waited for twice.** It no longer
+   sleeps in a `sleep` process. It waits in bash's builtin `read -t` on a FIFO that the
+   script holds open, and the cleanup wakes it by writing to the FIFO. The watchdog then
+   ends by itself: no PID is signalled, so none can be a reused one, and no "Killed" or
+   "Terminated" notice reaches the log. `stop_watchdog` clears its record of the watchdog
+   before it waits. A wait cut short by a trap (a signal just as the run ends) is not made
+   again from the cleanup, because bash may have lost that status too.
+
+The new cases of `tools/test_e2e_assign.sh`:
+
+- **The group signal, without the timing.** HUP, INT, QUIT and TERM go to every process of
+  the script's process group except timeout and the script, and the case fails if there
+  was none. The watchdog must still stop the run at its 3 s limit. With `main`'s script
+  this case fails.
+- **None of the script's own processes left.** A run that passes must leave no process of
+  the script's process group once the script has exited. With the cleanup's wake removed,
+  the watchdog would wait out its whole limit.
+- **The notice check** now looks for "Killed" as well as "Terminated". The cleanup's wait
+  for the watchdog no longer sends its stderr to `/dev/null`, so a watchdog ended by a
+  signal shows in the log. With the watchdog stopped by SIGKILL instead of woken, the check
+  fails. (With the redirect kept, it did not: bash prints the notice from that wait.)
+
+The AI tool ran these, and the planted faults and sweep in the PR's spec check.
 
 ### Left as it is
 
-In the timed-out path, the script's wait for a watchdog that is stopping the session can
-still be interrupted by a signal. That leaves a window: if the watchdog ended at that
-same moment, the same loss could happen. It takes a signal at the moment the watchdog
-ends on its own, which the tests never make and no run has shown ("anticipated, not yet
-encountered").
+- **A wait cut short in the timed-out path.** If a signal's trap cuts short the script's
+  wait for a watchdog that is still stopping the session after the limit, the cleanup
+  does not wait for it again. It goes on to its own `stop_session`, which runs at the same
+  time as the watchdog's and may find the session already empty. If the session's number
+  were reused in that moment, the cleanup could signal another session. That takes a
+  signal during a timed-out stop, and no run has shown it ("anticipated, not yet
+  encountered").
+- **An unarmed watchdog after 5 s.** If the watchdog has not written `armed` within 5 s,
+  the script waits for the run anyway, and the start window is open again. No run has
+  come near it (the watchdog arms within milliseconds); this too is "anticipated, not yet
+  encountered".
+- **The run's own start.** The run is in the script's process group until it calls
+  `setsid`, so a group signal in that moment kills it, and bash may lose its status in
+  the same way. Nothing waits for the run after the script's trap, so that loss cannot
+  hang the cleanup.
+- **An orphaned watchdog.** If the script is killed with SIGKILL, the orphaned watchdog
+  now ignores every other signal for the rest of its limit. It stops nothing, because it
+  sees that it was orphaned.

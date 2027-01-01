@@ -9,8 +9,8 @@
 # or a limit that is not a whole number; a second signal during the cleanup must not cut
 # it short; a run that left processes behind is reported; a watchdog that outlived its
 # script (killed by SIGKILL, so its trap never ran) must stop nothing; a fake run script
-# is said to be one; and a run that passes prints no "Terminated" notice and leaves none
-# of the script's own processes.
+# is said to be one; and a run that passes prints no "Terminated" or "Killed" notice and
+# leaves none of the script's own processes.
 # The real run is CI's e2e job. Needs git and python3. Exits 1 if any case fails.
 set -uo pipefail
 
@@ -93,16 +93,17 @@ case_ "a run that left no result fails" none 1 "left no result"
 case_ "a run that left two results fails" two 1 "expected one result, found 2"
 case_ "a valid verdict with a check not recorded fails" unchecked 1 "the election check's state"
 case_ "a fake run script is said to be one" good 0 "FAKE RUN SCRIPT"
-# A stopped watchdog must not leave a "Terminated" notice, which would pass for a failure.
-if grep -q "Terminated" "$work/a run that counts passes.txt"; then
-  echo "FAILED: a run that counts prints no 'Terminated' notice"
+# A stopped watchdog must not leave a "Terminated" or "Killed" notice, which would pass for
+# a failure: the cleanup wakes it, and it ends by itself.
+if grep -Eq "Terminated|Killed" "$work/a run that counts passes.txt"; then
+  echo "FAILED: a run that counts prints no 'Terminated' or 'Killed' notice"
   cat "$work/a run that counts passes.txt"
   fails=$((fails + 1))
 else
-  echo "ok: a run that counts prints no 'Terminated' notice"
+  echo "ok: a run that counts prints no 'Terminated' or 'Killed' notice"
 fi
-# The script's own processes (its watchdog and the watchdog's sleep, which ignore SIGTERM)
-# end with it: none of its process group may be left once it has exited.
+# The script's own process (its watchdog, which ignores SIGTERM) ends with it: none of its
+# process group may be left once it has exited.
 FAKE=good E2E_ASSIGNTEST="$work/fake.sh" timeout 60 bash tools/e2e_assign.sh > "$work/own.txt" 2>&1 &
 own=$! # timeout leads a process group of its own
 s=0
@@ -147,21 +148,26 @@ gone_ "the run stopped by SIGQUIT" "$work/hang8.pid" "$work/hang8"
 # A signal to the script's process group (GNU timeout sends one) reaches the watchdog too,
 # which must ignore it: had it ended at the moment the same signal's trap took the script out
 # of its wait, bash could lose its exit status, and the cleanup would wait for the run. Here
-# every process of the group but timeout and the script gets HUP, INT, QUIT and TERM; the
-# watchdog must still stop the run at its limit.
+# every process of the group but timeout and the script (so the watchdog, at least one) gets
+# HUP, INT, QUIT and TERM; the watchdog must still stop the run at its limit.
 HANG_PID="$work/hang9.pid" HANG_DIR="$work/hang9" FAKE=hang E2E_ASSIGNTEST="$work/fake.sh" E2E_TIMEOUT=3 \
   timeout -k 5 20 bash tools/e2e_assign.sh > "$work/group.txt" 2>&1 &
 grp=$! # timeout leads a process group of its own
 sleep 1
 script="$(pgrep -P "$grp" -x bash)"
+targets=() # the case tests nothing unless the watchdog is among them
+for p in $(pgrep -g "$grp"); do
+  if [ "$p" != "$grp" ] && [ "$p" != "$script" ]; then targets+=("$p"); fi
+done
 for sig in HUP INT QUIT TERM; do
-  for p in $(pgrep -g "$grp"); do
-    if [ "$p" != "$grp" ] && [ "$p" != "$script" ]; then kill -s "$sig" "$p" 2> /dev/null; fi
-  done
+  for p in "${targets[@]}"; do kill -s "$sig" "$p" 2> /dev/null; done
 done
 s=0
 wait "$grp" || s=$?
-if [ "$s" = 1 ] && grep -q "timed out after 3 s" "$work/group.txt"; then
+if [ "${#targets[@]}" = 0 ]; then
+  echo "FAILED: the group-signal case found no process in the group but timeout and the script"
+  cat "$work/group.txt"; fails=$((fails + 1))
+elif [ "$s" = 1 ] && grep -q "timed out after 3 s" "$work/group.txt"; then
   echo "ok: a signal to the script's process group leaves its watchdog running"
 else
   echo "FAILED: a signal to the script's process group stopped its watchdog (exit $s, want 1 and a timeout at 3 s)"
