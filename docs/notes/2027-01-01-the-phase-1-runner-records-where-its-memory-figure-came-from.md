@@ -48,13 +48,19 @@ runner's tests sets `PHASE1_EVIDENCE`.
   signals (inferred, not observed): TERM or HUP ended the runner at once and left the
   run in progress going; an INT sent to the runner alone made it wait for the run and
   then go on to the next; Ctrl-C at a terminal ended both. Now the run is waited for in
-  the background, and a signal sends TERM to `tools/assigntest.sh`, which now traps it
-  too and stops its replicas and its generator as it exits (before, its generator ran
-  in the foreground, so a TERM to it waited for the generator, up to about 281 s). The
-  run in progress stays recorded as cut off and does not count, and no later run
-  starts. A signal ignored when the runner started (INT, for a background job of a
-  script) can't be trapped; only TERM is tested. The generator's output now appears in
-  the run's log when it ends, not as it runs.
+  the background, and a signal sends TERM to `tools/assigntest.sh`, which stops its
+  replicas and its generator as it exits. Before, a TERM ended `tools/assigntest.sh` at
+  once and stopped its replicas, but not its generator, which it never listed among the
+  processes to stop, so (inferred from the code) the generator went on for up to about
+  281 s, aimed at replicas that were gone. What stops the generator now is that it runs
+  in the background and is listed. `tools/assigntest.sh` also traps INT, TERM and HUP,
+  to exit through its cleanup with 128 plus the signal; for TERM that is what bash does
+  anyway. (The AI tool checked, in a small test of the same bash, that a script with an
+  EXIT trap and no TERM trap, killed with TERM during a pipeline in the foreground, runs
+  its EXIT trap at once and ends with 143.) The run in progress stays recorded as cut
+  off and does not count, and no later run starts. A signal ignored when the runner
+  started (INT, for a background job of a script) can't be trapped; only TERM is tested.
+  The generator's output now appears in the run's log when it ends, not as it runs.
 - **A whole call fails if its summary finds a problem**, even when each run counts on its
   own (runs from two machine set-ups, say). It used to end with exit 0.
 - The evidence folder's path is made absolute before use.
