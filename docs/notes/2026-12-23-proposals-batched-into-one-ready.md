@@ -8,9 +8,12 @@ log write and sync of its own. Now, after taking a proposal, the loop also takes
 proposal already waiting to be taken, without waiting for more: up to 256 in one take,
 and it stops taking once their entries reach 1 MiB (Raft's limit for one message,
 `maxSizePerMsg`), so a take's entries can pass 1 MiB by at most the last one taken. The
-take goes to Raft as one proposal message with all its entries, and so into the next
-Ready, sharing its write and sync. Each proposal is still answered on its own, as
-before.
+take goes to Raft as one proposal message with all its entries, except that an entry
+that would take that message past 1 MiB goes in a message of its own, after the others:
+a follower forwards a proposal message to its leader whole, and the transport carries
+a message only as large as one entry of the log's largest size, or 1 MiB of entries,
+with room for their fields. Either way the take goes into the next Ready, sharing its
+write and sync. Each proposal is still answered on its own, as before.
 
 One message, not one for each entry: a leader that is handed the entries one at a
 time sends each follower an append message for each, and Raft lets only 256 be in
@@ -38,6 +41,15 @@ saying which mode its Config gave it.
   waiting proposals with entries over half of 1 MiB must make takes of at most 2, and
   one of 2 (the test fails if no take reaches its bound, so that it can't pass without
   testing it).
+- `TestAFollowerForwardsATakeWithinTheTransportsBound`, in a group of three: 8 proposals
+  of 0.4 MiB each wait together at a follower whose log sync is held. Every proposal
+  message any replica sends must hold at most 1 MiB of entries, or a single entry, and be
+  no larger than the transport's bound (`MaxMessage`), and the follower must forward at
+  least one of more than one entry. On the code before this was fixed, the test fails: a
+  message of 3 entries, 1,258,680 bytes of data.
+- `TestATakeWithARefusedProposal`: 15 proposals wait together, one of them over the
+  entry limit (lowered for the test). That one is answered `ErrTooBig` and is not left
+  waiting; every other is answered with its own vehicle; the take must hold all 15.
 - `TestATakeGoesToEachFollowerInOneAppend`, in a group of three ticking every 100 ms (so
   that the leader, held in its sync for 300 ms, stays the leader): 64 proposals that
   waited together reached the two followers in 2 append messages with batching, and in
@@ -53,23 +65,35 @@ saying which mode its Config gave it.
   value but empty stops the run, so a misspelt mode can't pass for the default. In
   `cmd/assignd`, a replica process that started must print both its flag's mode and
   raftnode's, each the mode the tests run in, or the test fails. In `internal/raftnode`,
-  every test that starts replicas in the tests' mode counts what they did: each take,
-  batched or alone, is reported through a hook only tests set, and a take in the other
-  mode fails the test. (The three batching tests above each set their own mode, and
-  are left out of that count.)
-  CI runs both packages a second time in that mode, and `cmd/assignd`'s
-  fault-injection tests too (the only replica tests with that tag). The long tests (the `long` tag) start no replicas.
+  every test that starts replicas in the tests' mode and proposes counts what they did:
+  each take, batched or alone, is reported through a hook only tests set, and a take in
+  the other mode fails the test. (The batching tests above each set their own mode, and
+  are left out of that count; so are the two Start tests in `election_test.go`, which
+  make no proposal.) CI runs both packages a second time in that mode, and
+  `cmd/assignd`'s fault-injection tests too (the only replica tests with that tag); each
+  of those two steps first checks that its mode is set. The long tests (the `long` tag)
+  start no replicas.
 - Planted faults, each run three times from a clean clone, each run having to fail
-  with the fault's message: the drain removed;
-  `NoBatch` ignored; each batched proposal sent with the first one's command (caught by
-  the batching test, and by the Porcupine check, as a history that is not
-  linearizable); the flag's default turned off; the flag not passed on to the Config
-  (run in the batching-off mode, caught by raftnode's line); the loop batching with
-  `NoBatch` set (batching-off mode) and taking each alone without it (both caught by the
-  count of what the replicas did); the count bound doubled; the size bound removed; and
-  the entries of a take proposed in a message each. In the run the AI tool made on
-  258188d, all 11 were caught (evidence `2026-12-23/proofs-batch2`); the run on this
-  pull request's final commit is in its description.
+  with the fault's message. There are 20:
+  - the drain removed; `NoBatch` ignored;
+  - each batched proposal sent with the first one's command (caught by the batching
+    test, and by the Porcupine check, as a history that is not linearizable);
+  - the flag's default turned off; the flag not passed on to the Config (run in the
+    batching-off mode, caught by raftnode's line);
+  - the loop batching with `NoBatch` set (batching-off mode) and taking each alone
+    without it (both caught by the count of what the replicas did);
+  - the count bound doubled; the size bound removed; the entries of a take proposed in
+    a message each;
+  - the server info's `batch` label always true; a dropped proposal not logged; a
+    dropped take counted once; `main`'s metrics tests started outside the tests' mode;
+  - a take's message not split at 1 MiB; the split losing the part before it; a dropped
+    take left unanswered; waiting proposals keyed by the take's last sequence number; a
+    refused proposal kept in its take.
+
+  The AI tool ran the first 11 on 258188d (all caught; evidence
+  `2026-12-23/proofs-batch2`), and the first 15 on f8b358c as a trial (all caught). The
+  run for the merge gate, of all 20 on the commit that merges, is in the pull request's
+  description.
 
 ### The Porcupine check's kills that hit no call
 
@@ -81,10 +105,10 @@ and `lin-compare-5405ce0`), and the baseline command passed 3 of 3 on both
 it. The AI tool wrote a diagnostic copy of the test, logging each failed try's error,
 and ran the baseline command with it 12 times on my laptop; it failed twice,
 and in both every failed try after the kills began was "the leader changed; the
-proposal's outcome is unknown" (`diag-lin-kills-4254b5a`). The six clients all started on the same replica, and a
-client moves on only after an error: when a leader is killed, every client is answered
-"the leader changed" and takes the next replica, and if that one is not the next to be
-killed, the kills can each miss them all.
+proposal's outcome is unknown" (`diag-lin-kills-4254b5a`). The six clients all started
+on the same replica, and a client moves on only after an error: when a leader is
+killed, every client is answered "the leader changed" and takes the next replica, and if
+that one is not the next to be killed, the kills can each miss them all.
 
 Starting the clients on different replicas (258188d) was not enough. The AI tool ran
 the baseline command 12 times in each mode on that commit (`lin-kills-after-258188d`).
@@ -93,30 +117,33 @@ log the tries, so the reason is inferred, not seen: a client still kept to the r
 it last had a result from, so the clients could drift onto one replica again. It also
 failed once with batching off, for another reason: 1.8 s into the test, a replica had
 already exited when the first kill was sent, and the test said nothing more. Why that
-replica exited is not known. Now each call starts at its client's own replica (client
-1 at replica 2, and so on, two clients to each), and moves on only after an error, so
-while a replica is down the calls of its two clients find it down first. A kill sent
-to a replica that has already exited now fails the test with that replica's output.
+replica exited is not known. This branch then made each call start at its client's
+own replica (client 1 at replica 2, and so on, two clients to each), moving on only
+after an error, so that while a replica was down the calls of its two clients found it
+down first; and a kill sent to a replica that had already exited failed the test with
+that replica's output. (Both were replaced by `main`'s changes in the merge below.)
 
 The same measurement on aef6d46 (`lin-kills-after-aef6d46`, run by the AI tool) failed
 in none of 12 runs in either mode. That is not evidence either way: at 1 failure in
 12, 12 runs without one happen about a third of the time. The case for the fix is the
 reasoning above, not the count.
 
-With each call starting at its client's own replica, a replica mostly takes the calls
-of its own two clients, so the Porcupine check's takes are mostly of 1 or 2 proposals,
-not up to 6. It still runs batched takes: the planted fault that sends each batched
-proposal with the first one's command is caught by it.
+On this branch before the merge, with each call starting at its client's own replica, a
+replica mostly took the calls of its own two clients, so the Porcupine check's takes
+were mostly of 1 or 2 proposals, not up to 6. It still ran batched takes: the planted
+fault that sends each batched proposal with the first one's command was caught by it.
 
-### Not yet checked
+### Checked since, and not yet checked
 
-- The failure test (pull request #21, not on main) in both modes: the approval was for
-  batching with the failure test and the Porcupine check passing in both. Once #21 is
-  on main, the CI step above runs it in both, as it is in `cmd/assignd`. Until then this
-  pull request stays a draft.
+- The failure test and the Porcupine check in both modes: the approval was for batching
+  with both passing in both modes. Since the failure test (#21) reached `main` and was
+  merged in here, CI's race job runs `cmd/assignd`, with both tests, in each mode, on
+  every commit; it passed in both on the merge commit 8c300eb (run 53144051197), and the
+  pull request's description gives the run on the commit that merges. Repeated runs of
+  the failure test, the Porcupine check and `TestThreeReplicas` in both modes on that
+  commit, made by the AI tool, are in the description with their counts.
 - Why a replica exited on its own, 1.8 s into one run of the Porcupine check with
-  batching off (`lin-kills-after-258188d`). The cause was not found; the test now prints
-  the replica's output if it happens again.
+  batching off (`lin-kills-after-258188d`): not found; see the end of this entry.
 - How much batching gains under load: that is the Phase 1 measurement, the next pull
   request.
 
@@ -128,15 +155,16 @@ I have not reviewed it. It brought two changes to what this entry describes:
 - `main` fixed the same kills that hit no call in its own Porcupine check
   ([its notes](2027-01-01-the-linearizability-run-waits-out-each-election.md), #59): the
   load stays on after each kill for the longest election timeout and twice the worst
-stall, and after a
-  failed try a call goes to a random other replica, after a random pause. That replaced
-  this branch's fix, each call starting at its client's own replica: the two changed the
-  same lines, and #59's was reviewed on `main` with its own runs. So the two sections
-  above describe this branch before the merge, and what they say about the check's takes
-  (mostly of 1 or 2 proposals) is not known for the merged test (not yet measured). The
-  planted fault that sends each batched proposal with the first one's command is run
-  again on the merged commit. A kill of a replica that has already exited now fails the
-  test with its output through the failure test's `failedKill`.
+  stall, and after a failed try a call goes to a random other replica, after a random
+  pause. That replaced this branch's fix, each call starting at its client's own
+  replica: the two changed the same lines, and #59's was reviewed on `main` with its own
+  runs. So the two sections above describe this branch before the merge, and what they
+  say about the check's takes (mostly of 1 or 2 proposals) is not known for the merged
+  test (not yet measured). The AI tool ran the planted fault that sends each batched
+  proposal with the first one's command against the merged Porcupine check too: the
+  trial on f8b358c caught it, and the gate's run on the commit that merges includes it.
+  A kill of a replica that has already exited now fails the test with its output
+  through the failure test's `failedKill`.
 - The failure test logs dropped proposals, at most one line a second. Raft drops a
   proposal message's entries all together, so each proposal of a dropped batch counts as
   one dropped proposal in that line.
