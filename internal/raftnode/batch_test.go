@@ -13,6 +13,7 @@ import (
 
 	"go.etcd.io/raft/v3"
 	pb "go.etcd.io/raft/v3/raftpb"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/suryatejb/geodispatch/internal/assign"
 	"github.com/suryatejb/geodispatch/internal/raftnode/wal"
@@ -42,8 +43,10 @@ func init() {
 // than the tests run in (GEODISPATCH_TEST_BATCH): batched with batching off, or alone
 // with it on. It counts what the replicas do, not what they were configured with. The
 // package's tests run one at a time, and stop their replicas before checkMode's check
-// runs (it is registered first, so it runs last), so the takes counted while t runs are
-// its own replicas'.
+// runs (each calls it before it registers its replicas' Stop, and cleanups run last
+// first: newClusterOn and TestFailedSyncStopsTheReplica do so), so the takes counted
+// while t runs are its own replicas'. Tests that start replicas and make no proposal
+// (the Start tests in election_test.go) don't call it: there is nothing to count.
 func checkMode(t *testing.T) {
 	t.Helper()
 	batched, alone := takesBatched.Load(), takesAlone.Load()
@@ -315,6 +318,138 @@ func TestATakeGoesToEachFollowerInOneAppend(t *testing.T) {
 	}
 }
 
+// A take that holds a proposal prepare refuses (its entry is over the limit) answers it
+// with ErrTooBig and leaves its entry out; every other proposal of the take is answered
+// with its own command's result. The first proposal waits in the held sync, and the
+// others, the refused one among them, wait to be taken together once it is released.
+func TestATakeWithARefusedProposal(t *testing.T) {
+	const n, tooBig, limit = 16, 7, 256
+	node, fs := oneReplica(t, false)
+	if res, err := node.Propose(context.Background(), update("first")); err != nil || res.Code != assign.OK {
+		t.Fatalf("the first proposal: %v, %v", res.Code, err)
+	}
+	node.maxEntry = limit // set before the loop reads it again: the next proposal comes through a channel
+	var mu sync.Mutex
+	largest := 0
+	watchTakes(t, func(_ bool, taken int) { mu.Lock(); largest = max(largest, taken); mu.Unlock() })
+	cmds := updates(n, func(i int) string { return fmt.Sprintf("v%d", i) })
+	cmds[tooBig] = update("v7-" + strings.Repeat("x", limit))
+	res := make([]assign.Result, n)
+	errs := make([]error, n)
+	propose := func(i int) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		res[i], errs[i] = node.Propose(ctx, cmds[i])
+	}
+	release := fs.holdSyncs(t)
+	var wg sync.WaitGroup
+	wg.Go(func() { propose(0) })
+	waitFor(t, func() bool { return fs.held.Load() > 0 })
+	for i := 1; i < n; i++ {
+		wg.Go(func() { propose(i) })
+	}
+	time.Sleep(300 * time.Millisecond)
+	release()
+	wg.Wait()
+	for i := range cmds {
+		want := fmt.Sprintf("v%d", i)
+		switch {
+		case i == tooBig && !errors.Is(errs[i], ErrTooBig):
+			t.Errorf("the proposal over the limit: %v, %v; want ErrTooBig", res[i].Code, errs[i])
+		case i != tooBig && (errs[i] != nil || res[i].Code != assign.OK || res[i].Vehicle == nil || res[i].Vehicle.ID != want):
+			t.Errorf("%s: answered %v for vehicle %v, error %v", want, res[i].Code, res[i].Vehicle, errs[i])
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if largest < n-1 {
+		t.Fatalf("the largest take held %d proposals, not the %d that waited: the test did not take the refused one with the others", largest, n-1)
+	}
+}
+
+// propSizes records each proposal message a replica sends (a follower forwarding its
+// proposals to the leader): who sent it, how many entries it holds, their data's total
+// size, and its encoded size.
+type propSizes struct {
+	next Transport
+	mu   *sync.Mutex
+	seen *[]propSize
+}
+
+type propSize struct {
+	from                   uint64
+	entries, data, encoded int
+}
+
+func (p propSizes) Send(msgs []*pb.Message) {
+	for _, m := range msgs {
+		if m.GetType() == pb.MessageType_MsgProp {
+			d := 0
+			for _, e := range m.GetEntries() {
+				d += len(e.GetData())
+			}
+			p.mu.Lock()
+			*p.seen = append(*p.seen, propSize{m.GetFrom(), len(m.GetEntries()), d, proto.Size(m)})
+			p.mu.Unlock()
+		}
+	}
+	p.next.Send(msgs)
+}
+
+// A follower forwards the proposals of a take to its leader in proposal messages, which
+// Raft never splits: so each must hold entries of at most maxSizePerMsg bytes in all, or
+// a single entry, as Raft's own append messages do, for the transport to carry it
+// (MaxMessage). Here proposals of 0.4 of maxSizePerMsg each wait together at a follower
+// whose log sync is held: a take of three reaches maxSizePerMsg, and its third goes in a
+// message of its own. Batching is on whatever the tests' mode: the test needs takes.
+func TestAFollowerForwardsATakeWithinTheTransportsBound(t *testing.T) {
+	const n = 8
+	var mu sync.Mutex
+	var seen []propSize
+	fss := map[uint64]*heldFS{}
+	c := newClusterOn(t, 22, assign.DefaultConfig, never, func(id uint64) wal.FS {
+		fss[id] = &heldFS{FS: wal.OS{}}
+		return fss[id]
+	}, func(c *cluster) {
+		c.noBatch, c.tick, c.checked = false, 100*time.Millisecond, true // the test sets the mode itself
+		c.wrap = func(tr Transport) Transport { return propSizes{tr, &mu, &seen} }
+	})
+	lead := c.leader()
+	var follower uint64
+	for _, id := range c.running() {
+		if id != lead {
+			follower = id
+			break
+		}
+	}
+	c.propose(lead, update("first"))
+	c.settle(1)
+	// The vehicle IDs are too long to be registered: each is refused once applied.
+	big := func(i int) string { return fmt.Sprintf("v%d-%s", i, strings.Repeat("x", 2*maxSizePerMsg/5)) }
+	_, _ = whileHeld(t, c.nodes[follower], fss[follower], updates(n, big))
+	c.settle(n + 1)
+	mu.Lock()
+	defer mu.Unlock()
+	forwarded, largest := 0, 0
+	for _, m := range seen {
+		if m.entries > 1 && m.data > maxSizePerMsg {
+			t.Errorf("replica %d sent a proposal message of %d entries, %d bytes of data: over maxSizePerMsg (%d) with more than one entry",
+				m.from, m.entries, m.data, maxSizePerMsg)
+		}
+		if m.encoded > MaxMessage {
+			t.Errorf("replica %d sent a proposal message of %d bytes: over the transport's MaxMessage (%d)", m.from, m.encoded, MaxMessage)
+		}
+		if m.from == follower && m.entries > 1 {
+			forwarded++
+			largest = max(largest, m.entries)
+		}
+	}
+	t.Logf("%d proposal messages sent; the follower forwarded %d of more than one entry, the largest of %d", len(seen), forwarded, largest)
+	if forwarded == 0 {
+		t.Fatalf("the follower forwarded no proposal message of more than one entry: the test did not reach a take")
+	}
+}
+
 // A proposal message Raft drops counts each of its proposals as one dropped proposal:
 // the first is logged, and the others are counted in the next line, so that a batch of
 // many shows as many. Here Raft is a follower with no leader, which drops every proposal.
@@ -338,8 +473,13 @@ func TestADroppedTakeCountsEachProposal(t *testing.T) {
 		}
 		n.step(ps, ents)
 		for i, p := range ps {
-			if r := <-p.result; !errors.Is(r.err, ErrDropped) {
-				t.Fatalf("proposal %d of a take of %d on a follower with no leader: %v, want ErrDropped", i, k, r.err)
+			select {
+			case r := <-p.result:
+				if !errors.Is(r.err, ErrDropped) {
+					t.Fatalf("proposal %d of a take of %d on a follower with no leader: %v, want ErrDropped", i, k, r.err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("proposal %d of a take of %d on a follower with no leader: not answered within 5 s", i, k)
 			}
 		}
 	}

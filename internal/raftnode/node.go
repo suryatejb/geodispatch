@@ -80,7 +80,8 @@ type Config struct {
 	// NoBatch gives each proposal a Ready of its own, and so a log write and sync of
 	// its own. By default (false) the proposals waiting when the replica takes one are
 	// proposed with it and share one: up to maxBatch in all, taken until their entries
-	// reach maxSizePerMsg bytes (so past it by at most the last one taken).
+	// reach maxSizePerMsg bytes (so past it by at most the last one taken, which Raft is
+	// then given in a proposal message of its own).
 	NoBatch bool
 	Logf    func(format string, args ...any)
 	RaftLog *log.Logger // etcd Raft's own log; nil: discarded
@@ -972,24 +973,35 @@ var proposedHook func(batched bool, taken int)
 // maxBatch in all and while their entries total under maxSizePerMsg bytes, without
 // waiting for more, and proposes them together (see step): they then go into one Ready,
 // and share its log write and sync.
+//
+// The proposal message that carries them holds entries of at most maxSizePerMsg bytes in
+// all, or a single entry: an entry that would take it past that bound is proposed in a
+// message of its own, after the others and before the same Ready. So a proposal message,
+// which a follower forwards to its leader whole (Raft never splits one), is never larger
+// than an append message Raft itself makes, and the transport carries it (MaxMessage).
 func (n *Node) proposeBatch(first *proposal) {
 	var ps []*proposal
 	var ents []*pb.Entry
-	add := func(p *proposal) int {
+	size, msgSize := 0, 0 // the take's entries, and those of the message being made
+	add := func(p *proposal) {
 		data := n.prepare(p)
 		if data == nil {
-			return 0
+			return
+		}
+		if len(ents) > 0 && msgSize+len(data) > maxSizePerMsg {
+			n.step(ps, ents)
+			ps, ents, msgSize = nil, nil, 0
 		}
 		ps, ents = append(ps, p), append(ents, &pb.Entry{Data: data})
-		return len(data)
+		size, msgSize = size+len(data), msgSize+len(data)
 	}
-	size := add(first)
+	add(first)
 	taken := 1
 take:
 	for ; taken < maxBatch && size < maxSizePerMsg; taken++ {
 		select {
 		case p := <-n.propc:
-			size += add(p)
+			add(p)
 		default:
 			break take
 		}

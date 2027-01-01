@@ -184,6 +184,12 @@ func newClusterOn(t *testing.T, seed uint64, rules assign.Config, expire time.Du
 	for _, o := range opts {
 		o(c)
 	}
+	if !c.checked {
+		// Registered before the replicas' Stop, so that it runs after it (cleanups run
+		// last first).
+		c.checked = true
+		checkMode(t)
+	}
 	t.Cleanup(func() {
 		for _, id := range c.ids {
 			if n := c.nodes[id]; n != nil {
@@ -592,6 +598,8 @@ func TestFailedSyncStopsTheReplica(t *testing.T) {
 		c.dirs[id] = t.TempDir()
 		c.fs[id] = syncFailFS{failing: failing[id]}
 	}
+	c.checked = true
+	checkMode(t) // before the replicas' Stop, so that it runs after it
 	t.Cleanup(func() {
 		for _, id := range c.ids {
 			if n := c.nodes[id]; n != nil {
