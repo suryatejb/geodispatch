@@ -77,8 +77,14 @@ type Config struct {
 	// 0: 10,000. KeepEntries is how many entries before a snapshot stay in memory, for
 	// a follower a little behind; one further behind is sent the snapshot. 0: 5,000.
 	SnapshotEvery, KeepEntries uint64
-	Logf                       func(format string, args ...any)
-	RaftLog                    *log.Logger // etcd Raft's own log; nil: discarded
+	// NoBatch gives each proposal a Ready of its own, and so a log write and sync of
+	// its own. By default (false) the proposals waiting when the replica takes one are
+	// proposed with it and share one: up to maxBatch in all, taken until their entries
+	// reach maxSizePerMsg bytes (so past it by at most the last one taken, which Raft is
+	// then given in a proposal message of its own).
+	NoBatch bool
+	Logf    func(format string, args ...any)
+	RaftLog *log.Logger // etcd Raft's own log; nil: discarded
 	// OnCommitted, if set, is told how long each proposal answered with a result took,
 	// from Propose's call to its result: the wait to be taken, Raft's commit (a quorum's
 	// log writes and syncs) and the apply here. A proposal that ends without a result
@@ -162,12 +168,13 @@ type Node struct {
 	installed           int
 	skipped             uint64 // the index of the last snapshot not taken, the state being too large
 
-	propc  chan *proposal
-	recvc  chan *pb.Message
-	statec chan chan Status
-	stopc  chan struct{}
-	donec  chan struct{}
-	stop   sync.Once
+	propc     chan *proposal
+	recvc     chan *pb.Message
+	recvcLost atomic.Int64 // messages Step dropped, finding recvc full
+	statec    chan chan Status
+	stopc     chan struct{}
+	donec     chan struct{}
+	stop      sync.Once
 
 	mu       sync.Mutex
 	err      error // why the replica stopped by itself; nil while it runs, or after Stop
@@ -184,12 +191,44 @@ type Node struct {
 
 	lead, term uint64 // as of the last Ready: a change ends the waiting proposals
 
+	// What a replica that loses its leader under load needs to show: ticks that came
+	// late (the loop was busy, or the machine was), log writes slower than a tick, and
+	// proposals Raft dropped. Each is logged at most once a second.
+	lastTick                    time.Time
+	lateTicks, slowSyncs, drops rateLine
 	// What Stalls reports: the loop's ticks, and the messages Step was handed.
 	tickAt      time.Time    // when the loop last took a tick; the loop's own
 	longestTick atomic.Int64 // nanoseconds
 	fromMu      sync.Mutex
 	fromAt      map[uint64]heard         // by sender: the last message Step was handed from it
 	longestFrom map[uint64]time.Duration // by sender
+}
+
+// rateLine logs one kind of event at most once a second, saying how many were left out
+// since its last line and, for events that take time, the longest of them.
+type rateLine struct {
+	last   time.Time
+	missed int
+	worst  time.Duration
+}
+
+// note records an event that took d (0 for one that takes no time, such as a dropped
+// proposal), and returns the suffix of its line, or false if the line is left out.
+func (r *rateLine) note(now time.Time, d time.Duration) (string, bool) {
+	r.worst = max(r.worst, d)
+	if !r.last.IsZero() && now.Sub(r.last) < time.Second {
+		r.missed++
+		return "", false
+	}
+	suffix := ""
+	switch {
+	case r.missed > 0 && r.worst > 0:
+		suffix = fmt.Sprintf("; %d more since the last such line, the longest %v", r.missed, r.worst)
+	case r.missed > 0:
+		suffix = fmt.Sprintf("; %d more since the last such line", r.missed)
+	}
+	r.last, r.missed, r.worst = now, 0, 0
+	return suffix, true
 }
 
 // heard is when Step was handed a message from a sender, and the message's term.
@@ -262,6 +301,7 @@ type proposal struct {
 	cmd    assign.Command
 	raw    []byte // for tests: proposed as it is, not encoded
 	result chan proposalResult
+	seq    uint64 // its sequence number, once prepare has encoded it
 }
 
 type proposalResult struct {
@@ -390,6 +430,7 @@ func Start(cfg Config) (*Node, error) {
 		propc: make(chan *proposal), recvc: make(chan *pb.Message, 4096), statec: make(chan chan Status),
 		stopc: make(chan struct{}), donec: make(chan struct{}), waiting: map[uint64]*proposal{}, maxEntry: wal.MaxEntryData,
 		fromAt: map[uint64]heard{}, longestFrom: map[uint64]time.Duration{}}
+	cfg.Logf("replica %d starts: proposals batched=%v", cfg.ID, !cfg.NoBatch)
 	go n.run()
 	return n, nil
 }
@@ -525,7 +566,15 @@ func (n *Node) Step(m *pb.Message) {
 	select {
 	case n.recvc <- m:
 	default:
+		n.recvcLost.Add(1)
 	}
+}
+
+// Inbox reports how many received messages wait for the replica's loop, and how many
+// Step has dropped so far because there was no room for them. It never waits for the
+// loop: it is for telling a busy or stuck replica from an idle one.
+func (n *Node) Inbox() (waiting int, dropped int64) {
+	return len(n.recvc), n.recvcLost.Load()
 }
 
 // Propose proposes a command, dated now by this replica's clock, and waits until it is
@@ -586,6 +635,23 @@ func (n *Node) Status() (Status, bool) {
 	}
 }
 
+// StatusWithin is Status, giving up after d: false if the replica has stopped, or if its
+// loop did not take the request within d (it is busy, or stuck). A loop that takes the
+// request answers at once, into a channel with room, so only the handing over can wait.
+func (n *Node) StatusWithin(d time.Duration) (Status, bool) {
+	c := make(chan Status, 1)
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case n.statec <- c:
+		return <-c, true
+	case <-n.donec:
+		return Status{}, false
+	case <-t.C:
+		return Status{}, false
+	}
+}
+
 // Done is closed when the replica stops, by Stop or by itself.
 func (n *Node) Done() <-chan struct{} { return n.donec }
 
@@ -630,8 +696,17 @@ func (n *Node) run() {
 		select {
 		case <-n.stopc:
 			return
-		case <-tick.C:
+		case now := <-tick.C:
 			n.noteTick(time.Now())
+			// The ticker drops the ticks a busy loop misses, so a gap of more than two
+			// ticks means Raft's clock fell behind: the election timeout and the
+			// heartbeats are counted in ticks.
+			if gap := now.Sub(n.lastTick); !n.lastTick.IsZero() && gap > 2*n.cfg.Tick {
+				if suffix, ok := n.lateTicks.note(now, gap); ok {
+					n.cfg.Logf("replica %d: %v between two ticks (the tick is %v)%s", n.cfg.ID, gap.Round(time.Millisecond), n.cfg.Tick, suffix)
+				}
+			}
+			n.lastTick = now
 			n.rn.Tick()
 		case <-expire.C:
 			n.forget()
@@ -641,7 +716,14 @@ func (n *Node) run() {
 		case m := <-n.recvc:
 			_ = n.rn.Step(m) // a message Raft refuses (from an unknown peer, say) is dropped
 		case p := <-n.propc:
-			n.propose(p)
+			if n.cfg.NoBatch {
+				if proposedHook != nil {
+					proposedHook(false, 1)
+				}
+				n.propose(p)
+			} else {
+				n.proposeBatch(p)
+			}
 		case c := <-n.statec:
 			s := n.rn.BasicStatus()
 			c <- Status{Lead: s.Lead, IsLeader: s.RaftState == raft.StateLeader, Term: s.GetTerm(), Commit: s.GetCommit(), Applied: n.applied, Waiting: len(n.waiting),
@@ -674,14 +756,21 @@ func (n *Node) ready() error {
 			return err
 		}
 	}
+	began := time.Now()
 	if err := n.st.Persist(rd); err != nil {
 		return err
+	}
+	if took := time.Since(began); took > n.cfg.Tick {
+		if suffix, ok := n.slowSyncs.note(time.Now(), took); ok {
+			n.cfg.Logf("replica %d: a log write and sync took %v (the tick is %v)%s", n.cfg.ID, took.Round(time.Millisecond), n.cfg.Tick, suffix)
+		}
 	}
 	if restored != nil {
 		md := rd.Snapshot.GetMetadata()
 		n.sm, n.applied, n.cs = restored, restored.AppliedIndex(), md.GetConfState()
 		n.appliedIdx, n.snapIdx = md.GetIndex(), md.GetIndex()
 		n.installed++
+		n.cfg.Logf("replica %d installed a snapshot at index %d", n.cfg.ID, md.GetIndex())
 		// The proposals still waiting may be in the snapshot, whose entries this replica
 		// never applies one by one: they would wait until their callers gave up. (Raft
 		// hands no committed entries with a snapshot, so none of them is answered by
@@ -717,6 +806,17 @@ func (n *Node) ready() error {
 		term = hs.GetTerm()
 	}
 	if lead != n.lead || term != n.term {
+		// What the failure test reads to know who led when: every term, every replica
+		// that becomes the leader, and every leader that stops being one.
+		if term != n.term {
+			n.cfg.Logf("replica %d is at term %d", n.cfg.ID, term)
+		}
+		if lead == n.cfg.ID && lead != n.lead {
+			n.cfg.Logf("replica %d is the leader at term %d", n.cfg.ID, term)
+		}
+		if n.lead == n.cfg.ID && lead != n.cfg.ID {
+			n.cfg.Logf("replica %d is no longer the leader at term %d", n.cfg.ID, term)
+		}
 		n.lead, n.term = lead, term
 		for seq, p := range n.waiting {
 			delete(n.waiting, seq)
@@ -862,30 +962,117 @@ func (n *Node) forget() {
 	}
 }
 
+// maxBatch is the most proposals proposeBatch takes for one Ready.
+const maxBatch = 256
+
+// proposedHook, when set (by tests, before any replica starts), is told of each take
+// from the proposals waiting: batched, and how many were taken, or alone (one).
+var proposedHook func(batched bool, taken int)
+
+// proposeBatch takes first, then every proposal already waiting to be taken, up to
+// maxBatch in all and while their entries total under maxSizePerMsg bytes, without
+// waiting for more, and proposes them together (see step): they then go into one Ready,
+// and share its log write and sync.
+//
+// The proposal message that carries them holds entries of at most maxSizePerMsg bytes in
+// all, or a single entry: an entry that would take it past that bound is proposed in a
+// message of its own, after the others and before the same Ready. So a proposal message,
+// which a follower forwards to its leader whole (Raft never splits one), is never larger
+// than an append message Raft itself makes, and the transport carries it (MaxMessage).
+func (n *Node) proposeBatch(first *proposal) {
+	var ps []*proposal
+	var ents []*pb.Entry
+	size, msgSize := 0, 0 // the take's entries, and those of the message being made
+	add := func(p *proposal) {
+		data := n.prepare(p)
+		if data == nil {
+			return
+		}
+		if len(ents) > 0 && msgSize+len(data) > maxSizePerMsg {
+			n.step(ps, ents)
+			ps, ents, msgSize = nil, nil, 0
+		}
+		ps, ents = append(ps, p), append(ents, &pb.Entry{Data: data})
+		size, msgSize = size+len(data), msgSize+len(data)
+	}
+	add(first)
+	taken := 1
+take:
+	for ; taken < maxBatch && size < maxSizePerMsg; taken++ {
+		select {
+		case p := <-n.propc:
+			add(p)
+		default:
+			break take
+		}
+	}
+	if proposedHook != nil {
+		proposedHook(true, taken)
+	}
+	n.step(ps, ents)
+}
+
+// propose hands one proposal to Raft on its own.
 func (n *Node) propose(p *proposal) {
+	if data := n.prepare(p); data != nil {
+		n.step([]*proposal{p}, []*pb.Entry{{Data: data}})
+	}
+}
+
+// prepare returns p's entry, numbered with the next sequence number unless it is a
+// test's raw entry; if p is refused it is answered at once, and prepare returns nil.
+func (n *Node) prepare(p *proposal) []byte {
 	data := p.raw
 	if data == nil {
 		b, err := assign.EncodeCommand(p.cmd)
 		if err != nil {
 			p.reply(assign.Result{}, err)
-			return
+			return nil
 		}
 		n.seq++
+		p.seq = n.seq
 		data = envelope(n.cfg.ID, n.nonce, n.seq, b)
 	}
 	if len(data) > n.maxEntry {
 		p.reply(assign.Result{}, fmt.Errorf("%w: %d bytes; the limit is %d", ErrTooBig, len(data), n.maxEntry))
+		return nil
+	}
+	return data
+}
+
+// step hands the entries of ps to Raft in one proposal message. A leader appends them
+// together and sends them to each follower in one append message (or more, of up to
+// maxSizePerMsg bytes each), where a proposal message for each entry would make it
+// send one append message for each, and use up the 256 that Raft lets be in flight to
+// a follower. Raft takes the entries all together, or drops them all.
+func (n *Node) step(ps []*proposal, ents []*pb.Entry) {
+	if len(ps) == 0 {
 		return
 	}
-	if err := n.rn.Propose(data); err != nil {
-		p.reply(assign.Result{}, fmt.Errorf("%w: %w", ErrDropped, err))
-		return
+	err := n.rn.Step(&pb.Message{Type: pb.MsgProp.Enum(), From: proto.Uint64(n.cfg.ID), Entries: ents})
+	if err != nil {
+		// Raft drops a proposal message's entries all together, so each proposal of the
+		// message counts as one dropped proposal in the line, which is logged at most
+		// once a second (the ones left out are counted in the next line).
+		now := time.Now()
+		for range ps {
+			if suffix, ok := n.drops.note(now, 0); ok {
+				s := n.rn.BasicStatus()
+				// GetTerm: the hard state's fields are pointers (proto2), and s.Term would
+				// print an address.
+				n.cfg.Logf("replica %d dropped a proposal: %v (as %v, leader %d, term %d)%s", n.cfg.ID, err, s.RaftState, s.Lead, s.GetTerm(), suffix)
+			}
+		}
 	}
-	switch {
-	case p.raw != nil:
-		p.reply(assign.Result{}, nil) // a test's raw entry: proposed, and nothing to wait for
-	case p.result != nil:
-		n.waiting[n.seq] = p
+	for _, p := range ps {
+		switch {
+		case err != nil:
+			p.reply(assign.Result{}, fmt.Errorf("%w: %w", ErrDropped, err))
+		case p.raw != nil:
+			p.reply(assign.Result{}, nil) // a test's raw entry: proposed, and nothing to wait for
+		case p.result != nil:
+			n.waiting[p.seq] = p
+		}
 	}
 }
 

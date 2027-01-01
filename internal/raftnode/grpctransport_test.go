@@ -142,6 +142,35 @@ func TestGRPCTransportSendNeverBlocks(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("Send of %d messages to an unreachable peer still blocks after 2 s", len(burst))
 	}
+	// What does not fit in the queue (1,024) is counted as lost, and the link says it is
+	// not up.
+	if p := tr.Peers()[0]; p.Lost < int64(len(burst)-1024) || p.Queued > 1024 || p.Sent != 0 || p.Conn == "READY" {
+		t.Fatalf("after %d messages to an unreachable peer: %+v", len(burst), p)
+	}
+	waitFor(t, func() bool { return tr.Peers()[0].Broken > 0 })
+}
+
+// The transport reports each link: up and carrying what was sent, then broken once the
+// peer is gone.
+func TestGRPCTransportReportsItsLinks(t *testing.T) {
+	r2 := listen(t, 2, "")
+	tr := NewGRPCTransport(map[uint64]string{2: r2.addr})
+	defer tr.Close()
+	if ps := tr.Peers(); len(ps) != 1 || ps[0].ID != 2 {
+		t.Fatalf("peers %+v, want replica 2 alone", ps)
+	}
+	tr.Send([]*pb.Message{heartbeat(2, 1), heartbeat(2, 2), heartbeat(2, 3)})
+	waitFor(t, func() bool { return r2.count() == 3 })
+	waitFor(t, func() bool { p := tr.Peers()[0]; return p.Sent == 3 && p.Conn == "READY" })
+	if p := tr.Peers()[0]; p.Queued != 0 || p.Lost != 0 || p.Broken != 0 {
+		t.Fatalf("a link that carried 3 messages: %+v", p)
+	}
+	r2.srv.Stop()
+	waitFor(t, func() bool {
+		tr.Send([]*pb.Message{heartbeat(2, 4)})
+		time.Sleep(20 * time.Millisecond)
+		return tr.Peers()[0].Broken > 0
+	})
 }
 
 // largestBound is how long the largest entry may take to arrive.
