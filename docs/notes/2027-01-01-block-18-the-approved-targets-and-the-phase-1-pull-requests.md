@@ -68,13 +68,57 @@ the fourth review's answers, as rule change 3 sets out.
 
 - `main` was merged into #21 (b1f84d3) for #67's fix: CI's e2e job runs the script that
   #67 fixed. There were no conflicts.
-- Both of #21's fault sets run on b1f84d3, the commit that will merge, at the same time on
-  separate CPUs: `fail_faults12.py` (49 faults) on CPUs 4-11 and `faildiag_faults4.py` (35)
-  on CPUs 12-15.
+- Both of #21's fault sets run on b1f84d3, the commit that will merge, at the same time
+  on separate CPUs: `fail_faults12.py` (49 faults) on CPUs 4-11 and
+  `faildiag_faults4.py` (35) on CPUs 12-15.
 - CI is green on b1f84d3. On 04fb4b4 it had been red only from the flake that #67 fixed.
+- Both fault sets caught every fault, each in 3 of 3 runs, with both sleep checks valid:
+  49 of 49 in 1 h 49 min, and 35 of 35 in 17 min. The failure-test faults took about
+  7.4 min each, against about 5.6 min in block 17, which fits 04fb4b4's longer wait after
+  the kill.
+- The verification review found the four should-fix items and four of the nits fixed.
+  It found nit 5 not fixed: two answered paragraphs were still not rewrapped. It also
+  noticed that the notes gave the cause of one red CI run as fact when it was inferred,
+  and that two fixed problems were still listed under "Not fixed".
+- So #21 did not merge on that review. The AI tool answered all three in a commit that
+  changes only notes (3f3a263). It did not run the faults again, because rule change 5
+  asks for that when the code changes. A second verification review checked only those
+  three items and found them fixed. Its one cosmetic nit is issue #74.
+- #21 merged as ee014c9, after automated review, without my review.
 
 ### #73, a lesson learned
 
 While #21's faults ran, the AI tool added #67's story to the lessons learned ("A signal
 to the whole group stopped the watchdog too"), from #67's notes and its saved sweeps,
 under the docs-only gate. It merged as 5f28df9.
+
+### Work readied while #21's faults ran
+
+None of this is pushed: each piece waits on #21, and pushing it now would stack a pull
+request on another, which the gate forbids. So the rule to push work in progress every
+30 minutes can't apply to it until #21 is on `main`. Once #21 merged, #29 took in `main`
+and was pushed, and the failover change became #75, from `main`.
+
+- **#29, proposal batching.** The AI tool merged #21's final commit into it (40406db, no
+  conflicts). It also readied the folder for its fourth and last full review. The third
+  review's report had been kept only in a temporary folder that was later cleared; the AI
+  tool copied it word for word from its own saved record of that session. The review runs
+  once #29 is pushed and its CI is green, as rule change 5 asks.
+- **#66, the failover at production's timing.** The AI tool drafted the change: the
+  failure test at `assignd`'s own 100 ms tick when `GEODISPATCH_FAILURE_TICK=production`
+  is set, a runner, a summary that applies rules written before any run, and the two
+  Phase 1 charts. Decisions it made alone:
+  - The chart tests are a script run by hand, because CI's bench job has no matplotlib,
+    and a test that skipped there would pass without checking anything.
+  - Reading its own draft, it found that no test checked what the saved report records
+    (the tick and the catch-up), and that two of the charts' refusals had no test. It
+    added the tests.
+  - It ran the changed test once at the production tick to see that the mode works, after
+    the rules were written. The notes say so, and that run is not a result.
+  - Its planted faults: 33 for the setting, the report, the summary's rules and the
+    runner, and 5 for the charts, run with Windows' Python, which has matplotlib.
+- **Parked: GeoPulse's docs-capture tool**, for the terminal output beside the Phase 1
+  charts. Its self-test uses made-up values (an account number, addresses, a Windows
+  path) that the leak scan refuses. Allowing them, or splitting the strings so that the
+  scan misses them, would loosen a check, so I decide. Until then, a visual's terminal
+  half can be real log lines in a code block.
