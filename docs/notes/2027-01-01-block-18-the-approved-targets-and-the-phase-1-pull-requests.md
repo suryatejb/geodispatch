@@ -43,3 +43,31 @@ the fourth review's answers, as rule change 3 sets out.
   2,000 queries/s, end to end through the gateway. The other rows are unchanged.
 - The results and the README keep Phase 0's own targets beside its numbers, because those
   are the targets it was measured against.
+
+### #67, the end-to-end script's watchdog
+
+- The runs on #67's final commit, 398b499, ran at the same time on separate CPUs, as rule
+  change 5 allows. Each had a valid sleep check.
+  - The planted faults (`e2e_faults9.py`, 34 faults) ran on CPUs 0-7. All 12 unplanted
+    baselines passed, and 34 of 34 faults were caught, each in 3 of 3 runs (3071 s).
+  - The 400-run sweep ran on CPUs 12-15: 400 of 400 runs stopped their run when signalled
+    20 to 79 ms after the start, and none hung (471 s). Before the fix, on `main`, a sweep
+    of the same kind hung 5 of 400.
+- These are the runs that #67's notes say "are to run after this note is committed". They
+  are recorded here rather than in #67's notes, so that the commit they ran on is the one
+  that merges.
+- The verification review was given round 4's findings, the diff that answers them and
+  the facts above. It found all 8 items fixed and no new blocker. It could not see the
+  saved output of the sweep on 94258b2, which #67's notes cite. That output is saved
+  (400 of 400 stopped, with a valid sleep check). Its two new nits, the script's header
+  and two unwrapped lines of the notes, are in #72.
+- #67 merged as 1ecd2c8. `main`'s newer commits touched none of its files, so `main` was
+  not merged into the branch first (rule change 5).
+
+### #21, the failure test
+
+- `main` was merged into #21 (b1f84d3) for #67's fix: CI's e2e job runs the script that
+  #67 fixed. There were no conflicts.
+- Both of #21's fault sets run on b1f84d3, the commit that will merge, at the same time on
+  separate CPUs: `fail_faults12.py` (49 faults) on CPUs 4-11 and `faildiag_faults4.py` (35)
+  on CPUs 12-15.
