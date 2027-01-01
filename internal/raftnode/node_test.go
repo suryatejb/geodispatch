@@ -107,8 +107,8 @@ type cluster struct {
 	// noBatch is the replicas' NoBatch: set for every test when GEODISPATCH_TEST_BATCH
 	// is "off", so that the package's tests run in both modes.
 	noBatch bool
-	checked bool // checkMode has been called for the cluster's test
-	logf                       func(format string, args ...any) // the replicas' Logf; nil: t.Logf
+	checked bool                             // checkMode has been called for the cluster's test
+	logf    func(format string, args ...any) // the replicas' Logf; nil: t.Logf
 
 	started []*Node // every replica the cluster started, restarts too: reportStalls reads them
 	// reportf, if set, takes reportStalls's line in place of the test's log (for the test of

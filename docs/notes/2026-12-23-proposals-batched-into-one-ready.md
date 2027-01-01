@@ -119,3 +119,30 @@ proposal with the first one's command is caught by it.
   the replica's output if it happens again.
 - How much batching gains under load: that is the Phase 1 measurement, the next pull
   request.
+
+### After merging the failure test and `main` (2027-01-01)
+
+An AI tool made this merge, of the failure test's branch (#21) with `main` up to #57, and
+I have not reviewed it. It brought two changes to what this entry describes:
+
+- `main` fixed the same kills that hit no call in its own Porcupine check
+  ([its notes](2027-01-01-the-linearizability-run-waits-out-each-election.md), #59): the
+  load stays on after each kill for the longest election timeout and twice the worst
+stall, and after a
+  failed try a call goes to a random other replica, after a random pause. That replaced
+  this branch's fix, each call starting at its client's own replica: the two changed the
+  same lines, and #59's was reviewed on `main` with its own runs. So the two sections
+  above describe this branch before the merge, and what they say about the check's takes
+  (mostly of 1 or 2 proposals) is not known for the merged test (not yet measured). The
+  planted fault that sends each batched proposal with the first one's command is run
+  again on the merged commit. A kill of a replica that has already exited now fails the
+  test with its output through the failure test's `failedKill`.
+- The failure test logs dropped proposals, at most one line a second. Raft drops a
+  proposal message's entries all together, so each proposal of a dropped batch counts as
+  one dropped proposal in that line.
+
+Beside them, `geodispatch_server_info` now has a `batch` label, which the Phase 1
+summary checks against the mode each run asked for, and `main`'s tests in
+`internal/raftnode` that start a replica from a `Config` of their own (two election
+tests and the metrics tests) now run in the tests' mode too. This entry moved from the
+single engineering notes file to its own, as `main`'s notes now are.

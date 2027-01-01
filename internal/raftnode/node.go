@@ -82,8 +82,8 @@ type Config struct {
 	// proposed with it and share one: up to maxBatch in all, taken until their entries
 	// reach maxSizePerMsg bytes (so past it by at most the last one taken).
 	NoBatch bool
-	Logf                       func(format string, args ...any)
-	RaftLog                    *log.Logger // etcd Raft's own log; nil: discarded
+	Logf    func(format string, args ...any)
+	RaftLog *log.Logger // etcd Raft's own log; nil: discarded
 	// OnCommitted, if set, is told how long each proposal answered with a result took,
 	// from Propose's call to its result: the wait to be taken, Raft's commit (a quorum's
 	// log writes and syncs) and the apply here. A proposal that ends without a result
