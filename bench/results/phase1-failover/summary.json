@@ -1,0 +1,115 @@
+{
+  "runs": [
+    {
+      "run": 1,
+      "counts": true,
+      "problems": [],
+      "ElectionMs": 1474.158029,
+      "FirstAnsweredMs": 1514.92,
+      "UnavailableMs": 1518.894232,
+      "LongestGapMs": 1518.081003
+    },
+    {
+      "run": 2,
+      "counts": true,
+      "problems": [],
+      "ElectionMs": 1505.730141,
+      "FirstAnsweredMs": 1516.964109,
+      "UnavailableMs": 1516.997485,
+      "LongestGapMs": 1520.880965
+    },
+    {
+      "run": 3,
+      "counts": true,
+      "problems": [],
+      "ElectionMs": 1289.8474,
+      "FirstAnsweredMs": 1313.173489,
+      "UnavailableMs": 1319.236911,
+      "LongestGapMs": 1313.416557
+    },
+    {
+      "run": 4,
+      "counts": true,
+      "problems": [],
+      "ElectionMs": 1857.406866,
+      "FirstAnsweredMs": 1884.231461,
+      "UnavailableMs": 1886.133681,
+      "LongestGapMs": 1885.512937
+    },
+    {
+      "run": 5,
+      "counts": true,
+      "problems": [],
+      "ElectionMs": 1643.483455,
+      "FirstAnsweredMs": 1678.714168,
+      "UnavailableMs": 1678.747852,
+      "LongestGapMs": 1681.842971
+    },
+    {
+      "run": 6,
+      "counts": true,
+      "problems": [],
+      "ElectionMs": 1832.407305,
+      "FirstAnsweredMs": 1852.016313,
+      "UnavailableMs": 1853.709125,
+      "LongestGapMs": 1855.444637
+    },
+    {
+      "run": 7,
+      "counts": true,
+      "problems": [],
+      "ElectionMs": 1780.766148,
+      "FirstAnsweredMs": 1790.946186,
+      "UnavailableMs": 1790.980247,
+      "LongestGapMs": 1814.148624
+    },
+    {
+      "run": 8,
+      "counts": true,
+      "problems": [],
+      "ElectionMs": 1639.04861,
+      "FirstAnsweredMs": 1655.681934,
+      "UnavailableMs": 1656.746636,
+      "LongestGapMs": 1659.363838
+    },
+    {
+      "run": 9,
+      "counts": true,
+      "problems": [],
+      "ElectionMs": 1626.665372,
+      "FirstAnsweredMs": 1658.846264,
+      "UnavailableMs": 1661.958615,
+      "LongestGapMs": 1662.798536
+    },
+    {
+      "run": 10,
+      "counts": true,
+      "problems": [],
+      "ElectionMs": 1394.324334,
+      "FirstAnsweredMs": 1399.0863,
+      "UnavailableMs": 1407.628638,
+      "LongestGapMs": 1399.39285
+    }
+  ],
+  "target_ms": 2000.0,
+  "tick": "100ms",
+  "election_ticks": 10,
+  "commit": "708bc99a4376d6641a6676b52932fce75642d852",
+  "machine": "kernel 6.6.87.2-microsoft-standard-WSL2; 13th Gen Intel(R) Core(TM) i7-13620H; 6932 MiB memory; CPUs 0-7 of 16; go1.26.12 linux/amd64, GOFLAGS=",
+  "counted": 10,
+  "median": {
+    "ElectionMs": 1632.856991,
+    "FirstAnsweredMs": 1657.264099,
+    "UnavailableMs": 1659.3526255000002,
+    "LongestGapMs": 1661.081187
+  },
+  "max": {
+    "ElectionMs": 1857.406866,
+    "FirstAnsweredMs": 1884.231461,
+    "UnavailableMs": 1886.133681,
+    "LongestGapMs": 1885.512937
+  },
+  "drawn": 8,
+  "target_met": true,
+  "every_client_within_target": true
+}
