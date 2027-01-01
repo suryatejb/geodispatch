@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,35 @@ import (
 	"github.com/suryatejb/geodispatch/check/linear"
 	"github.com/suryatejb/geodispatch/internal/raftnode"
 )
+
+// afterEachKill is how long the load stays on after each kill in
+// TestContendedHistoryIsLinearizable, counted from the kill: the test replicas' longest
+// election timeout (twice their election ticks), after which a follower that heard nothing
+// from a killed leader has started an election, and twice the worst stall seen on CI
+// (worstStall) more. The timeout is counted in ticks, and a stalled replica counts its
+// ticks late, so in wall time the election can come later than the timeout; the margin
+// covers a stall as long as worstStall on the way, twice over. At a shorter wait, the last
+// kill, if of the leader, could end the run before the election, and the run would show no
+// failover; and an earlier one could be followed by the next kill just as the election
+// came, with every try just failed on the replica killed and in its pause (run b4 in the
+// notes).
+const afterEachKill = 2*testReplicaElectionTicks*testReplicaTick + 2*worstStall
+
+// maxPauseAfterFailure bounds the pause after a failed try in calls.do.
+const maxPauseAfterFailure = 110 * time.Millisecond
+
+// The kills leave time for an election, and the run still ends within a lease: every
+// assignment is made with a 30 s lease, which the model leaves out. The run is the 1.5 s
+// before the kills, the three kills' waits, and the last tries' 1 s deadline with the
+// pause after a failed one (under maxPauseAfterFailure).
+func TestTheKillsLeaveTimeForAnElection(t *testing.T) {
+	if longest := 2 * testReplicaElectionTicks * testReplicaTick; afterEachKill < longest+2*worstStall {
+		t.Fatalf("the load stays on for %v after each kill, under the test replicas' longest election timeout (%v) and twice the worst stall seen on CI (%v)", afterEachKill, longest, worstStall)
+	}
+	if run := 1500*time.Millisecond + 3*afterEachKill + time.Second + maxPauseAfterFailure; run >= 30*time.Second {
+		t.Fatalf("the kills and the last tries take %v, as long as a lease", run)
+	}
+}
 
 // Six clients compete for two vehicles on three replicas, as processes on 127.0.0.1,
 // while each replica in turn is killed (SIGKILL) and restarted. Every call is recorded,
@@ -71,22 +101,28 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	rec.mu.Lock()
 	rec.down, rec.changed = 0, 0 // a try before the replicas listen finds one down too: count from here
 	rec.mu.Unlock()
+	var kills []time.Time
 	for _, r := range rs {
+		killed := time.Now()
+		kills = append(kills, killed)
 		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
 			r.failedKill(t, err)
 		}
 		r.wait(t, 5*time.Second)
 		time.Sleep(time.Second)
 		r.start(t)
-		time.Sleep(1500 * time.Millisecond)
+		// Before the next kill, or the end of the run, a kill of the leader has to have
+		// led to an election, which comes only after a follower's election timeout.
+		time.Sleep(max(1500*time.Millisecond, afterEachKill-time.Since(killed)))
 	}
+	stopped := time.Now()
 	halt()
 	// Leases are not modelled: an expiry inside the run would show up as an illegal
 	// history. Every assignment of the run is made after began, with a 30 s lease.
-	if d := time.Since(began); d >= 30*time.Second {
-		t.Fatalf("the run took %v, as long as a lease: an expiry could be in it", d)
+	took := time.Since(began)
+	if took >= 30*time.Second {
+		t.Fatalf("the run took %v, as long as a lease: an expiry could be in it", took)
 	}
-
 	history := rec.all()
 	var assigned, conflicts, unknown, retried, stale int
 	for _, c := range history {
@@ -125,9 +161,10 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	checking := time.Now()
 	res, info := linear.Check(history, 20*time.Second) // a history that fails to settle in 20 s fails the test
-	t.Logf("%d calls: %d assignments, %d conflicts, %d with no result, %d answered as retries, %d completes refused for a stale token or a finished assignment; Porcupine: %s",
-		len(history), assigned, conflicts, unknown, retried, stale, res)
+	t.Logf("%d calls in %v: %d assignments, %d conflicts, %d with no result, %d answered as retries, %d completes refused for a stale token or a finished assignment; Porcupine: %s in %v",
+		len(history), took.Round(time.Millisecond), assigned, conflicts, unknown, retried, stale, res, time.Since(checking).Round(time.Millisecond))
 	if dir := os.Getenv("GEODISPATCH_LINEAR_OUT"); dir != "" {
 		if err := porcupine.VisualizePath(linear.Model, info, filepath.Join(dir, "history.html")); err != nil {
 			t.Error(err)
@@ -138,12 +175,24 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	if res == porcupine.Illegal {
 		t.Fatalf("the history is %s: not linearizable", res)
 	}
+	// After each kill the load stayed on for afterEachKill, until the next kill or the end
+	// of the load: long enough for an election, if the kill was of the leader.
+	for i, k := range kills {
+		next := stopped
+		if i+1 < len(kills) {
+			next = kills[i+1]
+		}
+		if d := next.Sub(k); d < afterEachKill {
+			t.Fatalf("the load stayed on for %v after kill %d, not the %v an election needs", d.Round(time.Millisecond), i+1, afterEachKill)
+		}
+	}
 	// The kills must have hit calls: some try must have found its replica down. (A try
 	// can fail without a kill too: a proposal the replica dropped is UNAVAILABLE as
 	// well, but its message is the replica's own.)
 	rec.mu.Lock()
 	down, changed := rec.down, rec.changed
 	rec.mu.Unlock()
+	t.Logf("%d tries found a replica down; %d saw the leader or the term change", down, changed)
 	if down == 0 {
 		t.Fatal("no try found a replica down: the kills hit no call")
 	}
@@ -199,7 +248,19 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 	r.mu.Lock()
 	i := r.pick[client]
 	r.mu.Unlock()
-	for ; time.Now().Before(deadline); i++ {
+	// After a failed try, the next goes to one of the other replicas at random. Stepping
+	// to the next one in turn herds the clients: the tries that fail together, at a kill
+	// or at their deadline, all move on together, so all six end up waiting on one
+	// replica, and a change of leader or term on another one meets no try (seen in the
+	// notes' runs). This and the random pause below make a miss less likely, not
+	// impossible: see the notes.
+	step := func() int {
+		if len(cs) < 2 {
+			return 1
+		}
+		return 1 + rand.IntN(len(cs)-1)
+	}
+	for ; time.Now().Before(deadline); i += step() {
 		select {
 		case <-stop:
 			return nil
@@ -248,7 +309,12 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 		if err == nil {
 			return res
 		}
-		time.Sleep(10 * time.Millisecond)
+		// A random pause, under maxPauseAfterFailure, so that tries that failed together,
+		// at a kill or at their deadline, do not start and end together from then on: in
+		// step, they can all be between tries, or all just past their deadline, when a
+		// change comes. Added after runs in which as few as 1 try saw a change (see the
+		// notes).
+		time.Sleep(10*time.Millisecond + rand.N(maxPauseAfterFailure-10*time.Millisecond))
 	}
 	return nil
 }
