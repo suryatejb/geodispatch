@@ -319,8 +319,8 @@ func TestATakeGoesToEachFollowerInOneAppend(t *testing.T) {
 }
 
 // A take that holds a proposal prepare refuses (its entry is over the limit) answers it
-// with ErrTooBig and leaves its entry out; every other proposal of the take is answered
-// with its own command's result. The first proposal waits in the held sync, and the
+// with ErrTooBig and leaves its entry out, and it is not left waiting; every other
+// proposal of the take is answered with its own command's result. The first proposal waits in the held sync, and the
 // others, the refused one among them, wait to be taken together once it is released.
 func TestATakeWithARefusedProposal(t *testing.T) {
 	const n, tooBig, limit = 16, 7, 256
@@ -359,6 +359,10 @@ func TestATakeWithARefusedProposal(t *testing.T) {
 		case i != tooBig && (errs[i] != nil || res[i].Code != assign.OK || res[i].Vehicle == nil || res[i].Vehicle.ID != want):
 			t.Errorf("%s: answered %v for vehicle %v, error %v", want, res[i].Code, res[i].Vehicle, errs[i])
 		}
+	}
+	// Each answered proposal has left the waiting ones, and the refused one never joined.
+	if s, _ := node.Status(); s.Waiting != 0 {
+		t.Errorf("%d proposals still waiting after every one was answered", s.Waiting)
 	}
 	mu.Lock()
 	defer mu.Unlock()
