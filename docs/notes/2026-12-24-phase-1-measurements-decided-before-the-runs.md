@@ -110,7 +110,10 @@ A run counts only if (`bench/summarize_phase1.py`, tested in
 - the replicas' data directories were on an ext4 disk;
 - the target led at both ends of the window (its `geodispatch_raft_is_leader` was 1 at
   the start and at the end), so its histograms are a leader's;
-- the server reported commit times.
+- the server reported commit times;
+- the memory figure `bench/phase1.sh` checked before the run came from the machine
+  (`/proc/meminfo`), not from the tests' hook (`runN.memory`). This rule was added on
+  2027-01-01, before any measurement ([its notes](2027-01-01-the-phase-1-runner-records-where-its-memory-figure-came-from.md)).
 
 A setting is reported only if all three of its runs count. No setting is reported if the
 runs come from more than one commit, or from more than one machine set-up (the kernel,
@@ -138,7 +141,15 @@ set-up: their numbers can't be read together, and the summary says why it does n
 them; `summary.json` then leaves them out too, marking each setting's as left out. The
 figures of runs that did not count stay in the problems, each then labelled with the
 commit and machine set-up it was measured on. A setting not reported because the runs come from more than one commit or machine
-set-up says so, in its row and where the highest rate stops.
+set-up says so, in its row and where the highest rate stops. Beside the committed
+results, `attempts.md` lists, one line per commit, every attempt recorded in the
+evidence folder the call used, in the order they started, with how many of its runs
+count and the target's verdict, and marks the one reported. It and the summary say which
+folder that was: the default one, or one set by `PHASE1_EVIDENCE`, for the script's
+tests, whose runs are not a measurement. The measurements use the default folder, and
+their list and summary must say so (added with the memory rule). An attempt's runs share
+one Go set-up (as far as the recorded settings show), which the summary records (added
+with it too); a change made during a run and undone before its end is not seen.
 
 ## What is reported
 

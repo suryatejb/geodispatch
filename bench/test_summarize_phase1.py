@@ -151,7 +151,7 @@ class RunChecks(unittest.TestCase):
 class Summary(unittest.TestCase):
     maxDiff = None
 
-    def write(self, folder, runs, statuses=None):
+    def write(self, folder, runs, statuses=None, memories=None):
         for (setting, n), d in runs.items():
             os.makedirs(os.path.join(folder, setting), exist_ok=True)
             with open(os.path.join(folder, setting, f"run{n}.json"), "w", encoding="utf-8") as f:
@@ -160,6 +160,10 @@ class Summary(unittest.TestCase):
             if status is not None:
                 with open(os.path.join(folder, setting, f"run{n}.status"), "w", encoding="utf-8") as f:
                     f.write(status + "\n")
+            memory = (memories or {}).get((setting, n), "MemAvailable 6000 MiB before the run, from /proc/meminfo")
+            if memory is not None:
+                with open(os.path.join(folder, setting, f"run{n}.memory"), "w", encoding="utf-8") as f:
+                    f.write(memory + "\n")
 
     def all_runs(self, **kw):
         return {(s, n): run(s, n, **kw) for s in p1.settings() for n in range(1, p1.RUNS + 1)}
@@ -532,6 +536,61 @@ class Summary(unittest.TestCase):
     def test_the_latency_limit_is_the_proposed_500_ms(self):
         # Provisional, proposed in the notes; a change to it is a change to the notes too.
         self.assertEqual(p1.LATENCY_P99_LIMIT_MS, 500)
+
+    def test_a_run_whose_memory_figure_is_not_the_machine_s_does_not_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write(tmp, self.all_runs(), memories={
+                ("batch-on-500", 1): "MemAvailable 8000 MiB before the run, from PHASE1_MEMINFO (a test)",
+                ("batch-off-250", 2): None})
+            s = p1.summarize(tmp)
+            self.assertIn("batch-on-500 run 1: the memory figure before the run is not from /proc/meminfo: "
+                          "MemAvailable 8000 MiB before the run, from PHASE1_MEMINFO (a test)", [p.split("; ")[0] for p in s["problems"]])
+            self.assertIn("batch-off-250 run 2: the memory figure before the run is not from /proc/meminfo: not recorded",
+                          [p.split("; ")[0] for p in s["problems"]])
+            self.assertFalse(s["settings"]["batch-on-500"]["reported"])
+            self.assertIsNone(s["target"])
+            self.assertEqual(p1.main(["summarize_phase1.py", "--check", os.path.join(tmp, "batch-on-500", "run1.json"), "batch-on-500"]), 1)
+            self.assertEqual(p1.main(["summarize_phase1.py", "--check", os.path.join(tmp, "batch-on-500", "run2.json"), "batch-on-500"]), 0)
+
+    def test_every_attempt_is_listed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, started, change in (("bbbbbbbbbbbb", "2027-01-02T10:00:00Z", None),
+                                          ("aaaaaaaaaaaa", "2027-01-03T10:00:00Z", ("batch-on-500", 3))):
+                runs = self.all_runs()
+                if change:
+                    runs[change] = run(*change, ok_per_sec=490)
+                self.write(os.path.join(tmp, name), runs)
+                with open(os.path.join(tmp, name, "attempt-started"), "w", encoding="utf-8") as f:
+                    f.write(started + "\n")
+            runs = self.all_runs()
+            del runs[("batch-on-500", 1)]
+            self.write(os.path.join(tmp, "cccccccccccc"), runs)  # no start recorded; one run missing
+            rows = [x for x in p1.attempts(tmp, "aaaaaaaaaaaa").splitlines() if x.startswith("| ") and "Commit" not in x]
+        self.assertEqual(rows, ["| cccccccccccc | unknown | 23 of 24 | not reported |",
+                                "| bbbbbbbbbbbb | 2027-01-02T10:00:00Z | 24 of 24 | met |",
+                                "| aaaaaaaaaaaa (reported here) | 2027-01-03T10:00:00Z | 24 of 24 | not met |"])
+
+    def test_the_summary_says_which_evidence_folder_and_go_set_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write(tmp, self.all_runs())
+            self.assertIn("Evidence folder: not recorded", p1.markdown(p1.summarize(tmp)))
+            for name, text in (("evidence-folder", "PHASE1_EVIDENCE\n"), ("go-setup", "go version go0.0 fake/amd64; x\n")):
+                with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            md = p1.markdown(p1.summarize(tmp))
+            self.assertIn("Evidence folder: one set by PHASE1_EVIDENCE, for the script's tests: these runs are not a measurement", md)
+            self.assertIn("Go: go version go0.0 fake/amd64; x", md)
+            with open(os.path.join(tmp, "evidence-folder"), "w", encoding="utf-8") as f:
+                f.write("default\n")
+            self.assertIn("Evidence folder: the default one", p1.markdown(p1.summarize(tmp)))
+
+    def test_the_attempts_say_which_folder_they_cover(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn("recorded in the default evidence folder", p1.attempts(tmp, "aaaaaaaaaaaa", "default"))
+            other = p1.attempts(tmp, "aaaaaaaaaaaa", "PHASE1_EVIDENCE")
+            self.assertIn("set by PHASE1_EVIDENCE", other)
+            self.assertIn("attempts recorded in any other folder are not listed", other)
+            self.assertIn("is not known", p1.attempts(tmp, "aaaaaaaaaaaa"))
 
     def test_the_target_is_not_reported_without_its_setting(self):
         with tempfile.TemporaryDirectory() as tmp:
