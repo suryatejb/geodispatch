@@ -37,15 +37,18 @@ import (
 // notes).
 const afterEachKill = 2*testReplicaElectionTicks*testReplicaTick + 2*worstStall
 
+// maxPauseAfterFailure bounds the pause after a failed try in calls.do.
+const maxPauseAfterFailure = 110 * time.Millisecond
+
 // The kills leave time for an election, and the run still ends within a lease: every
 // assignment is made with a 30 s lease, which the model leaves out. The run is the 1.5 s
 // before the kills, the three kills' waits, and the last tries' 1 s deadline with the
-// pause of up to 110 ms after a failed one.
+// pause after a failed one (under maxPauseAfterFailure).
 func TestTheKillsLeaveTimeForAnElection(t *testing.T) {
 	if longest := 2 * testReplicaElectionTicks * testReplicaTick; afterEachKill < longest+2*worstStall {
 		t.Fatalf("the load stays on for %v after each kill, under the test replicas' longest election timeout (%v) and twice the worst stall seen on CI (%v)", afterEachKill, longest, worstStall)
 	}
-	if run := 1500*time.Millisecond + 3*afterEachKill + time.Second + 110*time.Millisecond; run >= 30*time.Second {
+	if run := 1500*time.Millisecond + 3*afterEachKill + time.Second + maxPauseAfterFailure; run >= 30*time.Second {
 		t.Fatalf("the kills and the last tries take %v, as long as a lease", run)
 	}
 }
@@ -306,11 +309,12 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 		if err == nil {
 			return res
 		}
-		// A random pause, so that tries that failed together, at a kill or at their
-		// deadline, do not start and end together from then on: in step, they can all be
-		// between tries, or all just past their deadline, when a change comes (seen in the
-		// notes' runs).
-		time.Sleep(10*time.Millisecond + rand.N(100*time.Millisecond))
+		// A random pause, under maxPauseAfterFailure, so that tries that failed together,
+		// at a kill or at their deadline, do not start and end together from then on: in
+		// step, they can all be between tries, or all just past their deadline, when a
+		// change comes. Added after runs in which as few as 1 try saw a change (see the
+		// notes).
+		time.Sleep(10*time.Millisecond + rand.N(maxPauseAfterFailure-10*time.Millisecond))
 	}
 	return nil
 }
