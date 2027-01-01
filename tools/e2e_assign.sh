@@ -58,7 +58,7 @@ status=0
 # setsid: the run script leads a new session, whose id it writes down first.
 GEODISPATCH_EVIDENCE="$out" REPLICA_CPUS="${E2E_REPLICA_CPUS:-0-1 2-3 0-1}" LOADGEN_CPUS="${E2E_LOADGEN_CPUS:-2-3}" \
   SERVER_FLAGS="-tick 40ms -election-ticks 50" \
-  setsid bash -c 'ps -o sid= -p $$ > "$0"; exec "$@"' "$ctl/sid" \
+  setsid bash -c "ps -o sid= -p \$\$ > \"\$0\"; exec \"\$@\"" "$ctl/sid" \
   bash "${E2E_ASSIGNTEST:-tools/assigntest.sh}" e2e -duration 15s -warmup 5s -rate 50 -vehicles 200 \
   -max-in-flight 64 -arrivals even -seed 1 &
 run=$!
@@ -72,7 +72,7 @@ fi
 stop_session
 if [ -n "${E2E_KEEP:-}" ]; then
   mkdir -p "$E2E_KEEP"
-  cp -r "$out"/. "$E2E_KEEP"/
+  cp -R "$out"/. "$E2E_KEEP"/
 fi
 results=("$out"/*.json)
 if [ ! -e "${results[0]}" ]; then
