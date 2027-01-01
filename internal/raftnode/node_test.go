@@ -234,8 +234,9 @@ func batchOff() bool {
 
 func (c *cluster) start(id uint64, isNew bool) error {
 	if !c.checked {
-		c.checked = true
-		checkMode(c.t)
+		// checkMode must be registered before the replicas' Stop (see newClusterOn): here
+		// it would run before Stop, and miss the takes of the last moments.
+		c.t.Fatal("the cluster's mode was not checked before its replicas were started")
 	}
 	n, err := Start(c.config(id, isNew))
 	if err != nil {

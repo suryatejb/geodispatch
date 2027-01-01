@@ -43,10 +43,15 @@ saying which mode its Config gave it.
   testing it).
 - `TestAFollowerForwardsATakeWithinTheTransportsBound`, in a group of three: 8 proposals
   of 0.4 MiB each wait together at a follower whose log sync is held. Every proposal
-  message any replica sends must hold at most 1 MiB of entries, or a single entry, and be
-  no larger than the transport's bound (`MaxMessage`), and the follower must forward at
-  least one of more than one entry. On the code before this was fixed, the test fails: a
-  message of 3 entries, 1,258,680 bytes of data.
+  message any replica sends must hold at most 1 MiB of entries, or a single entry, and
+  the follower must forward at least one of more than one entry, and make a take of
+  three or more, the size at which a take passes 1 MiB (so that it can't pass without
+  reaching the split). On the code before this was fixed, the test fails: a message of
+  3 entries, 1,258,680 bytes of data. That such a message fits the transport's bound
+  (`MaxMessage`) is not tested: it follows from `MaxMessage`, the larger of the entry
+  limit and 1 MiB, plus 1 MiB for the messages' own encoding. The test also checks each
+  message's encoded size against it, but with entries this small that check can't fail,
+  and the in-memory network used in tests enforces no limit.
 - `TestATakeWithARefusedProposal`: 15 proposals wait together, one of them over the
   entry limit (lowered for the test). That one is answered `ErrTooBig` and is not left
   waiting; every other is answered with its own vehicle; the take must hold all 15.
@@ -74,7 +79,7 @@ saying which mode its Config gave it.
   of those two steps first checks that its mode is set. The long tests (the `long` tag)
   start no replicas.
 - Planted faults, each run three times from a clean clone, each run having to fail
-  with the fault's message. There are 20:
+  with the fault's message. There are 21:
   - the drain removed; `NoBatch` ignored;
   - each batched proposal sent with the first one's command (caught by the batching
     test, and by the Porcupine check, as a history that is not linearizable);
@@ -88,12 +93,15 @@ saying which mode its Config gave it.
     dropped take counted once; `main`'s metrics tests started outside the tests' mode;
   - a take's message not split at 1 MiB; the split losing the part before it; a dropped
     take left unanswered; waiting proposals keyed by the take's last sequence number; a
-    refused proposal kept in its take.
+    refused proposal kept in its take; takes of at most two (caught by the follower
+    test's check that a take reached the split).
 
   The AI tool ran the first 11 on 258188d (all caught; evidence
-  `2026-12-23/proofs-batch2`), and the first 15 on f8b358c as a trial (all caught). The
-  run for the merge gate, of all 20 on the commit that merges, is in the pull request's
-  description.
+  `2026-12-23/proofs-batch2`), the first 15 on f8b358c as a trial (all caught), and the
+  6 added after the last full review on 5cfc0ad as a trial (all caught,
+  `trial-batch5-20270101T1401Z`). The run for the merge gate, of all 21, is made on the
+  commit that merges, after this entry's last change, so it is recorded in the pull
+  request's description, not here.
 
 ### The Porcupine check's kills that hit no call
 
@@ -139,11 +147,14 @@ fault that sends each batched proposal with the first one's command was caught b
   with both passing in both modes. Since the failure test (#21) reached `main` and was
   merged in here, CI's race job runs `cmd/assignd`, with both tests, in each mode, on
   every commit; it passed in both on the merge commit 8c300eb (run 53144051197), and the
-  pull request's description gives the run on the commit that merges. Repeated runs of
-  the failure test, the Porcupine check and `TestThreeReplicas` in both modes on that
-  commit, made by the AI tool, are in the description with their counts.
+  pull request's description gives the run on the commit that merges. The AI tool also
+  ran `TestThreeReplicas` and the Porcupine check (`TestContendedHistoryIsLinearizable`)
+  10 times each in each mode on e96843f: 40 of 40 passed, and no replica exited on its
+  own (`batch-repeat-e96843f-20270101T1403Z`). The failure test was not repeated; it
+  runs once in each mode in each CI run.
 - Why a replica exited on its own, 1.8 s into one run of the Porcupine check with
-  batching off (`lin-kills-after-258188d`): not found; see the end of this entry.
+  batching off (`lin-kills-after-258188d`): not found, and open as
+  [#76](https://github.com/suryatejb/geodispatch/issues/76); see the end of this entry.
 - How much batching gains under load: that is the Phase 1 measurement, the next pull
   request.
 
@@ -162,7 +173,7 @@ I have not reviewed it. It brought two changes to what this entry describes:
   say about the check's takes (mostly of 1 or 2 proposals) is not known for the merged
   test (not yet measured). The AI tool ran the planted fault that sends each batched
   proposal with the first one's command against the merged Porcupine check too: the
-  trial on f8b358c caught it, and the gate's run on the commit that merges includes it.
+  trial on f8b358c caught it, and it is one of the 21 the gate runs.
   A kill of a replica that has already exited now fails the test with its output
   through the failure test's `failedKill`.
 - The failure test logs dropped proposals, at most one line a second. Raft drops a
@@ -175,7 +186,8 @@ summary checks against the mode each run asked for, and `main`'s tests in
 tests and the metrics tests) now run in the tests' mode too. This entry moved from the
 single engineering notes file to its own, as `main`'s notes now are.
 
-The replica that exited on its own (the second item under "Not yet checked"), and the
+The replica that exited on its own (the second item under "Checked since, and not yet
+checked"), and the
 same failure in CI's race job on this branch (`TestThreeReplicas`, "os: process already
 finished"), were most likely the tests' port choice: a replica's port, taken from the
 ephemeral range, could be taken by an outgoing connection before the replica bound it.

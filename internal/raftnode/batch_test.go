@@ -320,8 +320,9 @@ func TestATakeGoesToEachFollowerInOneAppend(t *testing.T) {
 
 // A take that holds a proposal prepare refuses (its entry is over the limit) answers it
 // with ErrTooBig and leaves its entry out, and it is not left waiting; every other
-// proposal of the take is answered with its own command's result. The first proposal waits in the held sync, and the
-// others, the refused one among them, wait to be taken together once it is released.
+// proposal of the take is answered with its own command's result. The first proposal
+// waits in the held sync, and the others, the refused one among them, wait to be taken
+// together once it is released.
 func TestATakeWithARefusedProposal(t *testing.T) {
 	const n, tooBig, limit = 16, 7, 256
 	node, fs := oneReplica(t, false)
@@ -405,7 +406,11 @@ func (p propSizes) Send(msgs []*pb.Message) {
 // a single entry, as Raft's own append messages do, for the transport to carry it
 // (MaxMessage). Here proposals of 0.4 of maxSizePerMsg each wait together at a follower
 // whose log sync is held: a take of three reaches maxSizePerMsg, and its third goes in a
-// message of its own. Batching is on whatever the tests' mode: the test needs takes.
+// message of its own. Batching is on whatever the tests' mode: the test needs takes. It
+// fails unless some take held three or more, so that it can't pass without a split. The
+// check against MaxMessage can't fail with entries this small, and the in-memory network
+// enforces no limit: that a message within maxSizePerMsg of data, or of one entry, fits
+// MaxMessage follows from MaxMessage's definition, not from this test.
 func TestAFollowerForwardsATakeWithinTheTransportsBound(t *testing.T) {
 	const n = 8
 	var mu sync.Mutex
@@ -428,6 +433,9 @@ func TestAFollowerForwardsATakeWithinTheTransportsBound(t *testing.T) {
 	}
 	c.propose(lead, update("first"))
 	c.settle(1)
+	// From here only the follower proposes, so every take reported is the follower's.
+	largestTake := 0
+	watchTakes(t, func(_ bool, taken int) { mu.Lock(); largestTake = max(largestTake, taken); mu.Unlock() })
 	// The vehicle IDs are too long to be registered: each is refused once applied.
 	big := func(i int) string { return fmt.Sprintf("v%d-%s", i, strings.Repeat("x", 2*maxSizePerMsg/5)) }
 	_, _ = whileHeld(t, c.nodes[follower], fss[follower], updates(n, big))
@@ -448,9 +456,13 @@ func TestAFollowerForwardsATakeWithinTheTransportsBound(t *testing.T) {
 			largest = max(largest, m.entries)
 		}
 	}
-	t.Logf("%d proposal messages sent; the follower forwarded %d of more than one entry, the largest of %d", len(seen), forwarded, largest)
+	t.Logf("%d proposal messages sent; the follower forwarded %d of more than one entry, the largest of %d; its largest take held %d",
+		len(seen), forwarded, largest, largestTake)
 	if forwarded == 0 {
 		t.Fatalf("the follower forwarded no proposal message of more than one entry: the test did not reach a take")
+	}
+	if largestTake < 3 {
+		t.Fatalf("the follower's largest take held %d proposals: a take needs three to pass maxSizePerMsg, so the test did not reach the split", largestTake)
 	}
 }
 
