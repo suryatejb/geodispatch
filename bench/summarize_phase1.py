@@ -3,7 +3,7 @@
     python3 bench/summarize_phase1.py --settings        # one line per setting: name, then assignd flags | assignload flags
     python3 bench/summarize_phase1.py --placement       # the replicas' CPU lists, then the generator's
     python3 bench/summarize_phase1.py --check <runN.json> <setting>
-    python3 bench/summarize_phase1.py --attempts <root> [<reported>]  # every whole call's attempt, as Markdown
+    python3 bench/summarize_phase1.py --attempts <root> [<reported> [<folder>]]  # every whole call's attempt
     python3 bench/summarize_phase1.py [results dir]     # writes summary.md and summary.json there
 
 The rules were written down before the runs, in
@@ -502,14 +502,27 @@ def markdown(s):
     return "\n".join(lines)
 
 
-def attempts(root, reported=""):
+FOLDERS = {
+    "default": "These are the attempts recorded in the default evidence folder (from WSL, the "
+               "Windows user's local application data).",
+    "PHASE1_EVIDENCE": "These are the attempts recorded in a folder set by PHASE1_EVIDENCE (the "
+                       "script's tests, or a call outside WSL): attempts recorded in the default "
+                       "evidence folder, or anywhere else, are not listed.",
+}
+
+
+def attempts(root, reported="", folder=""):
     """Every whole call's attempt under <root> (one folder per commit, as bench/phase1.sh
     keeps them), in the order they started, with how many of its runs count and the
-    target's verdict, as Markdown; the one named <reported> is marked."""
+    target's verdict, as Markdown; the one named <reported> is marked, and <folder>
+    (default or PHASE1_EVIDENCE) says which evidence folder <root> is in: attempts
+    recorded in another are not listed."""
     total = RUNS * len(settings())
     lines = ["# Every attempt at the Phase 1 measurements", "",
              "One line per commit a whole call ran at, in the order the attempts started; "
-             "the measurements reported are the ones in this folder, marked.", "",
+             "the measurements reported are the ones in this folder, marked. "
+             + FOLDERS.get(folder, "Which evidence folder they were recorded in is not known: attempts "
+                                   "recorded in any other are not listed."), "",
              "| Commit | Started (UTC) | Runs that count | Target |", "|---|---|---|---|"]
     rows = []
     for name in os.listdir(root):
@@ -543,8 +556,8 @@ def main(argv):
         print(" ".join(REPLICA_CPUS))
         print(LOADGEN_CPUS)
         return 0
-    if argv[1:2] == ["--attempts"] and len(argv) in (3, 4):
-        sys.stdout.write(attempts(argv[2], argv[3] if len(argv) == 4 else ""))
+    if argv[1:2] == ["--attempts"] and len(argv) in (3, 4, 5):
+        sys.stdout.write(attempts(*argv[2:]))
         return 0
     if argv[1:2] == ["--check"]:
         path, setting = argv[2], argv[3]

@@ -570,6 +570,14 @@ class Summary(unittest.TestCase):
                                 "| bbbbbbbbbbbb | 2027-01-02T10:00:00Z | 24 of 24 | met |",
                                 "| aaaaaaaaaaaa (reported here) | 2027-01-03T10:00:00Z | 24 of 24 | not met |"])
 
+    def test_the_attempts_say_which_folder_they_cover(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn("recorded in the default evidence folder", p1.attempts(tmp, "aaaaaaaaaaaa", "default"))
+            other = p1.attempts(tmp, "aaaaaaaaaaaa", "PHASE1_EVIDENCE")
+            self.assertIn("set by PHASE1_EVIDENCE", other)
+            self.assertIn("anywhere else, are not listed", other)
+            self.assertIn("is not known", p1.attempts(tmp, "aaaaaaaaaaaa"))
+
     def test_the_target_is_not_reported_without_its_setting(self):
         with tempfile.TemporaryDirectory() as tmp:
             runs = self.all_runs()

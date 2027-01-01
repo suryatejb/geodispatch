@@ -23,10 +23,19 @@ cat > tools/assigntest.sh <<'FAKE'
 # Fake: records the flags and placement it was given as cmd/assignload and assignd would,
 # at once. FAKE_* pick, by setting-name prefix, a run that leaves no result, an invalid
 # one, one whose script fails after its result, one built from another commit, and one
-# that leaves a stray file in the tree, and one that commits in it; FAKE_KILL_RUNNER kills
-# bench/phase1.sh itself.
+# that leaves a stray file in the tree, and one that commits in it, one that says it ran
+# on another machine, and one that sleeps (its PID in FAKE_PIDFILE); FAKE_KILL_RUNNER
+# kills bench/phase1.sh itself.
 if [ -n "${FAKE_KILL_RUNNER:-}" ] && [[ "$1" == "phase1-$FAKE_KILL_RUNNER-"* ]]; then
   kill -9 "$PPID"
+  exit 1
+fi
+if [ -n "${FAKE_SLEEP:-}" ] && [[ "$1" == "phase1-$FAKE_SLEEP-"* ]]; then
+  echo $$ > "$FAKE_PIDFILE"
+  exec sleep 60
+fi
+if [ "${GOWORK:-}" != off ]; then
+  echo "fake assigntest.sh: GOWORK is '${GOWORK:-}', not off" >&2
   exit 1
 fi
 if [ -n "${ASSIGNTEST_BIN_DIR:-}" ]; then
@@ -52,13 +61,14 @@ if picked("FAKE_COMMIT_DURING"):
 if picked("FAKE_OTHER_COMMIT"):
     c = "f" * 40
 valid = not picked("FAKE_INVALID")
+machine = "fake2" if picked("FAKE_MACHINE") else "fake"
 cpus = os.environ.get("REPLICA_CPUS", "unset").split()
 d = {"valid": valid, "invalid_because": [] if valid else ["planted"], "git_commit": c,
      "cpu_affinity": os.environ.get("LOADGEN_CPUS", "unset"),
      "config": {"assign_rate_per_sec": rate, "duration": v["-duration"], "warmup": v["-warmup"],
                 "vehicles": int(v["-vehicles"]), "max_in_flight": int(v["-max-in-flight"]),
                 "arrivals": v["-arrivals"], "seed": int(v["-seed"]),
-                "note": "fake replicas; replica data directories on ext4 (findmnt); fake; leader: replica 1; extra"},
+                "note": "fake replicas; replica data directories on ext4 (findmnt); " + machine + "; leader: replica 1; extra"},
      "server": {"info": {"server": "assignd", "git_commit": c, "faults": "none (built without faultinject)",
                          "batch": sflags[0].split("=")[1], "tick": "100ms", "election_ticks": "10",
                          "expire_every": "1s", "snapshot_every": "0", "keep_entries": "0",
@@ -120,6 +130,7 @@ s=$(run whole)
   [ "$(find bench/results/phase1 -name 'run*.status' | wc -l)" = 24 ] && ! grep -rqF "$work" bench/results/phase1 &&
   [ "$(sed 's/.*, from //' bench/results/phase1/*/run*.memory | sort | uniq -c | sed 's/^ *//')" = "24 /proc/meminfo" ] &&
   grep -q "^| ${fake:0:12} (reported here) | [0-9T:Z-]* | 24 of 24 | met |$" bench/results/phase1/attempts.md &&
+  grep -q 'recorded in a folder set by PHASE1_EVIDENCE' bench/results/phase1/attempts.md &&
   python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if not s["problems"] and s["target"] is True and s["highest_rate"] == {"on": 2000, "off": 2000} else 1)' bench/results/phase1/summary.json &&
   [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | head -8 | sort -u)" = " run 1 (" ] &&
   [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | sed -n '9,16p' | sort -u)" = " run 2 (" ]
@@ -292,6 +303,51 @@ s=$(run settings)
 [ "$s" = 1 ] && grep -q 'expected 8 settings, got 10' "$work/settings.txt" && [ "$(ran settings)" = 0 ]
 verdict "settings other than the eight expected are refused" $? settings
 git reset -q --hard "$fake" && git update-ref refs/remotes/origin/main "$fake" && git clean -qfd bench/results
+
+ev="$work/ev-goenv"
+# A Go variable that changes a build or a run, set in the shell: refused.
+s=$(GOGC=off run goenv batch-on-250) && s2=$(GOWORK="$work/go.work" run goenv-work batch-on-250)
+[ "$s" = 1 ] && grep -q 'GOGC is set; a measurement builds and runs without it' "$work/goenv.txt" && [ "$(ran goenv)" = 0 ] &&
+  [ "$s2" = 1 ] && grep -q 'GOWORK is set' "$work/goenv-work.txt" && [ ! -e "$ev/phase1-trials" ]
+verdict "a Go variable that changes the build or the run is refused" $? goenv
+
+ev="$work/ev-untracked"
+# An untracked file hidden from a plain git status (status.showUntrackedFiles=no) still
+# makes the tree not clean: a Go build would be marked modified.
+git config status.showUntrackedFiles no && touch cmd/assignd/stray_test.go
+s=$(run untracked batch-on-250)
+rm -f cmd/assignd/stray_test.go && git config --unset status.showUntrackedFiles
+[ "$s" = 1 ] && grep -q 'the tree is not clean' "$work/untracked.txt" && [ "$(ran untracked)" = 0 ]
+verdict "an untracked file is seen even when git status is set to hide it" $? untracked
+
+ev="$work/ev-signal"
+# A signal to the runner during a run (the fake sleeps 60 s) stops that run at once, and
+# no later run starts; the run stays recorded as cut off.
+rm -f "$work/fake.pid"
+PHASE1_EVIDENCE=$ev FAKE_SLEEP=batch-on-500 FAKE_PIDFILE="$work/fake.pid" bash bench/phase1.sh batch-on > "$work/signal.txt" 2>&1 &
+runner=$!
+for _ in $(seq 200); do [ -s "$work/fake.pid" ] && break; sleep 0.1; done
+t0=$SECONDS
+kill -TERM "$runner"; wait "$runner"; s=$?
+[ "$s" = 130 ] && [ $((SECONDS - t0)) -lt 30 ] && [ -s "$work/fake.pid" ] && ! kill -0 "$(cat "$work/fake.pid")" 2> /dev/null &&
+  grep -q 'stopped by a signal; the run in progress does not count' "$work/signal.txt" && [ "$(ran signal)" = 2 ] &&
+  [ "$(cat "$ev"/phase1-trials/*/batch-on-500/run1.status)" = "started; did not finish" ] && [ ! -e "$(echo "$ev"/phase1-trials/*)/batch-on-1000" ]
+verdict "a signal to the runner stops the run in progress and every later one" $? signal
+
+ev="$work/ev-machine"
+# Every run counts on its own, but one says it ran on another machine: the summary finds a
+# problem, and the whole call says so and fails.
+s=$(FAKE_MACHINE=batch-off-2000 run machine)
+[ "$s" = 1 ] && [ "$(ran machine)" = 24 ] && ! grep -q 'did not count' "$work/machine.txt" &&
+  grep -q 'every run counts, but the summary finds a problem' "$work/machine.txt"
+verdict "runs that count on their own, but not together, fail a whole call" $? machine
+git checkout -q -- . && git clean -qfd bench/results
+
+ev="../ev-relative"
+# A relative evidence folder is taken from the repository's root.
+s=$(run relative batch-on-250)
+[ "$s" = 0 ] && [ "$(ran relative)" = 3 ] && [ -d "$work/ev-relative/phase1-trials" ]
+verdict "a relative evidence folder is where the script was called from" $? relative
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"

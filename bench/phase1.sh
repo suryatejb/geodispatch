@@ -25,9 +25,13 @@
 # slow drift of the machine spreads over all settings alike. Measurements come only from
 # main: the script refuses a HEAD that origin/main does not contain (fetch first if main
 # moved), and holds a lock so that no second call runs beside it. Before each run, it
-# stops if the tree is not clean or HEAD moved, or if less than 3 GB of memory is
-# available, and it logs the load average; after it, it stops if the result was built
-# from another commit. Nothing it writes names a local path. Only 127.0.0.1 is used.
+# stops if the tree is not clean (untracked files included) or HEAD moved, or if less than
+# 3 GB of memory is available, and it logs the load average; after it, it stops if the
+# result was built from another commit. It refuses the Go variables that change a build or
+# a run (GOWORK, GOEXPERIMENT, CGO_ENABLED, GODEBUG, GOMAXPROCS, GOGC, GOMEMLIMIT), and
+# the runs build with GOWORK=off. A signal to it (INT, TERM or HUP) stops the run in
+# progress and every run after it. A whole call fails if its runs count but the summary
+# finds a problem. Nothing it writes names a local path. Only 127.0.0.1 is used.
 set -euo pipefail
 shopt -s nullglob
 
@@ -35,7 +39,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 # Go marks a build from a tree with any uncommitted or untracked file; a result must
 # name the clean commit it came from.
-clean() { [ -z "$(git status --porcelain)" ]; }
+clean() { [ -z "$(git status --porcelain --untracked-files=all)" ]; }
 head="$(git rev-parse HEAD)"
 if ! clean; then
   echo "phase1.sh: the tree is not clean (commit or remove what git status shows)" >&2
@@ -53,13 +57,24 @@ if [ -z "${PHASE1_EVIDENCE:-}" ] && [ -n "${PHASE1_MEMINFO:-}" ]; then
   echo "phase1.sh: PHASE1_MEMINFO is for the script's tests, with PHASE1_EVIDENCE; unset it" >&2
   exit 1
 fi
+for v in GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT; do
+  if [ -n "${!v:-}" ]; then
+    echo "phase1.sh: $v is set; a measurement builds and runs without it (unset $v)" >&2
+    exit 1
+  fi
+done
+# A call with PHASE1_EVIDENCE (the tests, or one outside WSL) says so in its list of
+# attempts, which covers only the folder it used.
 if [ -n "${PHASE1_EVIDENCE:-}" ]; then
   base="$PHASE1_EVIDENCE"
+  folder=PHASE1_EVIDENCE
 else
+  folder=default
   windows="$(cmd.exe /c 'echo %LOCALAPPDATA%' 2>/dev/null | tr -d '\r' || true)"
   [ -n "$windows" ] || { echo "phase1.sh: not in WSL; set PHASE1_EVIDENCE to the evidence folder" >&2; exit 1; }
   base="$(wslpath "$windows")/geodispatch/evidence"
 fi
+base="$(realpath -m "$base")"
 meminfo="${PHASE1_MEMINFO:-/proc/meminfo}"
 evidence="$base/$(date -u +%F)/phase1-$(date -u +%Y%m%dT%H%M%SZ)"
 if [ $# = 0 ]; then
@@ -77,6 +92,19 @@ if ! flock -n 9; then
   echo "phase1.sh: another call is running; stopping" >&2
   exit 1
 fi
+# A signal stops the run in progress (tools/assigntest.sh stops its processes as it
+# exits) and ends the script, so no later run starts.
+child=""
+stop() {
+  trap - INT TERM HUP
+  if [ -n "$child" ]; then
+    kill -TERM "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+  fi
+  echo "phase1.sh: stopped by a signal; the run in progress does not count" >&2
+  exit 130
+}
+trap stop INT TERM HUP
 only=("$@")
 wanted() {
   [ ${#only[@]} = 0 ] && return 0
@@ -131,9 +159,13 @@ for run in $(seq "$runs"); do
     echo "MemAvailable $avail MiB before the run, from $from" > "$results/$name/run$run.memory"
     status=0
     # shellcheck disable=SC2086 # the flags are lists of words
-    env -u ASSIGNTEST_BIN_DIR GEODISPATCH_EVIDENCE="$evidence" SERVER_FLAGS="$server_flags" \
+    # In the background, so that a signal to the script is handled at once (wait returns).
+    env -u ASSIGNTEST_BIN_DIR GOWORK=off GEODISPATCH_EVIDENCE="$evidence" SERVER_FLAGS="$server_flags" \
       REPLICA_CPUS="${placement[0]}" LOADGEN_CPUS="${placement[1]}" \
-      bash tools/assigntest.sh "phase1-$name-run$run" $loadgen_flags -seed "$run" >> "$log" 2>&1 || status=$?
+      bash tools/assigntest.sh "phase1-$name-run$run" $loadgen_flags -seed "$run" >> "$log" 2>&1 &
+    child=$!
+    wait "$child" || status=$?
+    child=""
     result="$(sed -n 's/^result: //p' "$log")"
     if [ -z "$result" ]; then
       echo "exit $status, no result; see $logname in the evidence folder" > "$status_file"
@@ -159,11 +191,16 @@ if [ ${#only[@]} = 0 ]; then
   rm -rf bench/results/phase1
   mkdir -p bench/results/phase1
   cp -r "$results"/. bench/results/phase1/
-  python3 bench/summarize_phase1.py bench/results/phase1 || true
-  # Every whole call's attempt, at every commit, so that the one reported can't hide another.
-  python3 bench/summarize_phase1.py --attempts "$base/phase1-results" "${head:0:12}" > bench/results/phase1/attempts.md
+  summarized=yes
+  python3 bench/summarize_phase1.py bench/results/phase1 || summarized=no
+  # Every whole call's attempt recorded in this evidence folder, at every commit.
+  python3 bench/summarize_phase1.py --attempts "$base/phase1-results" "${head:0:12}" "$folder" > bench/results/phase1/attempts.md
 fi
 if [ ${#failed[@]} != 0 ]; then
   printf 'phase1.sh: did not count: %s\n' "${failed[@]}" >&2
+  exit 1
+fi
+if [ "${summarized:-yes}" != yes ]; then
+  echo "phase1.sh: every run counts, but the summary finds a problem (see summary.md)" >&2
   exit 1
 fi
