@@ -13,7 +13,9 @@ The Terraform files do not exist yet: the outline puts Terraform under deploy/, 
 paths are placeholders until Phase 8 lays it out (check the names then). Until then only
 the generic rules and the environment variables below apply.
 Extra values can be added with comma-separated environment variables:
-  DOCS_CAPTURE_ACCOUNT_IDS, DOCS_CAPTURE_IPS, DOCS_CAPTURE_EMAILS
+  DOCS_CAPTURE_ACCOUNT_IDS, DOCS_CAPTURE_IPS, DOCS_CAPTURE_EMAILS, DOCS_CAPTURE_USERNAMES
+(the last for a user name the environment does not give, such as the WSL user's when a
+capture runs from PowerShell)
 """
 
 from __future__ import annotations
@@ -76,6 +78,7 @@ def load_private_values() -> PrivateValues:
     values.account_ids |= _env_list("DOCS_CAPTURE_ACCOUNT_IDS")
     values.ips |= _env_list("DOCS_CAPTURE_IPS")
     values.emails |= _env_list("DOCS_CAPTURE_EMAILS")
+    values.usernames |= _env_list("DOCS_CAPTURE_USERNAMES")
     return values
 
 
@@ -88,7 +91,8 @@ RESOURCE_PREFIXES = {
     "snap": "snapshot-id", "ami": "ami-id", "acl": "acl-id", "pl": "prefix-list-id",
 }
 _PREFIX_ALT = "|".join(sorted(RESOURCE_PREFIXES, key=len, reverse=True))
-RESOURCE_ID_RE = re.compile(rf"\b({_PREFIX_ALT})-([0-9a-f]{{8,17}})\b")
+# Bounded by letters and digits only, so an ID next to "_" (x_vpc-..._y) is still found.
+RESOURCE_ID_RE = re.compile(rf"(?<![A-Za-z0-9])({_PREFIX_ALT})-([0-9a-f]{{8,17}})(?![A-Za-z0-9])")
 UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
 NODE_RE = re.compile(r"\bip-(\d{1,3})-(\d{1,3})-(\d{1,3})-(\d{1,3})(?:\.ec2\.internal|\.[a-z0-9-]+\.compute\.internal)?\b")
 # "arn" and ":aws" are joined at run time so the pattern itself does not read as an ARN to
@@ -102,7 +106,7 @@ AWS_HOST_RE = re.compile(r"(?<![\w.<>-])(?:[A-Za-z0-9-]+\.)+amazonaws\.com\b")
 HEX_SUFFIX_RE = re.compile(r"(?<=[a-z])-([0-9a-f]{20,40})\b")
 QUOTA_REQUEST_RE = re.compile(r"\b[0-9a-f]{32}[A-Za-z0-9]{8}\b")
 HEX32_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
-IAM_ID_RE = re.compile(r"\b(?:AIDA|AROA|AKIA|ASIA|ANPA|AGPA|AIPA)[A-Z0-9]{12,20}\b")
+IAM_ID_RE = re.compile(r"(?<![A-Za-z0-9])(?:AIDA|AROA|AKIA|ASIA|ANPA|AGPA|AIPA)[A-Z0-9]{12,20}(?![A-Za-z0-9])")
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 IPV4_RE = re.compile(r"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])")
 # The user may be empty (a password with no user name before it).
@@ -113,8 +117,15 @@ TEMP_PATH_RE = re.compile(
 WIN_USER_PATH_RE = re.compile(r"(?i)\b([A-Z]:[\\/]+Users[\\/]+)(?!<user>)[^\\/\s\"']+")
 # Linux and WSL home folders, and the Windows users folder seen from WSL: the name in them
 # may differ from the Windows user name, so any name is taken out.
-HOME_PATH_RE = re.compile(r"(?<![\w.~-])(/home/)(?!<user>)[^/\s\"'`:;,)]+")
-WSL_USERS_RE = re.compile(r"(?i)(/mnt/[a-z]/Users/)(?!<user>)[^/\s\"'`:;,)]+")
+# A placeholder must be exactly <user>: any other name, /home/runner included, is taken out.
+HOME_PATH_RE = re.compile(r"(?<![\w.~-])(/home/+)(?!<user>)[^/\s\"'`:;,)]+")
+# The Windows users folder seen from WSL (under /mnt/<drive>) and from Git Bash or WSL's root
+# mount (under /<drive>).
+WSL_USERS_RE = re.compile(r"(?i)(?<![\w.-])((?:/mnt)?/[a-z]/Users/+)(?!<user>)[^/\s\"'`:;,)]+")
+# WSL home folders as Windows shows them: \\wsl.localhost\<distro>\home\<name>,
+# \\wsl$\..., the same with forward slashes, and VS Code's vscode-remote://wsl+<distro>/home/<name>.
+WSL_UNC_RE = re.compile(r"(?i)((?:\\\\|//)wsl(?:\.localhost|\$)[\\/]+[^\\/\s]+[\\/]+home[\\/]+)(?!<user>)[^\\/\s\"'`:;,)>]+")
+WSL_REMOTE_RE = re.compile(r"(?i)(wsl\+[a-z0-9._-]+/+home/+)(?!<user>)[^/\s\"'`:;,)]+")
 PASSWORD_ASSIGN_RE = re.compile(r"(?i)password[\"']?\s*[:=]\s*[\"']?(?![<$\[(@])[^\s\"',]{6,}")
 PUBLIC_AWS_HOSTS = {"checkip.amazonaws.com"}
 
@@ -181,6 +192,8 @@ def redact(text: str, values: PrivateValues | None = None, numberer: _Numberer |
     text = _sub(WIN_USER_PATH_RE, r"\1<user>", text)
     text = _sub(HOME_PATH_RE, r"\1<user>", text)
     text = _sub(WSL_USERS_RE, r"\1<user>", text)
+    text = _sub(WSL_UNC_RE, r"\1<user>", text)
+    text = _sub(WSL_REMOTE_RE, r"\1<user>", text)
     # Longest first, so a computer name that contains the user name is replaced whole.
     for name in sorted(values.computer_names, key=len, reverse=True):
         text = _sub(re.compile(rf"(?i)(?<![\w-]){re.escape(name)}(?![\w-])"), "<computer>", text)
@@ -219,6 +232,8 @@ def find_leaks(text: str, values: PrivateValues | None = None) -> list[Leak]:
         ("Windows user path", WIN_USER_PATH_RE),
         ("Linux user path", HOME_PATH_RE),
         ("WSL user path", WSL_USERS_RE),
+        ("WSL home path seen from Windows", WSL_UNC_RE),
+        ("WSL home path in a VS Code URI", WSL_REMOTE_RE),
     ]
     leaks: list[Leak] = []
     for line_no, line in enumerate(text.splitlines(), 1):

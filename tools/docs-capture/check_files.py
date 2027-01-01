@@ -32,7 +32,9 @@ def main() -> int:
         sys.exit(__doc__)
     values = load_private_values()
     if not values.account_ids:
-        print("warning: account ID unknown (deploy/terraform/backend.hcl missing); generic checks only")
+        print("warning: account ID, your IP and the budget email unknown (deploy/terraform is a "
+              "placeholder until Phase 8); only the generic rules, the user and computer names "
+              "and the git email are checked")
     failures = 0
     checked = 0
     for path in iter_files([Path(p) for p in sys.argv[1:]]):

@@ -20,7 +20,12 @@ service.
   - ARNs, ALB and other `amazonaws.com` hostnames, and ECR registry hosts;
   - resource IDs (`vpc-`, `vol-`, `i-`, …) and node hostnames (`<node-1>`, stable per node);
   - UUIDs, request IDs and IAM IDs;
-  - credentials in URLs, and Windows user paths.
+  - credentials in URLs (a password with no user name too);
+  - user paths: a Windows user's folder, Linux and WSL home folders (under `/home`), the
+    Windows users folder seen from WSL or Git Bash, and WSL home folders as Windows and
+    VS Code show them. A placeholder is exactly `<user>`: any other name is taken out, `runner`
+    or `ubuntu` included. Templated passwords in URLs (`${...}`) are refused too; that
+    errs on the side of refusing.
 
   Private addresses (such as `10.x`) and the IPv4 documentation ranges are kept.
 - **Leak check after redaction.** If anything private-looking remains (including any
@@ -44,11 +49,14 @@ service.
   then). Until then the account ID, your IP and the budget email are not known to the
   tool, and only its generic rules apply: a 12-digit number or a public address refuses
   the capture instead of being redacted. More can be given with `DOCS_CAPTURE_ACCOUNT_IDS`,
-  `DOCS_CAPTURE_IPS` and `DOCS_CAPTURE_EMAILS`.
+  `DOCS_CAPTURE_IPS`, `DOCS_CAPTURE_EMAILS` and `DOCS_CAPTURE_USERNAMES`.
+- **Capturing WSL output from PowerShell:** the environment gives only the Windows user
+  name. If the WSL user name differs, set `DOCS_CAPTURE_USERNAMES` to it, or a bare WSL
+  name (in `ls -l`, `whoami`, a bash prompt) is neither redacted nor refused.
 - **Made-up private-looking values are built at run time.** The self-test never writes
-  one out whole, so the repository's leak scan and secret scan keep refusing real ones.
-  Its addresses come from the documentation ranges, except a public and a private one
-  that the rules under test need from outside them.
+  out whole a value that the repository's leak scan or secret scan refuses, so those scans
+  keep refusing real ones. Its addresses come from the documentation ranges, except a
+  public and a private one that the rules under test need from outside them.
 
 ## Setup
 

@@ -21,7 +21,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from redaction import PrivateValues, _Numberer, find_leaks, forbidden_reason, redact
+from redaction import PrivateValues, _Numberer, find_leaks, forbidden_reason, load_private_values, redact
 
 HERE = Path(__file__).resolve().parent
 
@@ -46,11 +46,15 @@ UNKNOWN_ACCOUNT = _cat("4444", "5555", "6666")  # a 12-digit number not in the p
 MY_IP = "198.51.100.23"                         # documentation range: "your IP"
 PUBLIC_IP = _dots(8, 8, 8, 8)                   # a public address: must become <public-ip>
 PRIVATE_IP = _dots(10, 40, 7, 126)              # a private address: kept as it is
-PRIVATE_IP_2 = _dots(10, 40, 9, 3)
 LINUX_USER = "wsluser"                          # a WSL user name that is not the Windows one
 OTHER_USER = "otheruser"                        # a Windows user name not among the private values
 WSL_WIN_USER = "otherwinuser"                   # the same, in the Windows users folder seen from WSL
 WSL_USERS_DIR = _cat("/mnt/c", "/Users/")        # the Windows users folder seen from WSL
+GITBASH_USERS_DIR = _cat("/c", "/Users/")        # the same from Git Bash or WSL's root mount
+GITBASH_USER = "gitbashuser"
+UNC_USER = "uncuser"                            # a WSL home folder as Windows shows it
+REMOTE_USER = "remoteuser"                      # and as VS Code's WSL URI shows it
+ENV_USERS = ("wslname1", "wslname2")            # names given in DOCS_CAPTURE_USERNAMES
 EMAIL = _cat("someone", "@", "example", ".com")
 USER = "testuser"
 COMPUTER = "DESKTOP-TEST01"
@@ -100,6 +104,9 @@ budget_email = "{EMAIL}"
 {REDIS_URL}
 /home/{LINUX_USER}/geodispatch-work/run and {WSL_USERS_DIR}{WSL_WIN_USER}/AppData
 {USERS_DIR}{OTHER_USER}\\Documents\\notes.txt
+{GITBASH_USERS_DIR}{GITBASH_USER}/bin and \\\\wsl.localhost\\Ubuntu\\home\\{UNC_USER}\\work
+vscode-remote://wsl+ubuntu/home/{REMOTE_USER}/geodispatch
+ref_{IAM_ID}_end x_{SUBNET}_y
 {USERS_DIR}{USER}\\AppData\\Local\\Temp\\x.txt
 {USERS_DIR}{USER}\\.kube\\config and {USERS_DIR_FWD}{USER}/AppData/Local/Temp/tool/s/{OTHER_NUMBER}/work
 """
@@ -109,6 +116,7 @@ MUST_NOT_REMAIN = [
     "elb.amazonaws.com", "eks.amazonaws.com", "ec2.us-east-1", VPC[:8], VOL[:8],
     "ip-192-0-2", "cefc6708", "5f6ab62a", "6ad13b44", "1bf8d89f", "947c11e9", "0123456789abcdef0123",
     IAM_ID[:11], PASSWORD, USER, OTHER_NUMBER, LINUX_USER, OTHER_USER, WSL_WIN_USER,
+    GITBASH_USER, UNC_USER, REMOTE_USER, SUBNET,
 ]
 MUST_APPEAR = [
     "<arn>", "<account-id>.dkr.ecr.us-east-1.amazonaws.com", "<alb-dns-name>", "<eks-endpoint>",
@@ -183,7 +191,8 @@ def main() -> int:
     leaks_before = {l.rule for l in find_leaks(SAMPLE, FAKE)}
     for rule in ("ARN", "account ID", "your IP", "your email", "resource ID", "node hostname", "UUID",
                  "amazonaws.com hostname", "public IPv4 address", "credentials in URL", "IAM ID or access key",
-                 "your Windows username", "Linux user path", "WSL user path"):
+                 "your Windows username", "Windows user path", "Linux user path", "WSL user path",
+                 "WSL home path seen from Windows", "WSL home path in a VS Code URI"):
         if rule not in leaks_before:
             failures.append(f"leak check missed: {rule}")
     if not find_leaks(f"unknown account {UNKNOWN_ACCOUNT} appears here", FAKE):
@@ -195,8 +204,23 @@ def main() -> int:
     for doc in ("192.0.2.10", "198.51.100.200", "203.0.113.7"):
         if redact(f"peer {doc}", FAKE, _Numberer()) != f"peer {doc}" or find_leaks(f"peer {doc}", FAKE):
             failures.append(f"a documentation address was redacted or flagged: {doc}")
-    if find_leaks(f"node {PRIVATE_IP_2}", FAKE):
+    if find_leaks(f"node {PRIVATE_IP}", FAKE):
         failures.append("a private node address was flagged")
+    # A URL password with no user name is flagged on its own (not only beside DB_URL).
+    if "credentials in URL" not in {l.rule for l in find_leaks(REDIS_URL, FAKE)}:
+        failures.append("leak check missed: a URL password with no user name")
+    # User names the environment does not give (a WSL user's, from PowerShell) can be added.
+    saved_env = os.environ.get("DOCS_CAPTURE_USERNAMES")
+    os.environ["DOCS_CAPTURE_USERNAMES"] = ",".join(ENV_USERS)
+    try:
+        loaded = load_private_values()
+    finally:
+        if saved_env is None:
+            del os.environ["DOCS_CAPTURE_USERNAMES"]
+        else:
+            os.environ["DOCS_CAPTURE_USERNAMES"] = saved_env
+    if not set(ENV_USERS) <= loaded.usernames:
+        failures.append("DOCS_CAPTURE_USERNAMES was not read into the user names")
     for cmd in ("kubectl -n geodispatch get secret geodispatch-db -o yaml", "terraform show",
                 "terraform output -json", "kubectl exec pod -- printenv", "aws ecr get-login-password"):
         if not forbidden_reason(cmd):
@@ -207,8 +231,8 @@ def main() -> int:
     failures += terminal_capture_checks(keep)
 
     # PowerShell CLIXML and user/computer names outside paths.
-    # CLIXML's version string looks like an address to the leak scan; it is built too.
-    clixml = f'#< CLIXML\n<Objs Version="{_dots(1, 1, 0, 1)}"><S N="User">{COMPUTER}\\{USER}</S></Objs>'
+    # The rule matches the CLIXML header and <Objs Version=, whatever the version.
+    clixml = f'#< CLIXML\n<Objs Version="1.1"><S N="User">{COMPUTER}\\{USER}</S></Objs>'
     rules = {l.rule for l in find_leaks(clixml, FAKE)}
     for rule in ("PowerShell CLIXML (serialized objects)", "your Windows username", "your computer name"):
         if rule not in rules:
