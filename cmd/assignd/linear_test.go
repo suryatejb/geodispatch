@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,21 +25,25 @@ import (
 )
 
 // afterEachKill is how long the load stays on after each kill in
-// TestContendedHistoryIsLinearizable: past the test replicas' longest election timeout
-// (twice their election ticks), after which a follower that heard nothing from a killed
-// leader has started an election, and half a second more for the clients' tries to meet
-// the change. At a shorter wait, a kill of the leader could end the run, or be followed by
-// the next kill, before the election, and the run would show no failover.
-const afterEachKill = 2*testReplicaElectionTicks*testReplicaTick + 500*time.Millisecond
+// TestContendedHistoryIsLinearizable, counted from the kill: the test replicas' longest
+// election timeout (twice their election ticks), after which a follower that heard nothing
+// from a killed leader has started an election, and twice the worst stall seen on CI
+// (worstStall) more. The timeout is counted in ticks, and a stalled replica counts its
+// ticks late, so in wall time the election can come later than the timeout; the margin
+// covers a stall as long as worstStall on the way, twice over. At a shorter wait, a kill of
+// the leader could end the run, or be followed by the next kill, before the election, and
+// the run would show no failover.
+const afterEachKill = 2*testReplicaElectionTicks*testReplicaTick + 2*worstStall
 
 // The kills leave time for an election, and the run still ends within a lease: every
-// assignment is made with a 30 s lease, which the model leaves out.
+// assignment is made with a 30 s lease, which the model leaves out. The run is the 1.5 s
+// before the kills, the three kills' waits, and the last tries' 1 s deadline.
 func TestTheKillsLeaveTimeForAnElection(t *testing.T) {
-	if longest := 2 * testReplicaElectionTicks * testReplicaTick; afterEachKill <= longest {
-		t.Fatalf("the load stays on for %v after each kill, not past the test replicas' longest election timeout (%v)", afterEachKill, longest)
+	if longest := 2 * testReplicaElectionTicks * testReplicaTick; afterEachKill < longest+2*worstStall {
+		t.Fatalf("the load stays on for %v after each kill, under the test replicas' longest election timeout (%v) and twice the worst stall seen on CI (%v)", afterEachKill, longest, worstStall)
 	}
-	if run := 1500*time.Millisecond + 3*afterEachKill; run >= 30*time.Second {
-		t.Fatalf("the kills alone take %v, as long as a lease", run)
+	if run := 1500*time.Millisecond + 3*afterEachKill + time.Second; run >= 30*time.Second {
+		t.Fatalf("the kills and the last tries take %v, as long as a lease", run)
 	}
 }
 
@@ -90,8 +95,10 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	rec.mu.Lock()
 	rec.down, rec.changed = 0, 0 // a try before the replicas listen finds one down too: count from here
 	rec.mu.Unlock()
+	var kills []time.Time
 	for _, r := range rs {
 		killed := time.Now()
+		kills = append(kills, killed)
 		if err := r.cmd.Process.Signal(syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
@@ -102,12 +109,24 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 		// led to an election, which comes only after a follower's election timeout.
 		time.Sleep(max(1500*time.Millisecond, afterEachKill-time.Since(killed)))
 	}
+	stopped := time.Now()
 	halt()
 	// Leases are not modelled: an expiry inside the run would show up as an illegal
 	// history. Every assignment of the run is made after began, with a 30 s lease.
 	took := time.Since(began)
 	if took >= 30*time.Second {
 		t.Fatalf("the run took %v, as long as a lease: an expiry could be in it", took)
+	}
+	// Each kill waited out an election: the load stayed on for afterEachKill after it,
+	// until the next kill or the end of the load.
+	for i, k := range kills {
+		next := stopped
+		if i+1 < len(kills) {
+			next = kills[i+1]
+		}
+		if d := next.Sub(k); d < afterEachKill {
+			t.Fatalf("the load stayed on for %v after kill %d, not the %v an election needs", d.Round(time.Millisecond), i+1, afterEachKill)
+		}
 	}
 
 	history := rec.all()
@@ -148,9 +167,10 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	checking := time.Now()
 	res, info := linear.Check(history, 20*time.Second) // a history that fails to settle in 20 s fails the test
-	t.Logf("%d calls: %d assignments, %d conflicts, %d with no result, %d answered as retries, %d completes refused for a stale token or a finished assignment; Porcupine: %s",
-		len(history), assigned, conflicts, unknown, retried, stale, res)
+	t.Logf("%d calls in %v: %d assignments, %d conflicts, %d with no result, %d answered as retries, %d completes refused for a stale token or a finished assignment; Porcupine: %s in %v",
+		len(history), took.Round(time.Millisecond), assigned, conflicts, unknown, retried, stale, res, time.Since(checking).Round(time.Millisecond))
 	if dir := os.Getenv("GEODISPATCH_LINEAR_OUT"); dir != "" {
 		if err := porcupine.VisualizePath(linear.Model, info, filepath.Join(dir, "history.html")); err != nil {
 			t.Error(err)
@@ -167,6 +187,7 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	rec.mu.Lock()
 	down, changed := rec.down, rec.changed
 	rec.mu.Unlock()
+	t.Logf("%d tries found a replica down; %d saw the leader or the term change", down, changed)
 	if down == 0 {
 		t.Fatal("no try found a replica down: the kills hit no call")
 	}
@@ -176,10 +197,6 @@ func TestContendedHistoryIsLinearizable(t *testing.T) {
 	// not that a kill of the leader caused it.)
 	if changed == 0 {
 		t.Fatal("no try saw the leader or the term change: the run did not fail over")
-	}
-	// Each kill waited out an election (afterEachKill).
-	if took < 1500*time.Millisecond+3*afterEachKill {
-		t.Fatalf("the run took %v: the load did not stay on for %v after each kill", took, afterEachKill)
 	}
 	// The rules for retries and for stale tokens must have been exercised.
 	if retried == 0 || stale == 0 {
@@ -226,7 +243,12 @@ func (r *calls) do(client int, cs []geov1.AssignmentServiceClient, c call, stop 
 	r.mu.Lock()
 	i := r.pick[client]
 	r.mu.Unlock()
-	for ; time.Now().Before(deadline); i++ {
+	// After a failed try, the next goes to one of the other replicas at random. Stepping
+	// to the next one in turn herds the clients: the tries that fail together, at a kill
+	// or at their deadline, all move on together, so all six end up waiting on one
+	// replica, and a change of leader or term on another one meets no try (seen in the
+	// notes' runs).
+	for ; time.Now().Before(deadline); i += 1 + rand.IntN(len(cs)-1) {
 		select {
 		case <-stop:
 			return nil
