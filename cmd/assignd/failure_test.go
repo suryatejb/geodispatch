@@ -53,11 +53,13 @@ func TestFailureLeaderKilledUnderLoad(t *testing.T) {
 		{"known bad: the lagging replica catches up from the log", failureMode{noSnapshots: true}, []string{"caught up without installing a snapshot"}},
 		{"known bad: the kill is not under load", failureMode{idleAtKill: true}, []string{"the kill was not under load"}},
 	} {
-		if measured && c.want != nil {
-			continue // a measurement runs the good case only (failureTick)
-		}
 		t.Run(c.name, func(t *testing.T) {
-			run, catchUp := runFailure(t, c.mode, tick)
+			if !caseRuns(measured, c.want != nil) {
+				// Skipped, not left out: an ordinary run of the tests with
+				// failureTickEnv set then shows the skip, which CI's gate fails.
+				t.Skip("a measurement runs the good case only (failureTick)")
+			}
+			run, rec := runFailure(t, c.mode, tick)
 			rep := history.Check(run)
 			elected := "no new leader's line after the kill"
 			if !run.ElectedAt.IsZero() {
@@ -65,7 +67,7 @@ func TestFailureLeaderKilledUnderLoad(t *testing.T) {
 			}
 			t.Logf("%d ops: %d assignments acknowledged, %d outcomes unknown, %d refused; %s; first write answered %v after it, every client %v after it (each: %v); longest gap %v; problems: %q",
 				rep.Total, rep.Acknowledged, rep.Unknown, rep.Failed, elected, rep.FirstAnswered, rep.Unavailable, rep.Resume, rep.LongestGap, rep.Problems)
-			saveReport(t, c.name, run, rep, tick, catchUp)
+			saveReport(t, c.name, run, rep, tick, rec)
 			if c.want == nil && len(rep.Problems) != 0 {
 				t.Fatalf("problems: %q", rep.Problems)
 			}
@@ -112,6 +114,23 @@ func failureTick(v string) (time.Duration, bool, error) {
 	}
 }
 
+// caseRuns says whether a case of the failure test runs: every case does, except that a
+// measurement skips the known-bad ones, which check the checks.
+func caseRuns(measured, knownBad bool) bool {
+	return !measured || !knownBad
+}
+
+// A measurement skips only the known-bad cases; every other run runs them all.
+func TestAMeasurementSkipsOnlyTheKnownBadCases(t *testing.T) {
+	for _, c := range []struct{ measured, knownBad, runs bool }{
+		{false, false, true}, {false, true, true}, {true, false, true}, {true, true, false},
+	} {
+		if got := caseRuns(c.measured, c.knownBad); got != c.runs {
+			t.Errorf("measured %v, known bad %v: runs %v, want %v", c.measured, c.knownBad, got, c.runs)
+		}
+	}
+}
+
 // productionTick is assignd's default tick, the one production runs at.
 func productionTick() time.Duration {
 	return defineFlags(flag.NewFlagSet("assignd", flag.ContinueOnError)).tick
@@ -138,19 +157,23 @@ func TestTheReportRecordsTheTimingAndTheCatchUp(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("GEODISPATCH_FAILURE_OUT", dir)
 	kill := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	cu := catchUp{restarted: kill.Add(-700 * time.Millisecond), answered: kill.Add(-5 * time.Millisecond),
-		installs: []history.Line{{At: kill.Add(-600 * time.Millisecond), Replica: 2, Kind: history.Install, N: 2060}}}
-	saveReport(t, "leader killed", history.Run{KilledAt: kill}, history.Report{}, 100*time.Millisecond, cu)
+	rec := failureRecord{restarted: kill.Add(-700 * time.Millisecond), sent: kill.Add(-40 * time.Millisecond), answered: kill.Add(-5 * time.Millisecond),
+		installs:      []history.Line{{At: kill.Add(-600 * time.Millisecond), Replica: 2, Kind: history.Install, N: 2060}},
+		snapshotEvery: 20, keepEntries: 100, dataFS: "ext4"}
+	saveReport(t, "leader killed", history.Run{KilledAt: kill}, history.Report{}, 100*time.Millisecond, rec)
 	b, err := os.ReadFile(filepath.Join(dir, "leader-killed.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got struct {
-		Tick          string
-		ElectionTicks int
-		CatchUp       struct {
-			RestartedMs, AnsweredMs float64
-			Installs                []struct {
+		Tick                       string
+		ElectionTicks              int
+		SnapshotEvery, KeepEntries int
+		TryTimeoutMs               float64
+		DataFS                     string
+		CatchUp                    struct {
+			RestartedMs, SentMs, AnsweredMs float64
+			Installs                        []struct {
 				AtMs  float64
 				Index uint64
 			}
@@ -162,9 +185,13 @@ func TestTheReportRecordsTheTimingAndTheCatchUp(t *testing.T) {
 	if got.Tick != "100ms" || got.ElectionTicks != raftnode.DefaultElectionTicks {
 		t.Errorf("the report gives tick %q and %d election ticks, want 100ms and %d", got.Tick, got.ElectionTicks, raftnode.DefaultElectionTicks)
 	}
+	if got.SnapshotEvery != 20 || got.KeepEntries != 100 || got.TryTimeoutMs != 300 || got.DataFS != "ext4" {
+		t.Errorf("the report gives snapshots every %d entries, %d kept, tries of %v ms, data on %q; want 20, 100, 300, ext4",
+			got.SnapshotEvery, got.KeepEntries, got.TryTimeoutMs, got.DataFS)
+	}
 	c := got.CatchUp
-	if c.RestartedMs != -700 || c.AnsweredMs != -5 || len(c.Installs) != 1 || c.Installs[0].AtMs != -600 || c.Installs[0].Index != 2060 {
-		t.Errorf("the report's catch-up is %+v, want restarted at -700 ms, answered at -5 ms, one install at -600 ms of index 2060", c)
+	if c.RestartedMs != -700 || c.SentMs != -40 || c.AnsweredMs != -5 || len(c.Installs) != 1 || c.Installs[0].AtMs != -600 || c.Installs[0].Index != 2060 {
+		t.Errorf("the report's catch-up is %+v, want restarted at -700 ms, sent at -40 ms, answered at -5 ms, one install at -600 ms of index 2060", c)
 	}
 }
 
@@ -428,15 +455,62 @@ func answered(rec *history.Recorder) int {
 	return n
 }
 
-// catchUp is the lagging replica's catch-up, for the snapshot catch-up chart: when it
-// restarted, the snapshots it said it installed, and when it answered its first write,
-// which it does only once it has caught up.
-type catchUp struct {
-	restarted, answered time.Time
-	installs            []history.Line
+// failureRecord is what a run's saved report needs beside the run itself. The lagging
+// replica's catch-up, for the snapshot catch-up chart: when it restarted, the snapshots
+// it said it installed up to its first answered write, when the test sent that write
+// (it waits 500 ms after it sees the first install), and when the write was answered,
+// which it is only once the replica has caught up: so the answer bounds the catch-up's
+// end from above, and the test does not measure that end more closely. And the run's
+// settings: the snapshot settings, the try timeout, and the file system the replicas'
+// data was on.
+type failureRecord struct {
+	restarted, sent, answered  time.Time
+	installs                   []history.Line
+	snapshotEvery, keepEntries int
+	dataFS                     string
 }
 
-func runFailure(t *testing.T, mode failureMode, tick time.Duration) (history.Run, catchUp) {
+// installsUpTo is the Install lines logged after restarted and no later than answered:
+// the snapshots a restarted replica installed to catch up, and not those of later on.
+func installsUpTo(ls []history.Line, restarted, answered time.Time) []history.Line {
+	var out []history.Line
+	for _, l := range ls {
+		if l.Kind == history.Install && l.At.After(restarted) && !l.At.After(answered) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// The catch-up keeps only the installs between the restart and the first answer.
+func TestTheCatchUpKeepsOnlyItsInstalls(t *testing.T) {
+	t0 := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	ls := []history.Line{
+		{At: at(-50), Kind: history.Install, N: 1}, // before the restart: its start before
+		{At: at(100), Kind: history.Leader, N: 2},  // not an install
+		{At: at(200), Kind: history.Install, N: 3}, // the catch-up's
+		{At: at(500), Kind: history.Install, N: 4}, // at the answer: still the catch-up's
+		{At: at(900), Kind: history.Install, N: 5}, // after the answer: later on
+	}
+	got := installsUpTo(ls, at(0), at(500))
+	if len(got) != 2 || got[0].N != 3 || got[1].N != 4 {
+		t.Errorf("the catch-up's installs are %+v, want those of index 3 and 4", got)
+	}
+}
+
+// fsName names a file system by its statfs(2) magic number, for the report.
+func fsName(magic uint32) string {
+	if name, ok := notLocal[magic]; ok {
+		return name
+	}
+	if name, ok := map[uint32]string{0xef53: "ext4", 0x9123683e: "btrfs", 0x58465342: "XFS", 0x794c7630: "overlayfs", 0x2fc12fc1: "ZFS", 0xf2f52010: "F2FS"}[magic]; ok {
+		return name
+	}
+	return fmt.Sprintf("file system 0x%x", magic)
+}
+
+func runFailure(t *testing.T, mode failureMode, tick time.Duration) (history.Run, failureRecord) {
 	const clients = 4
 	snapEvery := "20"
 	if mode.noSnapshots {
@@ -451,7 +525,8 @@ func runFailure(t *testing.T, mode failureMode, tick time.Duration) (history.Run
 	// dropped) to each replica's output, which a failure prints. The replicas run at the
 	// production election timeout, at tick (failureTick): what this test measures is a
 	// failover.
-	flags := append([]string{"-snapshot-every", snapEvery, "-keep-entries", "100", "-raft-log"}, electionFlags(tick)...)
+	const keepEntries = 100
+	flags := append([]string{"-snapshot-every", snapEvery, "-keep-entries", fmt.Sprint(keepEntries), "-raft-log"}, electionFlags(tick)...)
 	rs := group(t, 3)
 	t.Cleanup(func() {
 		// Passed or failed, each replica's own account of its leaders, elections, drops,
@@ -545,7 +620,7 @@ func runFailure(t *testing.T, mode failureMode, tick time.Duration) (history.Run
 	// whose outcome is unknown (its time ran out, or the replica installed a snapshot
 	// while it waited) is sent again, the same write; that one may then find the first
 	// applied (STALE_SEQ), which counts only after such a try.
-	lagAnswered := time.Time{}
+	lagSent, lagAnswered := time.Now(), time.Time{}
 	lagClient := lag.client(t)
 	spareReq := &geov1.UpdateVehicleRequest{VehicleId: "spare", Seq: 1, Status: geov1.SelfStatus_SELF_STATUS_AVAILABLE}
 	unknown := 0
@@ -647,18 +722,19 @@ func runFailure(t *testing.T, mode failureMode, tick time.Duration) (history.Run
 	// replica may have led since the kill without logging again, so this is taken over
 	// every line, once the read-back has been answered.
 	run.ReadBackLeader, _ = leaderNow(t, []*replica{lag, victim})
-	cu := catchUp{restarted: lagRestarted, answered: lagAnswered}
-	for _, l := range lines(t, []*replica{lag}) {
-		if l.Kind == history.Install && l.At.After(lagRestarted) {
-			cu.installs = append(cu.installs, l)
-		}
+	fr := failureRecord{restarted: lagRestarted, sent: lagSent, answered: lagAnswered,
+		installs: installsUpTo(lines(t, []*replica{lag}), lagRestarted, lagAnswered), keepEntries: keepEntries}
+	fr.snapshotEvery, _ = strconv.Atoi(snapEvery)
+	fr.dataFS = "unknown"
+	if magic, err := fsType(lag.data); err == nil {
+		fr.dataFS = fsName(magic)
 	}
-	return run, cu
+	return run, fr
 }
 
 // saveReport writes the run's summary where GEODISPATCH_FAILURE_OUT names, if set: the
 // evidence of a run.
-func saveReport(t *testing.T, name string, run history.Run, rep history.Report, tick time.Duration, cu catchUp) {
+func saveReport(t *testing.T, name string, run history.Run, rep history.Report, tick time.Duration, rec failureRecord) {
 	dir := os.Getenv("GEODISPATCH_FAILURE_OUT")
 	if dir == "" {
 		return
@@ -668,25 +744,30 @@ func saveReport(t *testing.T, name string, run history.Run, rep history.Report, 
 		resumeMs[c] = float64(d) / 1e6
 	}
 	// The lagging replica's catch-up, in milliseconds from the kill (so before it, below
-	// zero): its restart, each snapshot it installed, and its first answered write.
+	// zero): its restart, each snapshot it installed up to its first answered write, when
+	// that write was sent, and when it was answered (failureRecord).
 	type install struct {
 		AtMs  float64
 		Index uint64
 	}
 	ms := func(at time.Time) float64 { return float64(at.Sub(run.KilledAt).Microseconds()) / 1000 }
 	catch := struct {
-		RestartedMs, AnsweredMs float64
-		Installs                []install
-	}{RestartedMs: ms(cu.restarted), AnsweredMs: ms(cu.answered), Installs: []install{}}
-	for _, l := range cu.installs {
+		RestartedMs, SentMs, AnsweredMs float64
+		Installs                        []install
+	}{RestartedMs: ms(rec.restarted), SentMs: ms(rec.sent), AnsweredMs: ms(rec.answered), Installs: []install{}}
+	for _, l := range rec.installs {
 		catch.Installs = append(catch.Installs, install{ms(l.At), l.N})
 	}
 	// Tick and ElectionTicks are the replicas' timing, which a summary of the failover
-	// checks: only a run at production's counts as a measurement.
+	// checks: only a run at production's counts as a measurement. The settings after them
+	// are for the charts' captions, which take every number from the saved report.
 	b, err := json.MarshalIndent(struct {
 		Name                        string
 		Tick                        string
 		ElectionTicks               int
+		SnapshotEvery, KeepEntries  int
+		TryTimeoutMs                float64
+		DataFS                      string
 		Killed, LeaderAtKill        uint64
 		TermAtKill                  uint64
 		LeaderAfter, TermAfter      uint64
@@ -697,7 +778,7 @@ func saveReport(t *testing.T, name string, run history.Run, rep history.Report, 
 		UnavailableMs, LongestGapMs float64
 		ResumeMs                    map[int]float64
 		CatchUp                     any
-	}{name, tick.String(), raftnode.DefaultElectionTicks, run.Killed, run.LeaderAtKill, run.TermAtKill, run.LeaderAfter, run.TermAfter, run.Lagging, run.LaggingInstalls, rep,
+	}{name, tick.String(), raftnode.DefaultElectionTicks, rec.snapshotEvery, rec.keepEntries, float64(tryTimeout) / 1e6, rec.dataFS, run.Killed, run.LeaderAtKill, run.TermAtKill, run.LeaderAfter, run.TermAfter, run.Lagging, run.LaggingInstalls, rep,
 		float64(rep.Election) / 1e6, float64(rep.FirstAnswered) / 1e6, float64(rep.Unavailable) / 1e6, float64(rep.LongestGap) / 1e6, resumeMs, catch}, "", "  ")
 	if err != nil {
 		t.Fatal(err)

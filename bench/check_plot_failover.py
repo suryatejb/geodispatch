@@ -1,9 +1,11 @@
-"""Tests of bench/plot_failover.py's refusals: it draws only a summary that reports in full.
+"""Checks of bench/plot_failover.py's drawing: both charts are drawn from a full summary.
 
     python -m unittest bench/check_plot_failover.py   # needs matplotlib (bench/requirements.txt)
 
 Not named test_*.py, so that CI's bench job, which has no matplotlib, does not skip them
-quietly: they are run by hand before the chart is drawn, as the chart itself is.
+quietly: they are run by hand before the charts are drawn, as the charts themselves are.
+What the charts may be drawn from (summarize_failover.drawable) needs no matplotlib, and
+its refusals are tested in CI (test_summarize_failover.py).
 """
 
 from __future__ import annotations
@@ -25,82 +27,31 @@ class Plot(unittest.TestCase):
         self.base = self.tmp.name
         import plot_failover  # needs matplotlib: no skipping, an import error fails the run
         self.plot = plot_failover
+        for n in range(1, sf.RUNS + 1):
+            write_run(self.base, n)
+        with open(os.path.join(self.base, "summary.json"), "w") as f:
+            json.dump(sf.summarize(self.base), f)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def summary(self):
-        s = sf.summarize(self.base)
-        with open(os.path.join(self.base, "summary.json"), "w") as f:
-            json.dump(s, f)
-        return s
+    def test_the_timeline_is_drawn(self):
+        fig = self.plot.timeline(*sf.drawable(self.base))
+        self.assertIn("the lower of the two middle runs", fig.texts[-1].get_text())
 
-    def test_a_full_summary_is_drawn(self):
-        for n in range(1, sf.RUNS + 1):
-            write_run(self.base, n)
-        self.summary()
-        s, rep, ops = self.plot.load(self.base)
-        self.assertEqual(len(ops), 1)
-        self.plot.timeline(s, rep, ops)
+    def test_the_catch_up_is_drawn_with_the_test_s_wait_marked(self):
+        fig = self.plot.catch_up(*sf.drawable(self.base))
+        labels = " ".join(t.get_text() for t in fig.axes[0].texts)
+        self.assertIn("first write sent", labels)
+        self.assertIn("answered", labels)
+        self.assertNotIn("caught up", labels)  # the answer only bounds the catch-up's end
 
-    def test_a_summary_not_in_full_is_not_drawn(self):
-        for n in range(1, sf.RUNS):
-            write_run(self.base, n)
-        self.summary()
-        with self.assertRaisesRegex(ValueError, "does not report in full"):
-            self.plot.load(self.base)
-
-    def test_both_charts_are_drawn(self):
-        for n in range(1, sf.RUNS + 1):
-            write_run(self.base, n)
-        self.summary()
-        s, rep, ops = self.plot.load(self.base)
-        self.plot.catch_up(s, rep, ops)
-
-    def test_a_drawn_run_without_a_snapshot_install_is_not_drawn(self):
-        for n in range(1, sf.RUNS + 1):
-            write_run(self.base, n)
-        s = self.summary()
-        path = os.path.join(self.base, f"run{s['drawn']}", sf.REPORT)
-        with open(path) as f:
-            rep = json.load(f)
-        rep["CatchUp"]["Installs"] = []
-        with open(path, "w") as f:
-            json.dump(rep, f)
-        with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
-            self.plot.load(self.base)
-
-    def test_a_drawn_run_changed_since_the_summary_is_not_drawn(self):
-        for n in range(1, sf.RUNS + 1):
-            write_run(self.base, n)
-        s = self.summary()
-        write_run(self.base, s["drawn"], tick="250ms")
-        with self.assertRaisesRegex(ValueError, "the drawn run does not count"):
-            self.plot.load(self.base)
-
-    def test_a_drawn_run_whose_follower_never_answered_is_not_drawn(self):
-        # The failure test leaves the answer's time unset, the zero time, if the follower
-        # never answered: far below zero in milliseconds from the kill.
-        for n in range(1, sf.RUNS + 1):
-            write_run(self.base, n)
-        s = self.summary()
-        path = os.path.join(self.base, f"run{s['drawn']}", sf.REPORT)
-        with open(path) as f:
-            rep = json.load(f)
-        rep["CatchUp"]["AnsweredMs"] = -6.4e13
-        with open(path, "w") as f:
-            json.dump(rep, f)
-        with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
-            self.plot.load(self.base)
-
-    def test_a_drawn_run_without_calls_is_not_drawn(self):
-        for n in range(1, sf.RUNS + 1):
-            write_run(self.base, n)
-        s = self.summary()
-        with open(os.path.join(self.base, f"run{s['drawn']}", sf.OPS), "w") as f:
-            f.write("client,kind,key,start_ms,end_ms,outcome,code\n")
-        with self.assertRaisesRegex(ValueError, "the drawn run has no calls"):
-            self.plot.load(self.base)
+    def test_the_captions_take_the_settings_from_the_report(self):
+        s, rep, ops = sf.drawable(self.base)
+        rep.update(SnapshotEvery=7, KeepEntries=9, TryTimeoutMs=123.0, DataFS="XFS")
+        caption = self.plot.catch_up(s, rep, ops).texts[-1].get_text() + self.plot.timeline(s, rep, ops).texts[-1].get_text()
+        for want in ("every 7 entries", "9 kept", "123 ms", "data on XFS"):
+            self.assertIn(want, caption.replace("\n", " "))
 
 
 if __name__ == "__main__":

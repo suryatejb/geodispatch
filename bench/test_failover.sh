@@ -39,7 +39,9 @@ problems='[]'; [ "${FAKE_PROBLEM:-}" = "$n" ] && problems='["planted"]'
 first=$((700 + 10 * n)); [ "${FAKE_SLOW:-}" = "$n" ] && first=2000
 cat > "$out/leader-killed.json" <<JSON
 {"Name": "leader killed", "Tick": "$tick", "ElectionTicks": 10, "Report": {"Problems": $problems},
- "ElectionMs": 600, "FirstAnsweredMs": $first, "UnavailableMs": $((first + 300)), "LongestGapMs": $((first + 100))}
+ "SnapshotEvery": 20, "KeepEntries": 100, "TryTimeoutMs": 300, "DataFS": "ext4",
+ "ElectionMs": 600, "FirstAnsweredMs": $first, "UnavailableMs": $((first + 300)), "LongestGapMs": $((first + 100)),
+ "CatchUp": {"RestartedMs": -3000, "SentMs": -2100, "AnsweredMs": -2000, "Installs": [{"AtMs": -2500, "Index": 321}]}}
 JSON
 printf 'client,kind,key,start_ms,end_ms,outcome,code\n0,assign,k1,-50.000,10.000,2,\n0,assign,k2,300.000,%s.000,1,OK\n' "$first" > "$out/leader-killed.csv"
 echo "--- PASS: fake"
@@ -65,6 +67,9 @@ s=$(run whole)
   [ "$(cat bench/results/phase1-failover/run*/run.status | sort -u)" = "exit 0" ] &&
   [ "$(cat bench/results/phase1-failover/run*/commit | sort -u)" = "$fake" ] &&
   [ "$(find bench/results/phase1-failover -name machine | wc -l)" = 10 ] && ! grep -rqF "$work" bench/results/phase1-failover &&
+  [ "$(cat bench/results/phase1-failover/run*/binary | sort -u)" = "given by FAILOVER_TEST_BIN (a test of this script)" ] &&
+  [ "$(find bench/results/phase1-failover -name clocks | wc -l)" = 10 ] &&
+  grep -q "^| ${fake:0:12} | 10 of 10 | met |$" bench/results/phase1-failover/attempts.md &&
   python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if s["target_met"] is True and s["counted"] == 10 and s["drawn"] == 5 and not s.get("problems") else 1)' bench/results/phase1-failover/summary.json
 verdict "ten runs at production's tick are recorded, copied into the repo without a local path, and judged" $? whole
 git checkout -q -- . && git clean -qfd bench/results
@@ -152,6 +157,48 @@ commit --allow-empty -m "not on main"
 s=$(run branch)
 [ "$s" = 1 ] && grep -q 'HEAD is not on origin/main' "$work/branch.txt" && [ "$(ran branch)" = 0 ]
 verdict "a commit that is not on main is refused" $? branch
+reset
+
+ev="$work/ev-hooks"
+# The test hooks left set in a shell, without FAILOVER_EVIDENCE: refused before anything runs.
+FAILOVER_TEST_BIN="$work/fake.test" timeout 120 bash bench/failover.sh > "$work/hooks.txt" 2>&1; s=$?
+FAILOVER_MEMINFO="$work/meminfo" timeout 120 bash bench/failover.sh >> "$work/hooks.txt" 2>&1; s2=$?
+[ "$s" = 1 ] && [ "$s2" = 1 ] && [ "$(grep -c 'are for the script.s tests, with FAILOVER_EVIDENCE' "$work/hooks.txt")" = 2 ] && [ "$(ran hooks)" = 0 ]
+verdict "a test hook set without FAILOVER_EVIDENCE is refused" $? hooks
+
+ev="$work/ev-attempts"
+# An attempt at another commit: attempts.md lists both, the earlier one with its verdict.
+s=$(FAKE_SLOW=3 run attempts-1)
+git checkout -q -- . && git clean -qfd bench/results
+commit --allow-empty -m "a second attempt" && git update-ref refs/remotes/origin/main HEAD
+s2=$(run attempts-2)
+[ "$s" = 0 ] && [ "$s2" = 0 ] && grep -q "^| ${fake:0:12} | 10 of 10 | not met |$" bench/results/phase1-failover/attempts.md &&
+  grep -q "^| $(git rev-parse HEAD | cut -c1-12) | 10 of 10 | met |$" bench/results/phase1-failover/attempts.md
+verdict "every attempt, at every commit, is listed with its verdict" $? attempts-2
+git checkout -q -- . && git clean -qfd bench/results
+reset
+
+ev="$work/ev-build"
+# The binary built by the script itself (a fake go that copies the fake binary): each run
+# says it was built by failover.sh; and a tree that changes while it builds is refused.
+mkdir -p "$work/gobin"
+cat > "$work/gobin/go" <<'GO'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "test -c") cp "$FAKE_BIN" "$4"; [ -n "${FAKE_GO_DIRTY:-}" ] && touch "$(git rev-parse --show-toplevel)/stray"; exit 0 ;;
+  "version "*) echo "go version go0.0 fake/amd64" ;;
+  "env GOFLAGS") echo "" ;;
+esac
+GO
+chmod +x "$work/gobin/go"
+build() { PATH="$work/gobin:$PATH" FAKE_BIN="$work/fake.test" FAILOVER_EVIDENCE=$ev FAILOVER_CPUS=0 timeout 120 bash bench/failover.sh > "$work/$1.txt" 2>&1; echo $?; }
+s=$(FAKE_GO_DIRTY=1 build build-dirty)
+rm -f stray
+[ "$s" = 1 ] && grep -q 'the tree or HEAD changed while the test binary was built' "$work/build-dirty.txt" && [ "$(ran build-dirty)" = 0 ] &&
+  s=$(build build) && [ "$s" = 0 ] && [ "$(ran build)" = 10 ] &&
+  [ "$(cat bench/results/phase1-failover/run*/binary | sort -u)" = "built by failover.sh from $fake" ]
+verdict "the script's own binary is recorded as built by it, and a tree that changes while it builds is refused" $? build
+git checkout -q -- . && git clean -qfd bench/results
 reset
 
 ev="$work/ev-lock"

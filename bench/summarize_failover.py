@@ -3,24 +3,34 @@
     python3 bench/summarize_failover.py bench/results/phase1-failover   # the summary
     python3 bench/summarize_failover.py --check <run folder>              # does one run count?
     python3 bench/summarize_failover.py --runs                            # how many runs
+    python3 bench/summarize_failover.py --attempts <results root>         # every attempt
 
 bench/failover.sh makes RUNS runs of the failure test's good case ("leader killed") with
 GEODISPATCH_FAILURE_TICK=production, each in a folder of its own (run1, run2, ...) holding:
 run.status (how the test ended), commit (the clean commit it was built from), machine
-(where it ran), and the test's leader-killed.json and leader-killed.csv. The rules were written before any run
+(where it ran), clocks (the run's elapsed time by the wall clock and by the monotonic
+clock), binary (who built the test binary), load (the load average before it), and the
+test's leader-killed.json and leader-killed.csv. The rules were written before any run
 (docs/notes/2027-01-01-the-failover-measured-at-productions-timing.md).
 
-A run counts only if the test ended with exit 0, its report lists no problem, and it names
-production's timing (TICK, ELECTION_TICKS). Nothing is reported unless every run names
-the same commit and the same machine. "Writable again" is the time from the kill to the end of the first write
-started after the kill that the shard answered with a result (FirstAnsweredMs). The
-outline's target (the shard writable again within 2 s) is met only if all RUNS runs count
-and each one's FirstAnsweredMs is under TARGET_MS. The summary also says whether every
-client could write again within TARGET_MS (UnavailableMs), which is stricter.
+A run counts only if the test ended with exit 0, its report lists no problem, it names
+production's timing (TICK, ELECTION_TICKS) and the run's settings, its wall-clock and
+monotonic times agree within CLOCKS_AGREE_S (no sign that the machine slept during it),
+and its folder holds the calls, the commit and the machine. Nothing is reported unless
+every run names the same commit and the same machine. "Writable again" is the time from
+the kill to the end of the first write started after the kill that the shard answered
+with a result (FirstAnsweredMs). The outline's target (the shard writable again within
+2 s) is met only if all RUNS runs count and each one's FirstAnsweredMs is under TARGET_MS.
+The summary also says whether every client could write again within TARGET_MS
+(UnavailableMs), which is stricter.
+
+drawable() is what the charts (bench/plot_failover.py) may be drawn from; it needs no
+matplotlib, so that its refusals are tested in CI.
 """
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import statistics
@@ -30,9 +40,26 @@ RUNS = 10
 TICK = "100ms"
 ELECTION_TICKS = 10
 TARGET_MS = 2000.0
+CLOCKS_AGREE_S = 2.0
 REPORT = "leader-killed.json"
 OPS = "leader-killed.csv"
 FIGURES = ("ElectionMs", "FirstAnsweredMs", "UnavailableMs", "LongestGapMs")
+SETTINGS = ("SnapshotEvery", "KeepEntries", "TryTimeoutMs")
+
+
+def is_time(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+
+
+def clocks_of(run_dir: str):
+    """The run's (wall, monotonic) elapsed seconds from its clocks file, or None."""
+    try:
+        with open(os.path.join(run_dir, "clocks"), encoding="utf-8") as f:
+            words = f.read().split()
+        wall, mono = float(words[words.index("wall") + 1]), float(words[words.index("monotonic") + 1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return wall, mono
 
 
 def problems(run_dir: str) -> list[str]:
@@ -61,9 +88,18 @@ def problems(run_dir: str) -> list[str]:
     elif report.get("Problems"):
         found.append(f"the failure test's checks found problems: {report.get('Problems')}")
     for k in FIGURES:
-        v = rep.get(k)
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0:
-            found.append(f"{k} is not a time: {v!r}")
+        if not is_time(rep.get(k)):
+            found.append(f"{k} is not a time: {rep.get(k)!r}")
+    for k in SETTINGS:
+        if not is_time(rep.get(k)):
+            found.append(f"the setting {k} is not recorded: {rep.get(k)!r}")
+    if not isinstance(rep.get("DataFS"), str) or not rep.get("DataFS"):
+        found.append("the data's file system is not recorded")
+    c = clocks_of(run_dir)
+    if c is None:
+        found.append("no clocks")
+    elif abs(c[0] - c[1]) > CLOCKS_AGREE_S:
+        found.append(f"the clocks disagree: {c[0]:.1f} s by the wall clock, {c[1]:.1f} s monotonic (the machine may have slept)")
     if not os.path.isfile(os.path.join(run_dir, OPS)):
         found.append(f"no {OPS}")
     if not commit_of(run_dir):
@@ -125,8 +161,8 @@ def summarize(results: str) -> dict:
     if counted:
         out["median"] = {k: statistics.median(r[k] for r in counted) for k in FIGURES}
         out["max"] = {k: max(r[k] for r in counted) for k in FIGURES}
-        # The run drawn as the timeline: the one with the median FirstAnsweredMs (the lower
-        # of the two middle ones when the count is even), the earlier run on a tie.
+        # The run drawn as the timeline: the lower of the two middle runs by FirstAnsweredMs
+        # (with an odd count, the middle one), the earlier run on a tie.
         order = sorted(counted, key=lambda r: (r["FirstAnsweredMs"], r["run"]))
         out["drawn"] = order[(len(order) - 1) // 2]["run"]
     if len(counted) == RUNS:
@@ -136,6 +172,52 @@ def summarize(results: str) -> dict:
         out["target_met"] = None  # not judged: not every run counts
         out["problems"] = [f"only {len(counted)} of {RUNS} runs count; the target is not judged"]
     return out
+
+
+def drawable(results: str):
+    """The summary, and the drawn run's report and calls, for the charts; raises ValueError
+    if they must not be drawn: a summary that does not report in full or no longer matches
+    the runs, a drawn run that does not count, no calls, or no catch-up by snapshot."""
+    with open(os.path.join(results, "summary.json"), encoding="utf-8") as f:
+        s = json.load(f)
+    if s.get("problems") or s.get("target_met") is None or "drawn" not in s:
+        raise ValueError(f"the summary does not report in full: {s.get('problems')}")
+    if json.loads(json.dumps(summarize(results))) != s:
+        raise ValueError("summary.json does not match the runs: summarize them again")
+    run_dir = os.path.join(results, f"run{s['drawn']}")
+    p = problems(run_dir)
+    if p:
+        raise ValueError(f"the drawn run does not count: {p}")
+    with open(os.path.join(run_dir, REPORT), encoding="utf-8") as f:
+        rep = json.load(f)
+    with open(os.path.join(run_dir, OPS), encoding="utf-8", newline="") as f:
+        ops = list(csv.DictReader(f))
+    if not ops:
+        raise ValueError("the drawn run has no calls")
+    cu = rep.get("CatchUp")
+    if not isinstance(cu, dict) or not cu.get("Installs") or not all(
+            isinstance(cu.get(k), (int, float)) for k in ("RestartedMs", "SentMs", "AnsweredMs")) \
+            or not cu["RestartedMs"] < cu["SentMs"] <= cu["AnsweredMs"]:
+        raise ValueError(f"the drawn run has no snapshot catch-up to draw: {cu!r}")
+    return s, rep, ops
+
+
+def attempts(root: str) -> str:
+    """Every attempt under root (one folder per commit, as bench/failover.sh keeps them),
+    with how many of its runs count and its verdict, as Markdown."""
+    lines = ["# Every attempt at the failover measurement", "",
+             "One line per commit the runs were made from, in the order of their folders' names; "
+             "the measurement reported is the one in this folder.", "",
+             "| Commit | Runs that count | Target (every run writable again within 2 s) |", "|---|---|---|"]
+    for name in sorted(os.listdir(root)):
+        d = os.path.join(root, name)
+        if not os.path.isdir(d):
+            continue
+        s = summarize(d)
+        verdict = {True: "met", False: "not met", None: "not judged"}[s.get("target_met")] \
+            if "target_met" in s else "not reported: " + "; ".join(s.get("problems", []))
+        lines.append(f"| {name} | {s.get('counted', 0)} of {RUNS} | {verdict} |")
+    return "\n".join(lines) + "\n"
 
 
 def markdown(s: dict) -> str:
@@ -163,7 +245,7 @@ def markdown(s: dict) -> str:
                      f"{'met' if s['target_met'] else 'not met'}. Every client within it in every run: "
                      f"{'yes' if s['every_client_within_target'] else 'no'}.")
     if "drawn" in s:
-        lines.append(f"Timeline drawn: run {s['drawn']} (the median time to writable again).")
+        lines.append(f"Timeline drawn: run {s['drawn']} (the lower of the two middle runs by time to writable again).")
     if s.get("commit"):
         lines.append(f"Commit: {s['commit']}.")
     if s.get("machine"):
@@ -180,6 +262,9 @@ def main(argv: list[str]) -> int:
         for x in p:
             print(f"does not count: {x}")
         return 1 if p else 0
+    if len(argv) == 3 and argv[1] == "--attempts":
+        sys.stdout.write(attempts(argv[2]))
+        return 0
     if len(argv) != 2 or argv[1].startswith("-"):
         print(__doc__.strip().splitlines()[0], file=sys.stderr)
         return 2

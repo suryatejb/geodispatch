@@ -1,4 +1,5 @@
-"""Tests of bench/summarize_failover.py's rules (the chart's are in check_plot_failover.py).
+"""Tests of bench/summarize_failover.py's rules, and of what the charts may be drawn from
+(drawable); the drawing itself is checked by hand (check_plot_failover.py).
 
     python3 -m unittest bench/test_summarize_failover.py
 """
@@ -18,7 +19,8 @@ COMMIT = "a" * 40
 
 
 def write_run(base, n, first=800.0, tick="100ms", ticks=10, problems=(), status="exit 0", commit=COMMIT,
-              machine="kernel k; cpu; 16000 MiB memory; CPUs 0-7 of 16; data on ext4", unavailable=None, csv=True):
+              machine="kernel k; cpu; 16000 MiB memory; CPUs 0-7 of 16", unavailable=None, csv=True,
+              clocks="wall 31.2 monotonic 31.1"):
     d = os.path.join(base, f"run{n}")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "run.status"), "w") as f:
@@ -29,10 +31,14 @@ def write_run(base, n, first=800.0, tick="100ms", ticks=10, problems=(), status=
     if machine is not None:
         with open(os.path.join(d, "machine"), "w") as f:
             f.write(machine + "\n")
+    if clocks is not None:
+        with open(os.path.join(d, "clocks"), "w") as f:
+            f.write(clocks + "\n")
     rep = {"Name": "leader killed", "Tick": tick, "ElectionTicks": ticks, "Lagging": 3, "Report": {"Problems": list(problems)},
            "ElectionMs": 500.0, "FirstAnsweredMs": first, "UnavailableMs": first + 200 if unavailable is None else unavailable,
-           "LongestGapMs": first + 50,
-           "CatchUp": {"RestartedMs": -3000.0, "AnsweredMs": -2000.0, "Installs": [{"AtMs": -2500.0, "Index": 321}]}}
+           "LongestGapMs": first + 50, "SnapshotEvery": 20, "KeepEntries": 100, "TryTimeoutMs": 300.0, "DataFS": "ext4",
+           "CatchUp": {"RestartedMs": -3000.0, "SentMs": -2100.0, "AnsweredMs": -2000.0,
+                       "Installs": [{"AtMs": -2500.0, "Index": 321}]}}
     with open(os.path.join(d, sf.REPORT), "w") as f:
         json.dump(rep, f)
     if csv:
@@ -121,15 +127,119 @@ class Rules(unittest.TestCase):
         self.all_runs()
         write_run(self.base, 3, commit="b" * 40)
         s = sf.summarize(self.base)
-        self.assertIn("2 commits", s["problems"][0])
+        self.assertIn("2 commits", s.get("problems", [""])[0])
         self.assertNotIn("target_met", s)
 
     def test_runs_from_two_machines_report_nothing(self):
         self.all_runs()
         write_run(self.base, 3, machine="another")
         s = sf.summarize(self.base)
-        self.assertIn("2 machine set-ups", s["problems"][0])
+        self.assertIn("2 machine set-ups", s.get("problems", [""])[0])
         self.assertNotIn("target_met", s)
+
+    def test_a_run_whose_clocks_disagree_does_not_count(self):
+        d = write_run(self.base, 1, clocks="wall 95.0 monotonic 31.0")
+        self.assertTrue(any("the clocks disagree" in p for p in sf.problems(d)))
+        self.assertEqual(sf.problems(write_run(self.base, 2, clocks="wall 33.0 monotonic 31.0")), [])
+
+    def test_a_run_without_clocks_does_not_count(self):
+        self.assertIn("no clocks", sf.problems(write_run(self.base, 1, clocks=None)))
+
+    def test_a_run_without_its_settings_does_not_count(self):
+        d = write_run(self.base, 1)
+        with open(os.path.join(d, sf.REPORT)) as f:
+            rep = json.load(f)
+        del rep["KeepEntries"], rep["DataFS"]
+        with open(os.path.join(d, sf.REPORT), "w") as f:
+            json.dump(rep, f)
+        p = sf.problems(d)
+        self.assertTrue(any("KeepEntries is not recorded" in x for x in p))
+        self.assertIn("the data's file system is not recorded", p)
+
+    def test_every_attempt_is_listed(self):
+        for c, first in (("a" * 40, 800.0), ("b" * 40, 2500.0)):
+            for n in range(1, sf.RUNS + 1):
+                write_run(os.path.join(self.base, c[:12]), n, first=first, commit=c)
+        os.makedirs(os.path.join(self.base, "cccccccccccc"))
+        out = sf.attempts(self.base)
+        self.assertIn("| aaaaaaaaaaaa | 10 of 10 | met |", out)
+        self.assertIn("| bbbbbbbbbbbb | 10 of 10 | not met |", out)
+        self.assertIn("| cccccccccccc | 0 of 10 | not judged |", out)
+
+
+class Drawable(unittest.TestCase):
+    """What the charts may be drawn from (summarize_failover.drawable)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def summary(self):
+        s = sf.summarize(self.base)
+        with open(os.path.join(self.base, "summary.json"), "w") as f:
+            json.dump(s, f)
+        return s
+
+    def full(self):
+        for n in range(1, sf.RUNS + 1):
+            write_run(self.base, n)
+        return self.summary()
+
+    def change_report(self, run, change):
+        path = os.path.join(self.base, f"run{run}", sf.REPORT)
+        with open(path) as f:
+            rep = json.load(f)
+        change(rep)
+        with open(path, "w") as f:
+            json.dump(rep, f)
+
+    def test_a_full_summary_is_drawable(self):
+        self.full()
+        s, rep, ops = sf.drawable(self.base)
+        self.assertEqual((s["drawn"], rep["Lagging"], len(ops)), (5, 3, 1))
+
+    def test_a_summary_not_in_full_is_not_drawn(self):
+        for n in range(1, sf.RUNS):
+            write_run(self.base, n)
+        self.summary()
+        with self.assertRaisesRegex(ValueError, "does not report in full"):
+            sf.drawable(self.base)
+
+    def test_a_summary_that_no_longer_matches_the_runs_is_not_drawn(self):
+        self.full()
+        write_run(self.base, 7, first=650.0)  # a run changed after the summary: a new median
+        with self.assertRaisesRegex(ValueError, "summary.json does not match the runs"):
+            sf.drawable(self.base)
+
+    def test_a_drawn_run_without_a_snapshot_install_is_not_drawn(self):
+        s = self.full()
+        self.change_report(s["drawn"], lambda r: r["CatchUp"].update(Installs=[]))
+        with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
+            sf.drawable(self.base)
+
+    def test_a_drawn_run_whose_follower_never_answered_is_not_drawn(self):
+        # The failure test leaves the answer's time unset, the zero time, if the follower
+        # never answered: far below zero in milliseconds from the kill.
+        s = self.full()
+        self.change_report(s["drawn"], lambda r: r["CatchUp"].update(AnsweredMs=-6.4e13))
+        with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
+            sf.drawable(self.base)
+
+    def test_a_drawn_run_without_the_sending_time_is_not_drawn(self):
+        s = self.full()
+        self.change_report(s["drawn"], lambda r: r["CatchUp"].pop("SentMs"))
+        with self.assertRaisesRegex(ValueError, "no snapshot catch-up to draw"):
+            sf.drawable(self.base)
+
+    def test_a_drawn_run_without_calls_is_not_drawn(self):
+        s = self.full()
+        with open(os.path.join(self.base, f"run{s['drawn']}", sf.OPS), "w") as f:
+            f.write("client,kind,key,start_ms,end_ms,outcome,code\n")
+        with self.assertRaisesRegex(ValueError, "the drawn run has no calls"):
+            sf.drawable(self.base)
 
 
 if __name__ == "__main__":

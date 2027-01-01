@@ -3,19 +3,21 @@
     python3 bench/summarize_failover.py bench/results/phase1-failover && python3 bench/plot_failover.py
 
 Writes two charts from bench/results/phase1-failover, both of the run that summary.json
-names as drawn (the median time to writable again):
+names as drawn (the lower of the two middle runs by time to writable again):
 - phase1-failover-timeline.png: each call a bar from its start to its end, one row per
   client, coloured by what the client learned;
 - phase1-snapshot-catch-up.png: the stopped follower's restart, each snapshot it
-  installed, and its first answered write (it answers only once caught up), over the
-  writes the group answered meanwhile. Every number comes from the saved run files. It draws nothing unless the summary
-reports in full (every run counts, one commit, one machine) and the drawn run counts.
+  installed, when the test sent it its first write and when that write was answered
+  (which it is only once the follower has caught up), over the writes the group answered
+  meanwhile.
+Every measured number and setting in them comes from the saved run files. It draws
+nothing that summarize_failover.drawable() refuses: a summary that does not report in
+full (every run counts, one commit, one machine) or no longer matches the runs, or a
+drawn run that does not count.
 """
 
 from __future__ import annotations
 
-import csv
-import json
 import os
 import sys
 import textwrap
@@ -48,28 +50,6 @@ plt.rcParams.update({
 })
 
 
-def load(results: str):
-    """The summary and the drawn run's report and calls; raises ValueError if it must not be drawn."""
-    with open(os.path.join(results, "summary.json"), encoding="utf-8") as f:
-        s = json.load(f)
-    if s.get("problems") or s.get("target_met") is None or "drawn" not in s:
-        raise ValueError(f"the summary does not report in full: {s.get('problems')}")
-    run_dir = os.path.join(results, f"run{s['drawn']}")
-    p = sf.problems(run_dir)
-    if p:
-        raise ValueError(f"the drawn run does not count: {p}")
-    with open(os.path.join(run_dir, sf.REPORT), encoding="utf-8") as f:
-        rep = json.load(f)
-    with open(os.path.join(run_dir, sf.OPS), encoding="utf-8", newline="") as f:
-        ops = list(csv.DictReader(f))
-    if not ops:
-        raise ValueError("the drawn run has no calls")
-    cu = rep.get("CatchUp")
-    if not isinstance(cu, dict) or not cu.get("Installs") or not cu.get("AnsweredMs", 0) > cu.get("RestartedMs", 0):
-        raise ValueError(f"the drawn run has no snapshot catch-up to draw: {cu!r}")
-    return s, rep, ops
-
-
 def timeline(s, rep, ops):
     clients = sorted({int(o["client"]) for o in ops})
     end = max(float(o["end_ms"]) for o in ops)
@@ -99,9 +79,10 @@ def timeline(s, rep, ops):
     fig.suptitle("Phase 1: the leader killed under load, and the group writable again", x=0.01, ha="left", fontsize=12)
     m = s["median"]
     fig.text(0.01, 0.01, textwrap.fill(
-        f"Run {s['drawn']} of {sf.RUNS}, the one with the median time to writable again. Each bar is one call (assign, "
-        f"complete or update), from its start to its end. A try that is not answered in 300 ms is given up and sent to "
-        f"another replica. The replicas run at production's timing: a {s['tick']} tick and {s['election_ticks']} ticks. "
+        f"Run {s['drawn']} of {sf.RUNS}, the lower of the two middle runs by time to writable again. Each bar is one "
+        f"call (assign or complete), from its start to its end. A try that is not answered in {rep['TryTimeoutMs']:g} ms "
+        f"is given up and sent to another replica. The replicas run at production's timing: a {s['tick']} tick and "
+        f"{s['election_ticks']} ticks, with their data on {rep['DataFS']}. "
         f"Over all {sf.RUNS} runs, the median time to writable again was {m['FirstAnsweredMs'] / 1000:.2f} s "
         f"(the longest {s['max']['FirstAnsweredMs'] / 1000:.2f} s), and every client could write again after "
         f"{m['UnavailableMs'] / 1000:.2f} s at the median; target: within {s['target_ms'] / 1000:g} s. "
@@ -114,7 +95,7 @@ def catch_up(s, rep, ops):
     cu = rep["CatchUp"]
     t0 = cu["RestartedMs"]
     answered = sorted(float(o["end_ms"]) - t0 for o in ops if o["outcome"] == "1" and float(o["end_ms"]) >= t0)
-    end = cu["AnsweredMs"] - t0 + 500
+    end = cu["AnsweredMs"] - t0 + 500  # half a second past the answer
     answered = [a for a in answered if a <= end]
     fig, ax = plt.subplots(figsize=(10, 4.6))
     fig.subplots_adjust(left=0.09, right=0.98, top=0.86, bottom=0.3)
@@ -124,9 +105,10 @@ def catch_up(s, rep, ops):
                 xytext=(-6, 6), textcoords="offset points", ha="right", va="bottom", fontsize=8, color=TEXT)
     top = max(len(answered), 1)
     marks = [("restarted", 0.0)] + [(f"installed a snapshot\nat index {i['Index']:,}", i["AtMs"] - t0) for i in cu["Installs"]] \
-        + [("answered its first write:\ncaught up", cu["AnsweredMs"] - t0)]
+        + [("first write sent", cu["SentMs"] - t0), ("first write answered", cu["AnsweredMs"] - t0)]
     for k, (label, at) in enumerate(marks):
-        ax.axvline(at, color=ORANGE if 0 < k < len(marks) - 1 else TEXT, linewidth=1.5 if 0 < k < len(marks) - 1 else 1,
+        install = 0 < k < len(marks) - 2
+        ax.axvline(at, color=ORANGE if install else TEXT, linewidth=1.5 if install else 1,
                    linestyle="-" if k == 0 else (0, (4, 3)))
         ax.annotate(f"{label}\n{at / 1000:.2f} s", (at, top * (0.95 - 0.22 * (k % 3))), xytext=(4, 0),
                     textcoords="offset points", va="top", fontsize=8, color=TEXT)
@@ -139,18 +121,21 @@ def catch_up(s, rep, ops):
     n = len(cu["Installs"])
     fig.text(0.01, 0.01, textwrap.fill(
         f"Run {s['drawn']} of {sf.RUNS} (the one drawn in the failover timeline). The follower was stopped while the "
-        f"load ran and the leader compacted its log (a snapshot every 20 entries, 100 kept), so on its restart it had "
-        f"to install {'a snapshot' if n == 1 else f'{n} snapshots'} rather than take the entries it missed. It answers "
-        f"a write only once it has applied that write's entry and every one before it, on its own state. The leader "
+        f"load ran and the leader compacted its log (a snapshot every {rep['SnapshotEvery']} entries, "
+        f"{rep['KeepEntries']} kept), so on its restart it installed {'a snapshot' if n == 1 else f'{n} snapshots'} "
+        f"before its first answered write, rather than take the entries it missed. It answers a write only once it has "
+        f"applied that write's entry and every one before it, on its own state, so the answer marks the latest the "
+        f"catch-up can have ended, not when it ended: the test sends that write only some time after it sees the "
+        f"install. The leader "
         f"was killed {-t0 / 1000:.2f} s after the restart. Production's timing: a {s['tick']} tick, {s['election_ticks']} "
-        f"ticks. Where it ran: {s['machine']}, over 127.0.0.1. Commit: {s['commit'][:12]}.", 150),
+        f"ticks, data on {rep['DataFS']}. Where it ran: {s['machine']}, over 127.0.0.1. Commit: {s['commit'][:12]}.", 150),
         ha="left", va="bottom", fontsize=8, color=MUTED)
     return fig
 
 
 def main() -> int:
     try:
-        s, rep, ops = load(RESULTS)
+        s, rep, ops = sf.drawable(RESULTS)
     except (OSError, ValueError) as e:
         print(f"plot_failover.py: not drawn: {e}", file=sys.stderr)
         return 1
