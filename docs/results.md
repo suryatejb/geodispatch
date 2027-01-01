@@ -148,8 +148,8 @@ catch-up ended; the test sends that write some time after it sees the install. D
   stalled a replica's loop for up to 2.36 s
   ([#52](https://github.com/suryatejb/geodispatch/issues/52)); here the restarted
   follower's longest gap between two ticks was 124 to 134 ms, against a 100 ms tick (the
-  killed leader's restart, which also installed a snapshot, had up to 136 ms; the first
-  starts, which installed none, 101 to 103 ms). The snapshots' size is not recorded. A
+  killed leader's restart, which also installed a snapshot, had up to 136 ms; the stopped
+  follower's first start, which installed none and ended before the kill, 101 to 103 ms). The snapshots' size is not recorded. A
   slower machine could bring those stalls back.
 - The 10 runs do not record whether the replicas ran batched. The runner refuses the
   tests' switch that turns batching off, and the failure test checks, when each replica

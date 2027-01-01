@@ -43,19 +43,27 @@ whether that stops the failover target being met.
   and 2,350), 156 to 829 ms after its restart. In that start, its longest gap between two
   ticks was 124 to 134 ms, against a 100 ms tick. The killed leader's restart, later in
   each run, also installed a snapshot (at an index between 3,772 and 4,788), and had 124
-  to 136 ms. Each replica's first start, which installed nothing, had 101 to 103 ms. So
-  every start that installed a snapshot had a gap 21 to 35 ms longer than every start
-  that did not; these runs cannot tell the install apart from the rest of a restart's
-  catching up. (The first version of these notes quoted 101 to 103 ms for the
+  to 136 ms. The stopped follower's first start, which installed nothing, had 101 to
+  103 ms; it ended before the compaction, the kill and the election. The logs have no
+  other start without an install: the killed leader's first start has no report (it was
+  killed with SIGKILL), and the third replica, never stopped, has no report line in any
+  run, for a reason not yet established. So the two starts with an install had gaps
+  21 to 35 ms longer than the one start without; both ran after the kill or across it, so
+  these runs cannot tell the install apart from the rest of a restart's catching up or
+  from the failover itself. (The first version of these notes quoted 101 to 103 ms for the
   restarted follower: it took the first start's line for the restart's. The review of
   this change found it; each line in the runs' logs names its start. The answer to that
   review then implied that the killed leader's restart installed nothing; the AI tool
   found from the same logs, before the next review, that it installed a snapshot too.)
 - Gaps between messages were longer. Apart from the killed leader's silence until its
-  restart (7.0 to 7.5 s) and the stopped follower's downtime, the longest were in run 6,
-  where replicas 1 and 2 heard nothing from each other for 704 and 705 ms, and in run 8,
-  where replica 1 heard nothing from replica 2 for 1.165 s. Each involves the killed
-  leader's restart, which came after the kill. They are not explained.
+  restart (7.0 to 7.5 s, seen in runs 2, 8 and 10; in the other runs no reported line
+  shows it), the longest were in run 6, where replicas 1 and 2 heard nothing from each
+  other for 704 and 705 ms, and in run 8, where replica 1 heard nothing from replica 2
+  for 1.165 s. Replica 1's gaps are in the killed leader's restart, which came wholly
+  after the kill. Replica 2's 704 ms gap in run 6 is in the restarted follower's start,
+  which spans the kill, and the lines have no times, so when it fell is not known; that
+  it matches the 705 ms gap suggests after the kill, but that is inferred. None of them
+  is explained.
 - The test cannot show an install during a failover: it sends its first write to the
   restarted follower only after it sees the install (and 500 ms more), and kills the
   leader only after that write is answered. So in every run the install was over before
@@ -79,16 +87,17 @@ expectation (anticipated, not yet encountered), not a measured result.
 The runs do not record whether the replicas ran batched
 ([#81](https://github.com/suryatejb/geodispatch/issues/81)). The runner refuses
 `GEODISPATCH_TEST_BATCH`, and the failure test checks, when each replica stops, that its
-flag and raftnode's start line say batched; a run with a replica that was not batched
-would have failed, and all 10 passed. Every replica in the failure test starts through
-that check. So they ran batched: inferred from the test's code, not recorded.
+flag and raftnode's start line say batched. The start line is checked only for a
+replica whose output has it (`assignd: id=`). A run with such a replica that was not
+batched would have failed, and all 10 passed. Every replica in the failure test starts
+through that check. So they ran batched: inferred from the test's code, not recorded.
 
 ### The charts
 
 - The timeline's labels for the new leader's line and the first write answered were
   drawn over each other: the two came within 41 ms of each other in every run. Each label
   is now one line, a step higher than the one before, and each line has a dash of its
-  own; at this scale, two lines 20 ms apart still draw as one.
+  own; at this scale, two lines about 17 ms apart (run 8's) still draw as one.
 - The catch-up chart's label for the curve sat across the marks at its end. The curve is
   now named on the vertical axis. The label for the first write's sending is to the left
   of its line, since the answer's line comes just after it.
@@ -103,7 +112,11 @@ not count or the target is unjudged, if the committed summary is not what
 does not say it covers the default evidence folder, or if its reported row (the summary's
 commit, marked) is not the row `bench/summarize_failover.py --attempts` makes from the
 committed records. It does not check the numbers quoted in `docs/results.md` or drawn in
-the charts. This is the check the failover notes promised for this change.
+the charts. Of `attempts.md` it checks only the reported row: rows for other attempts,
+which the committed records cannot give back, could be added or removed and it would
+still pass. Two of its failure branches (no temporary folder; the row not made again)
+guard against the machine, a failed copy or a failed Python call, and have no planted
+fault. This is the check the failover notes promised for this change.
 
 ### The known-bad inputs
 
