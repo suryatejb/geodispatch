@@ -11,10 +11,10 @@ tool found it while merging `main` into the failure test's branch (#21), and ran
 laptop (WSL, 16 logical CPUs, under the race detector). Each set of runs ran one after
 another on four CPUs of its own: two sets at once (CPUs 8-11 and 12-15) in the runs before
 the second review, three at once (CPUs 4-7, 8-11 and 12-15, 16 runs each) in each batch of
-48 after it, with other work on the other CPUs. Every run below passed the sleep check: each run's elapsed time on
-WSL's clock, on Linux's monotonic clock and on Windows' clock agreed within 2 s, and a
-heartbeat written every 10 s beside it had no gap over 30 s, so the laptop did not sleep
-during it.
+48 after it, with other work on the other CPUs. Every run below passed the sleep check:
+each run's elapsed time on WSL's clock, on Linux's monotonic clock and on Windows' clock
+agreed within 2 s, and a heartbeat written every 10 s beside it had no gap over 30 s, so
+the laptop did not sleep during it.
 
 ### Reproduced
 
@@ -58,7 +58,7 @@ The last column is the AI tool's inference from each row, not something the runs
 | Raft's log, b1 | the leader was killed last; the first pre-vote came 2.44 s after, 0.06 s before the end: a change inside the run, which tries still in flight could have met. The tries were not logged | not known; likely either |
 | Raft's log, a4 | the leader was killed first; there was no leader until 3.55 s after, 1.04 s after the next kill, inside the run. The tries were not logged, so why none met it is not known; it fits herding | not known |
 | every try, a6 | the leader was killed last; replica 2's pre-vote came 2.17 s after, 0.33 s before the end, and no new term came before the end (why the pre-vote led to no new term is not known: no vote messages were kept). All six tries in flight were waiting on replica 1 | likely either: a longer wait lets the election finish; spread clients would have had tries on replica 2 at its pre-vote |
-| every try, b4 | the leader was killed second; replica 1's pre-vote came 2.52 s after, 17 ms after the next kill (of replica 3), when all six tries had just failed together on replica 3 and were in their pause; replica 1 won a new term 9 ms later, 2.49 s before the end, with replica 2 already at that term; no later change on replicas 1 and 2; replica 3, restarted, joined the new term 1.18 s before the end; the run counted no try that met any of these | likely the longer wait (the election well before the next kill); whether the random pause alone would have helped is not known |
+| every try, b4 | the leader was killed second; replica 1's pre-vote came 2.525 s after, 17 ms after the next kill (of replica 3), when all six tries had just failed together on replica 3 and were in their pause; replica 1 won a new term 9 ms later, 2.49 s before the end, with replica 2 already at that term; no later change on replicas 1 and 2; replica 3, restarted, joined the new term 1.18 s before the end; the run counted no try that met any of these | likely the longer wait (the election well before the next kill); whether the random pause alone would have helped is not known |
 | every try, b5 | the leader was killed last; replica 1 won a new term with replica 3's vote 1.98 s after, 0.53 s before the end, while all six tries were waiting on replica 2, which learned of the term 1 ms after their deadline | spreading the clients |
 | every try, b7 | the leader was killed last; no pre-vote came in the 2.5 s before the end | the longer wait |
 
@@ -101,8 +101,8 @@ Checks:
 - `TestTheKillsLeaveTimeForAnElection` fails if `afterEachKill` is under the longest election
   timeout and twice the worst stall, or if the run it implies (1.5 s, three waits, and the
   last tries' 1 s deadline with the pause of up to 110 ms after a failed one) reaches a
-  lease (30 s), which the model leaves out; the test
-  itself still fails any run that took 30 s;
+  lease (30 s), which the model leaves out; the test itself still fails any run that took
+  30 s;
 - the test fails if the load stayed on for less than `afterEachKill` after any one kill,
   until the next kill or the end of the load;
 - the test now logs how long the run and Porcupine's check took, and how many tries found a
@@ -127,10 +127,10 @@ Porcupine took 0.03 to 0.05 s for the longer history, against its 20 s limit; ea
 24 to 25 s.
 
 Then 48 runs on de30c03 (the first two fixes, after the second review), from a clean copy,
-16 one after another on each of three sets of four CPUs, the three sets at once: all 48 passed, but the fewest tries that
-saw a change in a run was 1, and the next fewest 2; the other 46 had 6 to 18. A run with 1
-was one try away from failing, so a miss was still likely enough to matter, and the random
-pause above was added.
+16 one after another on each of three sets of four CPUs, the three sets at once: all 48
+passed, but the fewest tries that saw a change in a run was 1, and the next fewest 2; the
+other 46 had 6 to 18. A run with 1 was one try away from failing, so a miss was still
+likely enough to matter, and the random pause above was added.
 
 With the pause, before its commit, 48 runs the same way, on a clean copy of de30c03 with
 the pause's diff applied (it changes only the test file, and the copied test file was

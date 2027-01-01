@@ -101,10 +101,11 @@ of 50 of its own ticks (2 s here), the leader checks whether it heard from a quo
 that window, and then starts the next. So a silence under 2 s can't end the leadership; one
 of 2 to 4 s ends it only if it covers a whole window; one of 4 s or more always does. Two
 stalls with no message between them, about 1.8 s, would keep the leadership. Three, about
-2.7 s, would be longer than the window and could end it. The test does not check that the
-follower sends between syncs. In run 51607969975, the 700 ms case at the test timing (a
-30 ms tick) showed a tick gap of 724 ms, one stall, and in run 51617148142 (CI on
-c1f8aa0), the 900 ms case at the test timing showed 906 ms.
+2.7 s, would be longer than the window and could end it (anticipated, not yet
+encountered). The test does not check that the follower sends between syncs. In run
+51607969975, the 700 ms case at the test timing (a 30 ms tick) showed a tick gap of
+724 ms, one stall, and in run 51617148142 (CI on c1f8aa0), the 900 ms case at the test
+timing (a 40 ms tick by then) showed 906 ms.
 
 ### The rule, and the timing
 
