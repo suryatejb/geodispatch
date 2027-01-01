@@ -64,12 +64,15 @@ def timeline(s, rep, ops):
                        facecolors=color, edgecolor="white", linewidth=0.3)
     marks = (("leader killed", 0.0), ("new leader's line", rep["ElectionMs"]),
              ("first write answered", rep["FirstAnsweredMs"]))
+    # One line per label, each a step higher than the one before: the first write is often
+    # answered within tens of ms of the new leader's line, so labels side by side collide;
+    # and a dash of its own for each line, which can be drawn almost on top of each other.
     for i, (label, at) in enumerate(marks):
-        ax.axvline(at, color=TEXT, linewidth=1, linestyle=(0, (4, 3)) if i else "-")
-        ax.annotate(f"{label}\n{at / 1000:.2f} s", (at, len(clients) - 0.4), xytext=(4, 0), textcoords="offset points",
-                    va="bottom", fontsize=8, color=TEXT)
+        ax.axvline(at, color=TEXT, linewidth=1, linestyle=("-", (0, (1, 2)), (0, (4, 3)))[i])
+        ax.annotate(f"{label} {at / 1000:.2f} s", (at, len(clients) - 0.45 + 0.45 * i), xytext=(4, 0),
+                    textcoords="offset points", va="bottom", fontsize=8, color=TEXT)
     ax.set_yticks(range(len(clients)), [f"client {c}" for c in clients])
-    ax.set_ylim(-0.6, len(clients) + 0.6)
+    ax.set_ylim(-0.6, len(clients) + 1.0)
     ax.set_xlim(-BEFORE_MS, end)
     ax.set_xlabel("ms from the kill")
     ax.grid(axis="y", visible=False)
@@ -100,8 +103,6 @@ def catch_up(s, rep, ops):
     fig.subplots_adjust(left=0.09, right=0.98, top=0.86, bottom=0.3)
     ax.step([0.0] + answered, range(len(answered) + 1), where="post", color=BLUE, linewidth=2,
             label="writes the group answered since the restart")
-    ax.annotate("writes the group answered\nsince the restart", (answered[-1] if answered else 0, len(answered)),
-                xytext=(-6, 6), textcoords="offset points", ha="right", va="bottom", fontsize=8, color=TEXT)
     top = max(len(answered), 1)
     marks = [("restarted", 0.0)] + [(f"installed a snapshot\nat index {i['Index']:,}", i["AtMs"] - t0) for i in cu["Installs"]] \
         + [("first write sent", cu["SentMs"] - t0), ("first write answered", cu["AnsweredMs"] - t0)]
@@ -109,12 +110,15 @@ def catch_up(s, rep, ops):
         install = 0 < k < len(marks) - 2
         ax.axvline(at, color=ORANGE if install else TEXT, linewidth=1.5 if install else 1,
                    linestyle="-" if k == 0 else (0, (4, 3)))
-        ax.annotate(f"{label}\n{at / 1000:.2f} s", (at, top * (0.95 - 0.22 * (k % 3))), xytext=(4, 0),
-                    textcoords="offset points", va="top", fontsize=8, color=TEXT)
+        # The first write's sending is labelled to the left of its line, since its answer's
+        # line comes close after it.
+        left = k == len(marks) - 2
+        ax.annotate(f"{label}\n{at / 1000:.2f} s", (at, top * (0.95 - 0.22 * (k % 3))), xytext=(-4 if left else 4, 0),
+                    textcoords="offset points", ha="right" if left else "left", va="top", fontsize=8, color=TEXT)
     ax.set_xlim(-200, end)
     ax.set_ylim(0, top * 1.08)
     ax.set_xlabel("ms from the lagging replica's restart")
-    ax.set_ylabel("writes answered")
+    ax.set_ylabel("writes the group answered\nsince the restart")
     fig.suptitle(f"Phase 1: a stopped follower catches up from a snapshot (replica {rep['Lagging']})", x=0.01,
                  ha="left", fontsize=12)
     n = len(cu["Installs"])
