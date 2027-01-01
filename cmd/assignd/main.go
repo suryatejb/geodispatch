@@ -70,7 +70,7 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.StringVar(&o.tmpfs, "tmpfs-dir", "/dev/shm/geodispatch", "a directory on a tmpfs, for the marker that outlives the process but not the machine")
 	fs.BoolVar(&o.isNew, "new", false, "create the group: only at the replica's first start")
 	fs.DurationVar(&o.tick, "tick", 100*time.Millisecond, "Raft's tick: the leader's heartbeat")
-	fs.IntVar(&o.electionTicks, "election-ticks", raftnode.DefaultElectionTicks, "Raft's election timeout in ticks: a follower that hears no leader for this many ticks to twice as many less one starts an election")
+	fs.IntVar(&o.electionTicks, "election-ticks", raftnode.DefaultElectionTicks, "Raft's election timeout in ticks: a follower that hears no leader for this many ticks to twice as many less one starts an election; 2 to 100 (a failover waits for it)")
 	fs.DurationVar(&o.expireEvery, "expire-every", time.Second, "how often the leader ends leases that were not renewed")
 	fs.Uint64Var(&o.snapshotEvery, "snapshot-every", 0, "Raft entries applied between snapshots of the state machine (0: 10,000)")
 	fs.Uint64Var(&o.keepEntries, "keep-entries", 0, "entries before a snapshot kept in memory for a follower a little behind (0: 5,000)")
@@ -324,8 +324,26 @@ func run(ctx context.Context, o options) int {
 	apiSrv.Stop()
 	raftSrv.Stop()
 	status = stop(status)
+	fmt.Printf("assignd: stalls: %s\n", stallsLine(n.Stalls()))
 	fmt.Println("assignd: stopped")
 	return status
+}
+
+// stallsLine says how long the replica went without a tick, and without a message of
+// one term from each other replica, at the longest (raftnode.Stalls), on one line: the
+// tests report it.
+func stallsLine(s raftnode.Stalls) string {
+	from := make([]uint64, 0, len(s.From))
+	for id := range s.From {
+		from = append(from, id)
+	}
+	sort.Slice(from, func(i, j int) bool { return from[i] < from[j] })
+	var b strings.Builder
+	fmt.Fprintf(&b, "the longest gap between two ticks %v", s.Tick.Round(time.Millisecond))
+	for _, id := range from {
+		fmt.Fprintf(&b, "; between two messages from replica %d %v", id, s.From[id].Round(time.Millisecond))
+	}
+	return b.String()
 }
 
 // stopper is the part of raftnode.Node that stopping it uses.

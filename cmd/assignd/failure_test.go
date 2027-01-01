@@ -111,20 +111,27 @@ func leaderNow(t *testing.T, rs []*replica) (id, term uint64) {
 // productionTicks gives a replica the production election timeout, in place of the test
 // replicas' 50 ticks (replica.start), for the two tests about elections here: the
 // failure test measures a failover, and TestStepDownIsLogged a CheckQuorum step-down,
-// both counted in election timeouts.
-var productionTicks = []string{"-election-ticks", fmt.Sprint(raftnode.DefaultElectionTicks)}
+// both counted in election timeouts. They keep production's 10 ticks, at the tick of the
+// tests about elections (electionTestTick), as internal/raftnode's do, so that the worst
+// stall seen on CI can't end a leadership on its own (#42).
+var productionTicks = []string{"-election-ticks", fmt.Sprint(raftnode.DefaultElectionTicks), "-tick", electionTestTick.String()}
+
+// afterKill is how long the failure test keeps its load on after it kills the leader:
+// the longest election timeout (twice ElectionTicks ticks), then the 2 s the test gives
+// the clients to have a write answered by the new leader.
+const afterKill = 2*raftnode.DefaultElectionTicks*electionTestTick + 2*time.Second
 
 // requireProductionTicks fails the test unless each replica says, as it starts, that it
 // runs at the production election timeout. A test calls it after every start: a
 // restarted replica's output is that of its new start.
 func requireProductionTicks(t *testing.T, rs []*replica) {
 	t.Helper()
-	want := fmt.Sprintf(" election-ticks=%d\n", raftnode.DefaultElectionTicks)
+	want := fmt.Sprintf(" tick=%v election-ticks=%d\n", electionTestTick, raftnode.DefaultElectionTicks)
 	for _, r := range rs {
 		waitFor(t, fmt.Sprintf("replica %d's start line", r.id), 15*time.Second, func() bool { return strings.Contains(r.out.String(), "assignd: id=") })
 		if !strings.Contains(r.out.String(), want) {
-			t.Fatalf("a test about elections runs replica %d at another election timeout than the production %d ticks; its output:\n%s",
-				r.id, raftnode.DefaultElectionTicks, lastLines(r.out.String(), dumpLines))
+			t.Fatalf("a test about elections runs replica %d at another timing than the production %d ticks at the %v tick of the tests about elections; its output:\n%s",
+				r.id, raftnode.DefaultElectionTicks, electionTestTick, lastLines(r.out.String(), dumpLines))
 		}
 	}
 }
@@ -487,7 +494,7 @@ func runFailure(t *testing.T, mode failureMode) history.Run {
 		time.Sleep(history.LoadWindow)
 		s.paused.Store(false)
 	}
-	time.Sleep(2 * time.Second)
+	time.Sleep(afterKill)
 	close(stop)
 	wg.Wait()
 	// The log lines are read only now: a line logged just before the kill may still have

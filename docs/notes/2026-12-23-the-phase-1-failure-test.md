@@ -241,3 +241,28 @@ from this test's own replicas. So this test, and `TestStepDownIsLogged`, can see
 unplanned election on CI, which fails the run; the
 [election timeout's notes](2026-12-24-the-election-timeout.md) list them, and issue #42
 tracks it.
+
+### After merging the stall fix (#49)
+
+Main's stall fix (#49) gave the tests about elections their own tick: they run at the
+production 10 ticks, but at a 250 ms tick (`electionTestTick`), so that a follower's
+shortest wait, about 8 ticks or 2 s, is at least twice the worst stall seen on CI
+(900 ms), and a test checks that rule (`TestTheElectionTestsWithstandTheWorstStall`).
+Merging main into this branch, I gave this test and `TestStepDownIsLogged` the same
+timing: `productionTicks` now also sets `-tick` to `electionTestTick`, and
+`requireProductionTicks` checks both from each start line. The load after the kill ran
+for 2 s, which at a 20 ms tick was several elections long but at a 250 ms tick is under
+one; it now runs for `afterKill`, the longest election timeout (twice 10 ticks, 5 s at
+250 ms) plus the 2 s the test gave the clients before, 7 s in all, so a new leader can be
+elected and answer before the load stops. A shortest wait of 2 s is ten times the 203 ms sync the last section found too
+slow for the 20 ms tick, which is what turned this branch's CI red (issue #42).
+
+The numbers in "Numbers from one run" were taken at the 20 ms tick, so they describe
+that timing only. At the 250 ms tick I expect the election, and with it the write
+unavailability, to take about twelve times as long (anticipated, not yet measured). They
+are not Phase 1 measurements; those come from main, with their own runs.
+
+Two of main's test fields clashed with this branch's names: `internal/raftnode`'s
+`logf` (this branch's cluster already has a `logf` for the replicas' log) and
+`cmd/assignd`'s `report` (this branch has a `report` method, and `go vet` refused the
+pair). Both became `reportf`.

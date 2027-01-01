@@ -72,8 +72,9 @@ func (f slowSyncFile) Sync() error {
 }
 
 var (
-	slowSyncLine = regexp.MustCompile(`^replica ([0-9]+): a log write and sync took [0-9.]+m?s \(the tick is 10ms\)`)
-	lateTickLine = regexp.MustCompile(`^replica ([0-9]+): [0-9.]+m?s between two ticks \(the tick is 10ms\)`)
+	// The two lines give the replica's tick, the test clusters' testTick.
+	slowSyncLine = regexp.MustCompile(`^replica ([0-9]+): a log write and sync took [0-9.]+m?s \(the tick is ` + regexp.QuoteMeta(testTick.String()) + `\)`)
+	lateTickLine = regexp.MustCompile(`^replica ([0-9]+): [0-9.]+m?s between two ticks \(the tick is ` + regexp.QuoteMeta(testTick.String()) + `\)`)
 	dropLine     = regexp.MustCompile(`^replica ([0-9]+) dropped a proposal: raft proposal dropped \(as State[A-Za-z]+, leader 0, term ([0-9]+)\)`)
 	dropMoreLine = regexp.MustCompile(`\); [0-9]+ more since the last such line$`)
 	moreLine     = regexp.MustCompile(`; [0-9]+ more since the last such line, the longest [0-9.]+m?s$`)
@@ -110,7 +111,7 @@ func TestSlowSyncsAndLateTicksAreLogged(t *testing.T) {
 	}{{"slow log writes", slowSyncLine}, {"late ticks", lateTickLine}} {
 		ls := got.matching(k.re)
 		if len(ls) == 0 {
-			t.Fatalf("no line about %s in %v of 50 ms syncs", k.name, took.Round(time.Millisecond))
+			t.Fatalf("no line about %s in %v of syncs %v slower", k.name, took.Round(time.Millisecond), 5*testTick)
 		}
 		// At most one a second for each replica: the first, then one per second after it.
 		most := int(took/time.Second) + 2

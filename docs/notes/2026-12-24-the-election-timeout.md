@@ -6,6 +6,11 @@ clusters use about 50 ticks for the tests that are not about elections, and the 
 about elections keep the production timeout. The open problem is
 [issue #42](https://github.com/suryatejb/geodispatch/issues/42).
 
+Later: the test clusters' ticks changed, to withstand the worst stall seen on CI
+([the test clusters' timing](2026-12-24-the-test-clusters-timing-and-the-stalls-on-ci.md)):
+30 ms for the tests not about elections, 200 ms for those about elections, which keep
+the 10 ticks. The times at the 10 ms test tick below are as they were before.
+
 ### Why
 
 The `internal/raftnode` tests failed on the CI runner with unplanned elections: a
