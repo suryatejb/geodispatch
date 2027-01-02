@@ -247,8 +247,9 @@ def summarize(results):
                     pass
                 if isinstance(d, dict) and "not counted" in problem:
                     note = d.get("config", {}).get("note", "") if isinstance(d.get("config"), dict) else ""
-                    measured_on[f"{setting} run {run}: "] = (str(d.get("git_commit") or "not recorded")[:12],
-                                                              note_machine(note) if isinstance(note, str) and note else "")
+                    full = str(d.get("git_commit") or "not recorded")
+                    measured_on[f"{setting} run {run}: "] = (full[:12], note_machine(note) if isinstance(note, str) and note else "",
+                                                              full, str(d.get("go_version") or "not recorded"))
                 problems.append(f"{setting} run {run}: {problem}")
             else:
                 notes.add(note_machine(d["config"].get("note", "")))
@@ -291,13 +292,21 @@ def summarize(results):
         for v in out["settings"].values():
             if v.pop("counted_runs", None):
                 v["counted_runs_left_out"] = True
-        # The figures of runs that did not count stay in the problems, each labelled with
-        # the commit and machine set-up it was measured on, so that none is read beside
-        # another as if they came from the same one.
-        for i, p in enumerate(out["problems"]):
-            for start, (commit, machine) in measured_on.items():
-                if p.startswith(start):
-                    out["problems"][i] = p + f" (measured on commit {commit}, {machine or 'machine set-up not recorded'})"
+    # The figures of runs that did not count stay in the problems. Each is labelled with the
+    # commit and machine set-up it was measured on when the runs are mixed, so that none is
+    # read beside another as if they came from the same one; and, mixed or not, when it was
+    # built from another commit than the counted runs (or no run counted), or with another
+    # Go than the attempt's set-up (with that Go): the runner leaves such a run in the
+    # attempt when it stops on it, and its figures must not be read as the attempt's.
+    setup_go = (out.get("go_setup") or "").split()[2:3]
+    for i, p in enumerate(out["problems"]):
+        for start, (commit, machine, full, go) in measured_on.items():
+            if not p.startswith(start):
+                continue
+            other_go = bool(setup_go) and go != setup_go[0]
+            if out["mixed"] or full not in commits or other_go:
+                out["problems"][i] = p + (f" (measured on commit {commit}" + (f", built with {go}" if other_go else "")
+                                          + f", {machine or 'machine set-up not recorded'})")
     out["commits"] = sorted(commits)
     # The highest rate at which every run counts and has its assign p99 under the latency
     # limit, at that rate and at every lower one; and what stopped it at the next rate up.

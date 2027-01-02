@@ -101,11 +101,20 @@ this entry records the run itself, what the AI tool decided, and what is not kno
   review, the commit and Go rules leave out the runs the runner itself stopped on, which
   stay in the attempt's folder for a later call at the same commit to go on from: a run
   whose status says it was built from another commit (that status must name the commit
-  its file names, and the attempt's commit), and, for the Go rule, one whose status says
-  the Go set-up changed or was refused around it. Known-good inputs of each kind pass. A
-  run file with no commit, no committed Go set-up and a start time that is not a real date
-  now fail with a reason, not a crash. An attempt with no readable run file fails with
-  "the run files do not all name one commit: []": the fail-safe limit above.
+  its file names, and the attempt's commit, which must differ), and, for the Go rule, one
+  whose status says the Go set-up changed or was refused around it. Known-good inputs of
+  each kind pass. A run file with no commit, no committed Go set-up, no committed start
+  time, and a start time that is not a real date each now fail with a reason, not a
+  crash. An attempt with no readable run file fails with "the run files do not all name
+  one commit: []": the fail-safe limit above. So does a run cut off after its result was
+  copied and before its status was written, if its file names another commit or Go.
+- **The figures of a run from another commit or Go are labelled** (after the second
+  final-diff review). Such a run can also be invalid, as the runs at 2,000 a second were,
+  and summarize labelled a run's figures with its commit only when the counted runs were
+  mixed, so its figures would have been listed under the attempt's commit and Go. It now
+  labels them whenever the run was built from another commit than the counted runs (or
+  none counted), or with another Go than the attempt's set-up, with that Go. The
+  committed summary is unchanged by this: every run file names the one commit and Go.
 - **The charts' lone points.** After the second and third reviews, on both latency charts,
   a series with one point (batching off, which counted only at 250 a second) is labelled
   above or under its marker, on the side away from the other series, whose line crossed
@@ -138,11 +147,16 @@ Planted faults, to be run three times each on the commit that merges, from a cle
 - a run's status saying the runner found it built from another commit when its file
   names the attempt's, when it names another attempt's commit, or when it names the
   attempt's own; a run with another Go whose status is near the runner's for a Go set-up
-  that changed, but not it.
+  that changed, but not it; no committed start time;
+- summarize labelling a not-counted run from another commit only when the runs are
+  mixed, not labelling one built with another Go, and not labelling them when no run
+  counted (each fails its own test in `bench/test_summarize_phase1.py`).
 
-Known-good inputs, which the check must pass, run the same way once: a run the runner
-found built from another commit, with the same Go or another, and a run with another Go
-whose status says the Go set-up changed during it, or was refused after it.
+Known-good inputs, which the check must pass, run the same way once, with the summaries
+made again by summarize as the runner makes them: a run the runner found built from
+another commit, with the same Go or another, or whose file names no commit or an empty
+one, and a run with another Go whose status says the Go set-up changed during it, or was
+refused after it.
 
 The charts' layout has no test (CI has no matplotlib); the AI tool looked at each chart
 after drawing it.

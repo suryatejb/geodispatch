@@ -10,11 +10,17 @@
 #     others as unreadable) names one commit, counted or not, except a run whose status
 #     says the runner found it built from another commit (the runner stops there, but the
 #     run file stays, and a later call at the same commit goes on): that status must name
-#     the commit its file names and the attempt's commit. The summary names that commit, or none when no run counted. The committed Go set-up
-#     (go-setup) names the Go version every run file was built with, except a run whose
-#     status says the Go set-up changed or was refused around it (the runner stops there
-#     too), or one built from another commit (stopped before its Go set-up was checked);
-#     with no other run file, there is no Go version to compare;
+#     the commit its file names and the attempt's commit, which must differ. The summary
+#     names that commit, or none when no run counted. The committed Go set-up (go-setup)
+#     names the Go version every run file was built with, except a run whose status says
+#     the Go set-up changed or was refused around it (the runner stops there too), or one
+#     built from another commit (stopped before its Go set-up was checked); with no other
+#     run file, there is no Go version to compare. summarize labels such a run's figures
+#     with the commit and Go it was built with. The statuses are matched as
+#     bench/phase1.sh writes them. A run cut off after its result was copied and before
+#     its status was written keeps "started; did not finish" beside its file, and if that
+#     file names another commit or Go, the check fails although the attempt is right: it
+#     fails safe there;
 #   - the committed start time (attempt-started) is a UTC time as the runner writes it,
 #     no later than the earliest run's start in the run files, and at most 10 minutes
 #     before it (the runner writes it just before the first run, whose build, group start
@@ -75,8 +81,9 @@ if s["mixed"] or len(s["commits"]) > 1:
 # found built from another commit: it stops there and says so in the run's status, but the
 # run file stays in the attempt, which a later call at the same commit goes on with. Such
 # a status must be true to its file, and name the attempt's commit. The summary names only
-# the commits of runs that count, none if none did. Sets are sorted by repr, so that a run
-# file with no commit, or one that is not a string, is reported, not a crash.
+# the commits of runs that count, none if none did. A value that is not a string (or none)
+# goes into the sets as its repr, and the sets are sorted by repr, so that a run file
+# with no commit, or one of another type, is reported, not a crash.
 runs = []
 for f in sorted(glob.glob(os.path.join(r, "*", "run*.json"))):
     try:
@@ -86,17 +93,23 @@ for f in sorted(glob.glob(os.path.join(r, "*", "run*.json"))):
         continue
     if isinstance(d, dict):
         runs.append((f, d, p1.read_status(f) or ""))
-BUILT = re.compile(r"exit -?\d+; built from (\S+), not ([0-9a-f]{40})")
+def key(v):
+    return v if v is None or isinstance(v, str) else repr(v)
+# As bench/phase1.sh writes them (its "built from" line prints the file's commit as Python
+# prints it: None when there is none, nothing when it is empty).
+BUILT = re.compile(r"exit -?\d+; built from (\S*), not ([0-9a-f]{40})")
 GOSTOP = re.compile(r"exit -?\d+; the Go set-up (changed during the run|after the run was refused or could not be read; see \S+ in the evidence folder)")
 built = [(f, d, m) for f, d, st in runs if (m := BUILT.fullmatch(st))]
 others = [(f, d, st) for f, d, st in runs if not BUILT.fullmatch(st)]
-commits = sorted({d.get("git_commit") for _, d, _ in others} | {m.group(2) for *_, m in built}, key=repr)
+commits = sorted({key(d.get("git_commit")) for _, d, _ in others} | {m.group(2) for *_, m in built}, key=repr)
 if len(commits) != 1 or not isinstance(commits[0], str) or not re.fullmatch(r"[0-9a-f]{40}", commits[0]):
     sys.exit(f"the run files do not all name one commit: {commits}")
 commit = commits[0]
 for f, d, m in built:
-    if m.group(1) != str(d.get("git_commit")) or m.group(1) == commit:
-        sys.exit(f"{os.path.relpath(f, r)}'s status says it was built from {m.group(1)}, but its file names {d.get('git_commit')!r}, and the attempt's commit is {commit}")
+    if m.group(1) != str(d.get("git_commit")):
+        sys.exit(f"{os.path.relpath(f, r)}'s status says it was built from {m.group(1)!r}, but its file names {d.get('git_commit')!r}")
+    if m.group(1) == commit:
+        sys.exit(f"{os.path.relpath(f, r)}'s status says it was built from another commit than the attempt's, but names the attempt's, {commit}")
 if s["commits"] not in ([], commits):
     sys.exit(f"the summary names the commits {s['commits']}, but the run files {commits}")
 # The Go set-up recorded for the attempt names the Go every run was built with, except the
@@ -104,11 +117,13 @@ if s["commits"] not in ([], commits):
 if not os.path.isfile(os.path.join(r, "go-setup")):
     sys.exit("the committed results have no go-setup, so the runs' Go can't be compared")
 setup = open(os.path.join(r, "go-setup"), encoding="utf-8").read().split()
-gos = sorted({d.get("go_version") for _, d, st in others if not GOSTOP.fullmatch(st)}, key=repr)
+gos = sorted({key(d.get("go_version")) for _, d, st in others if not GOSTOP.fullmatch(st)}, key=repr)
 if len(setup) < 3 or setup[:2] != ["go", "version"] or gos not in ([], [setup[2]]):
     sys.exit(f"the committed Go set-up names {' '.join(setup[:3])!r}, but the run files {gos}")
 n = sum(len(v["runs"]) if v["reported"] else len(v.get("counted_runs", [])) for v in s["settings"].values())
 verdict = {True: "met", False: "not met", None: "not reported"}[s["target"]]
+if not os.path.isfile(os.path.join(r, "attempt-started")):
+    sys.exit("the committed results have no attempt-started")
 started = open(os.path.join(r, "attempt-started"), encoding="utf-8").read().strip()
 if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", started):
     sys.exit(f"the committed start time {started!r} is not a UTC time as the runner writes it (YYYY-MM-DDTHH:MM:SSZ)")
