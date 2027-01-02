@@ -349,6 +349,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      # The Phase 1 runner records and checks the Go set-up (go version, go env).
+      - uses: ./.github/actions/go
       - name: Tests of the summary rules (fails if none run)
         run: python3 -m unittest discover -v -s bench -p "test_*.py"
       - name: The committed summary is what the run files give
