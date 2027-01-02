@@ -3,13 +3,16 @@
     python3 bench/summarize_phase1.py --settings        # one line per setting: name, then assignd flags | assignload flags
     python3 bench/summarize_phase1.py --placement       # the replicas' CPU lists, then the generator's
     python3 bench/summarize_phase1.py --check <runN.json> <setting>
+    python3 bench/summarize_phase1.py --attempts <root> [<reported> [<folder>]]  # every whole call's attempt
     python3 bench/summarize_phase1.py [results dir]     # writes summary.md and summary.json there
 
 The rules were written down before the runs, in
 docs/notes/2026-12-24-phase-1-measurements-decided-before-the-runs.md. A run counts only
 if every check below passes; a setting is reported only if all three of its runs count.
 Beside each runN.json, bench/phase1.sh writes runN.status: how tools/assigntest.sh ended
-("exit 0" if it ended cleanly). A run without "exit 0" there does not count.
+("exit 0" if it ended cleanly). A run without "exit 0" there does not count. It also
+writes runN.memory: the memory available before the run, and where that figure came from.
+A run whose figure did not come from /proc/meminfo (a test's hook) does not count.
 """
 
 import json
@@ -75,6 +78,19 @@ def read_status(path):
             return f.read().strip()
     except OSError:
         return None
+
+
+def memory_problem(path):
+    """Why the memory figure recorded before the run whose result is at <path> can't stand
+    for the machine's, or None: it must come from /proc/meminfo."""
+    try:
+        with open(path[:-len(".json")] + ".memory", encoding="utf-8") as f:
+            m = f.read().strip()
+    except OSError:
+        m = ""
+    if not m.endswith(", from /proc/meminfo"):
+        return f"the memory figure before the run is not from /proc/meminfo: {m or 'not recorded'}"
+    return None
 
 
 def run_problem(d, setting, run, status):
@@ -194,6 +210,12 @@ def note_machine(note):
 def summarize(results):
     """The summary of a results folder: results/<setting>/runN.json and runN.status."""
     out = {"settings": {}, "problems": [], "machine": "", "limits": LIMITS}
+    for key, name in (("evidence_folder", "evidence-folder"), ("go_setup", "go-setup")):
+        try:
+            with open(os.path.join(results, name), encoding="utf-8") as f:
+                out[key] = f.read().strip()
+        except OSError:
+            out[key] = ""
     notes, commits = set(), set()
     measured_on = {}  # a not-counted run's problem, by its start, to the commit and machine it ran on
     for setting in settings():
@@ -205,7 +227,7 @@ def summarize(results):
             try:
                 with open(path, encoding="utf-8") as f:
                     d = json.load(f)
-                problem = run_problem(d, setting, run, status)
+                problem = run_problem(d, setting, run, status) or memory_problem(path)
                 if not problem:
                     runs.append(figures(d))
                     counted.append(run)
@@ -444,6 +466,8 @@ def markdown(s):
                 f"{', '.join(s['no_snapshot'])}" if s["no_snapshot"] else "")
              + ". With few snapshots in a run, its snapshot p99 is in effect the slowest one's bucket.", "",
              f"Commit: {', '.join(s['commits']) or 'none counted'}", "",
+             "Evidence folder: " + EVIDENCE_FOLDERS.get(s.get("evidence_folder", ""), "not recorded") + "", "",
+             f"Go: {s.get('go_setup') or 'not recorded'}", "",
              f"Limits: {s['limits']}", "",
              f"Where they ran: {s['machine'] or 'not recorded'}", "",
              f"Latency limit (provisional; the outline sets none): in every run, the generator's assign p99 under "
@@ -486,6 +510,56 @@ def markdown(s):
     return "\n".join(lines)
 
 
+EVIDENCE_FOLDERS = {
+    "default": "the default one (from WSL, the Windows user's local application data).",
+    "PHASE1_EVIDENCE": "one set by PHASE1_EVIDENCE, for the script's tests: these runs are not a measurement.",
+}
+
+FOLDERS = {
+    "default": "These are the attempts recorded in the default evidence folder (from WSL, the "
+               "Windows user's local application data).",
+    "PHASE1_EVIDENCE": "These are the attempts recorded in a folder set by PHASE1_EVIDENCE, for the "
+                       "script's tests, whose runs are not a measurement: attempts recorded in any "
+                       "other folder are not listed.",
+}
+
+
+def attempts(root, reported="", folder=""):
+    """Every whole call's attempt under <root> (one folder per commit, as bench/phase1.sh
+    keeps them), in the order they started, with how many of its runs count and the
+    target's verdict, as Markdown; the one named <reported> is marked, and <folder>
+    (default or PHASE1_EVIDENCE) says which evidence folder <root> is in: attempts
+    recorded in another are not listed."""
+    total = RUNS * len(settings())
+    lines = ["# Every attempt at the Phase 1 measurements", "",
+             "One line per commit a whole call ran at, in the order the attempts started; "
+             "the measurements reported are the ones in this folder, marked. "
+             + FOLDERS.get(folder, "Which evidence folder they were recorded in is not known: attempts "
+                                   "recorded in any other are not listed."), "",
+             "| Commit | Started (UTC) | Runs that count | Target |", "|---|---|---|---|"]
+    rows = []
+    for name in os.listdir(root):
+        d = os.path.join(root, name)
+        if not os.path.isdir(d):
+            continue
+        s = summarize(d)
+        if s["mixed"]:
+            counted = "not counted: runs from more than one commit or machine set-up"
+        else:
+            n = sum(len(v["runs"]) if v["reported"] else len(v.get("counted_runs", [])) for v in s["settings"].values())
+            counted = f"{n} of {total}"
+        try:
+            with open(os.path.join(d, "attempt-started"), encoding="utf-8") as f:
+                started = f.read().strip()
+        except OSError:
+            started = ""  # none recorded: sorted first, as "unknown"
+        mark = " (reported here)" if name == reported else ""
+        verdict = {True: "met", False: "not met", None: "not reported"}[s["target"]]
+        rows.append((started, name, f"| {name}{mark} | {started or 'unknown'} | {counted} | {verdict} |"))
+    lines += [r for *_, r in sorted(rows)]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv):
     if argv[1:2] == ["--settings"]:
         for name, (server, loadgen) in settings().items():
@@ -495,12 +569,18 @@ def main(argv):
         print(" ".join(REPLICA_CPUS))
         print(LOADGEN_CPUS)
         return 0
+    if argv[1:2] == ["--attempts"]:
+        if len(argv) not in (3, 4, 5):
+            print("summarize_phase1.py: --attempts <root> [<reported> [<folder>]]", file=sys.stderr)
+            return 2
+        sys.stdout.write(attempts(*argv[2:]))
+        return 0
     if argv[1:2] == ["--check"]:
         path, setting = argv[2], argv[3]
         run = int(os.path.basename(path).removeprefix("run").removesuffix(".json"))
         try:
             with open(path, encoding="utf-8") as f:
-                problem = run_problem(json.load(f), setting, run, read_status(path))
+                problem = run_problem(json.load(f), setting, run, read_status(path)) or memory_problem(path)
         except FileNotFoundError:
             problem = f"no result ({read_status(path) or 'no exit status recorded'})"
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:

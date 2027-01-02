@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
 # Tests of bench/phase1.sh, in a throwaway clone of the current commit, with a fake
 # tools/assigntest.sh that writes a result at once, stamped the way a Go build of the tree
-# would be. No replica, no generator, no network.
+# would be, and a cmd.exe first on PATH that answers nothing, so that no case, even with a
+# fault planted in the script, can find the real evidence folder (it stops at "not in
+# WSL"). No replica, no generator, no network.
 #
 #   bash bench/test_phase1.sh
 #
 # Needs git and python3. Exits 1 if any case fails.
 set -uo pipefail
+# These do not reach a case from the caller's shell: the script's hooks (a case without
+# PHASE1_EVIDENCE must find no evidence folder), the Go settings it refuses or records,
+# the caller's go env file (GOENV is an empty file of the tests' own), and the fakes'
+# switches. The rest of the caller's environment (PATH, HOME and GOTOOLCHAIN among it)
+# does.
+unset PHASE1_EVIDENCE PHASE1_MEMINFO GOFLAGS GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT GOAMD64 GOFIPS140 GOARCH GOOS
+for v in "${!FAKE_@}"; do unset "$v"; done
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+: > "$work/go.env" && export GOENV="$work/go.env"
 git clone -q "$repo" "$work/repo" || exit 1
 cd "$work/repo" || exit 1
 git checkout -q "$(git -C "$repo" rev-parse HEAD)" && git switch -q -c test || exit 1
@@ -21,10 +31,22 @@ cat > tools/assigntest.sh <<'FAKE'
 # Fake: records the flags and placement it was given as cmd/assignload and assignd would,
 # at once. FAKE_* pick, by setting-name prefix, a run that leaves no result, an invalid
 # one, one whose script fails after its result, one built from another commit, and one
-# that leaves a stray file in the tree, and one that commits in it; FAKE_KILL_RUNNER kills
-# bench/phase1.sh itself.
+# that leaves a stray file in the tree, and one that commits in it, one that says it ran
+# on another machine, and one that sleeps (its PID in FAKE_PIDFILE); FAKE_KILL_RUNNER
+# kills bench/phase1.sh itself. FAKE_GOENV_W changes the Go set-up (go env -w, in GOENV)
+# during a run, before any other FAKE_ switch the Python part handles (FAKE_NO_RESULT
+# among them): to FAKE_GOENV_W_VALUE, by default
+# GOFLAGS=-buildvcs=true, a set-up that is not refused.
 if [ -n "${FAKE_KILL_RUNNER:-}" ] && [[ "$1" == "phase1-$FAKE_KILL_RUNNER-"* ]]; then
   kill -9 "$PPID"
+  exit 1
+fi
+if [ -n "${FAKE_SLEEP:-}" ] && [[ "$1" == "phase1-$FAKE_SLEEP-"* ]]; then
+  echo $$ > "$FAKE_PIDFILE"
+  exec sleep 60
+fi
+if [ "${GOWORK:-}" != off ]; then
+  echo "fake assigntest.sh: GOWORK is '${GOWORK:-}', not off" >&2
   exit 1
 fi
 if [ -n "${ASSIGNTEST_BIN_DIR:-}" ]; then
@@ -40,6 +62,8 @@ def picked(var):
 c = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 v = {flags[i]: flags[i + 1] for i in range(0, len(flags), 2)}
 rate = float(v["-rate"])
+if picked("FAKE_GOENV_W"):
+    subprocess.run(["go", "env", "-w", os.environ.get("FAKE_GOENV_W_VALUE", "GOFLAGS=-buildvcs=true")], check=True)
 if picked("FAKE_NO_RESULT"):
     sys.exit(1)
 if picked("FAKE_DIRTY"):
@@ -50,13 +74,14 @@ if picked("FAKE_COMMIT_DURING"):
 if picked("FAKE_OTHER_COMMIT"):
     c = "f" * 40
 valid = not picked("FAKE_INVALID")
+machine = "fake2" if picked("FAKE_MACHINE") else "fake"
 cpus = os.environ.get("REPLICA_CPUS", "unset").split()
 d = {"valid": valid, "invalid_because": [] if valid else ["planted"], "git_commit": c,
      "cpu_affinity": os.environ.get("LOADGEN_CPUS", "unset"),
      "config": {"assign_rate_per_sec": rate, "duration": v["-duration"], "warmup": v["-warmup"],
                 "vehicles": int(v["-vehicles"]), "max_in_flight": int(v["-max-in-flight"]),
                 "arrivals": v["-arrivals"], "seed": int(v["-seed"]),
-                "note": "fake replicas; replica data directories on ext4 (findmnt); fake; leader: replica 1; extra"},
+                "note": "fake replicas; replica data directories on ext4 (findmnt); " + machine + "; leader: replica 1; extra"},
      "server": {"info": {"server": "assignd", "git_commit": c, "faults": "none (built without faultinject)",
                          "batch": sflags[0].split("=")[1], "tick": "100ms", "election_ticks": "10",
                          "expire_every": "1s", "snapshot_every": "0", "keep_entries": "0",
@@ -76,6 +101,11 @@ commit -am "fake assigntest"
 # The fake commit stands for main: phase1.sh measures only a HEAD that origin/main contains.
 git update-ref refs/remotes/origin/main HEAD
 fake="$(git rev-parse HEAD)"
+
+mkdir -p "$work/bin"
+printf '#!/usr/bin/env bash\n# Fake cmd.exe: answers nothing, as outside WSL.\nexit 0\n' > "$work/bin/cmd.exe"
+chmod +x "$work/bin/cmd.exe"
+export PATH="$work/bin:$PATH"
 
 fails=0
 run() { # run <name> [prefix...]: the script, output in $work/<name>.txt; prints its exit status
@@ -111,6 +141,11 @@ verdict "a trial's runs go to the trials folder, not the records" $? trial
 s=$(run whole)
 [ "$s" = 0 ] && [ "$(staged phase1-results)" = 24 ] && [ "$(ran whole)" = 24 ] && [ "$(staged)" = 3 ] && [ "$(find bench/results/phase1 -name 'run*.json' | wc -l)" = 24 ] &&
   [ "$(find bench/results/phase1 -name 'run*.status' | wc -l)" = 24 ] && ! grep -rqF "$work" bench/results/phase1 &&
+  [ "$(sed 's/.*, from //' bench/results/phase1/*/run*.memory | sort | uniq -c | sed 's/^ *//')" = "24 /proc/meminfo" ] &&
+  grep -q "^| ${fake:0:12} (reported here) | [0-9T:Z-]* | 24 of 24 | met |$" bench/results/phase1/attempts.md &&
+  grep -q 'recorded in a folder set by PHASE1_EVIDENCE' bench/results/phase1/attempts.md &&
+  grep -q '^Evidence folder: one set by PHASE1_EVIDENCE, for the script.s tests: these runs are not a measurement' bench/results/phase1/summary.md &&
+  grep -q '^Go: go version go' bench/results/phase1/summary.md &&
   python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(0 if not s["problems"] and s["target"] is True and s["highest_rate"] == {"on": 2000, "off": 2000} else 1)' bench/results/phase1/summary.json &&
   [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | head -8 | sort -u)" = " run 1 (" ] &&
   [ "$(grep -o ' run [0-9] (' "$work/whole.txt" | sed -n '9,16p' | sort -u)" = " run 2 (" ]
@@ -121,6 +156,18 @@ s=$(run whole-again)
 [ "$s" = 0 ] && [ "$(ran whole-again)" = 0 ] && [ "$(grep -c 'recorded before (exit 0); not run again' "$work/whole-again.txt")" = 24 ]
 verdict "a whole call runs none again of the runs a whole call recorded before" $? whole-again
 git checkout -q -- . && git clean -qfd bench/results
+# A whole call at a second commit: its attempts.md lists both attempts, in the order they
+# started, the second marked as the one reported.
+commit --allow-empty -m "a second attempt" && git update-ref refs/remotes/origin/main HEAD
+sleep 1 # so that the second attempt starts a second later
+s=$(run whole-2)
+a=bench/results/phase1/attempts.md
+[ "$s" = 0 ] && [ "$(grep -c '^| [0-9a-f]\{12\}' "$a")" = 2 ] &&
+  grep -q "^| ${fake:0:12} | [0-9T:Z-]* | 24 of 24 | met |$" "$a" &&
+  grep -q "^| $(git rev-parse HEAD | cut -c1-12) (reported here) | [0-9T:Z-]* | 24 of 24 | met |$" "$a" &&
+  [ "$(grep -n "^| ${fake:0:12} " "$a" | cut -d: -f1)" -lt "$(grep -n "(reported here)" "$a" | cut -d: -f1)" ]
+verdict "every attempt, one line per commit, is listed in the order they started, the reported one marked" $? whole-2
+git checkout -q -- . && git clean -qfd bench/results && git reset -q --hard "$fake" && git update-ref refs/remotes/origin/main "$fake"
 
 ev="$work/ev-whole-cut"
 # A whole call that was cut off left "started; did not finish" in the records: the next
@@ -183,8 +230,25 @@ ev="$work/ev-memory"
 # Under 3 GB available: stop before the run.
 printf 'MemTotal: 16000000 kB\nMemAvailable: 2000000 kB\n' > "$work/meminfo"
 s=$(PHASE1_MEMINFO="$work/meminfo" run memory batch-on-250)
-[ "$s" = 1 ] && grep -q 'under 3 GB; stopping' "$work/memory.txt" && [ "$(ran memory)" = 0 ]
-verdict "too little memory stops the script before a run" $? memory
+[ "$s" = 1 ] && grep -q 'under 3 GB; stopping' "$work/memory.txt" && [ "$(ran memory)" = 0 ] && [ -z "$(ls "$ev/phase1-trials" 2>/dev/null)" ]
+verdict "too little memory stops the script before a run, and leaves no attempt" $? memory
+
+ev="$work/ev-memory-test"
+# A memory figure from the tests' hook: the runs are made, and none counts.
+printf 'MemTotal: 16000000 kB\nMemAvailable: 8000000 kB\n' > "$work/meminfo-big"
+s=$(PHASE1_MEMINFO="$work/meminfo-big" run memory-test batch-on-250)
+[ "$s" = 1 ] && [ "$(ran memory-test)" = 3 ] && [ "$(grep -c 'the memory figure before the run is not from /proc/meminfo' "$work/memory-test.txt")" = 3 ]
+verdict "runs whose memory figure came from the tests' hook do not count" $? memory-test
+
+# The memory hook left set in a shell, without PHASE1_EVIDENCE: refused before anything runs.
+PHASE1_MEMINFO="$work/meminfo" timeout 300 bash bench/phase1.sh batch-on-250 > "$work/hooks.txt" 2>&1; s=$?
+[ "$s" = 1 ] && grep -q 'PHASE1_MEMINFO is for the script.s tests, with PHASE1_EVIDENCE' "$work/hooks.txt" && [ "$(ran hooks)" = 0 ]
+verdict "the memory hook without PHASE1_EVIDENCE is refused" $? hooks
+
+# Without PHASE1_EVIDENCE, outside WSL (cmd.exe answers nothing): it stops before it writes anything.
+timeout 300 bash bench/phase1.sh batch-on-250 > "$work/nowsl.txt" 2>&1; s=$?
+[ "$s" = 1 ] && grep -q 'not in WSL; a measurement runs in WSL' "$work/nowsl.txt" && [ "$(ran nowsl)" = 0 ]
+verdict "without PHASE1_EVIDENCE outside WSL, no run is made" $? nowsl
 
 ev="$work/ev-dirty"
 # A tree that isn't clean is refused before any run.
@@ -223,8 +287,8 @@ exec 8> "$ev/phase1.lock"
 flock -n 8
 s=$(run lock batch-on-250)
 exec 8>&-
-[ "$s" = 1 ] && grep -q 'another call is running' "$work/lock.txt" && [ "$(ran lock)" = 0 ]
-verdict "a second call beside a running one is refused" $? lock
+[ "$s" = 1 ] && grep -q 'another call is running' "$work/lock.txt" && [ "$(ran lock)" = 0 ] && [ ! -e "$ev/phase1-trials" ]
+verdict "a second call beside a running one is refused, and leaves no attempt" $? lock
 
 ev="$work/ev-bindir"
 # Prebuilt binaries are for tools/test_assigntest.sh only: phase1.sh does not pass them on.
@@ -254,6 +318,159 @@ s=$(run settings)
 [ "$s" = 1 ] && grep -q 'expected 8 settings, got 10' "$work/settings.txt" && [ "$(ran settings)" = 0 ]
 verdict "settings other than the eight expected are refused" $? settings
 git reset -q --hard "$fake" && git update-ref refs/remotes/origin/main "$fake" && git clean -qfd bench/results
+
+ev="$work/ev-goenv"
+# Each Go variable that changes a build or a run, set in the shell: refused.
+ok=0
+for v in GOWORK GOEXPERIMENT CGO_ENABLED GODEBUG GOMAXPROCS GOGC GOMEMLIMIT; do
+  s=$(env "$v=x" bash -c "$(declare -f run); ev='$ev' work='$work'; run goenv-$v batch-on-250")
+  { [ "$s" = 1 ] && grep -q "$v is set; a measurement builds and runs without it" "$work/goenv-$v.txt" && [ "$(ran "goenv-$v")" = 0 ]; } || { ok=1; cat "$work/goenv-$v.txt"; }
+done
+[ "$ok" = 0 ] && [ ! -e "$ev/phase1-trials" ]
+verdict "each Go variable that changes the build or the run is refused" $? goenv
+
+ev="$work/ev-goflags"
+# A build flag in GOFLAGS (from the environment, or from go env -w, in a go env file of
+# its own), -buildvcs=false (no commit in the results), and a Go setting other than the
+# default, are refused; so is a go that fails any of the four calls gocheck makes (a
+# wrapper first on PATH that fails the call whose words match GOFAIL_ON).
+printf 'GOFLAGS=-race\n' > "$work/go.env-race"
+# shellcheck disable=SC2016 # $*, $GOFAIL_ON and $@ are the wrapper's own, not expanded here
+mkdir -p "$work/gofail" && printf '#!/usr/bin/env bash\n# shellcheck disable=SC2254\ncase "$*" in $GOFAIL_ON) exit 1 ;; esac\nexec %s "$@"\n' "$(printf %q "$(command -v go)")" > "$work/gofail/go" &&
+  chmod +x "$work/gofail/go"
+failclosed() { # failclosed <name> <var> <wrapper folder> <pattern:message>...: each call refused
+  local name=$1 var=$2 dir=$3 call n=0 s ok=0; shift 3
+  for call in "$@"; do
+    n=$((n + 1))
+    s=$(env "$var=${call%%:*}" PATH="$dir:$PATH" bash -c "$(declare -f run); ev='$ev' work='$work'; run $name-$n batch-on-250")
+    { [ "$s" = 1 ] && grep -qF "phase1.sh: ${call#*:}" "$work/$name-$n.txt" && [ "$(ran "$name-$n")" = 0 ]; } ||
+      { ok=1; cat "$work/$name-$n.txt"; }
+  done
+  return $ok
+}
+s=$(GOFLAGS=-race run goflags batch-on-250) && s2=$(GOAMD64=v3 run goamd64 batch-on-250) &&
+  s3=$(GOENV="$work/go.env-race" run goenvfile batch-on-250) && s4=$(GOFLAGS=-buildvcs=false run novcs batch-on-250) &&
+  s5=$(GOFIPS140=latest run gofips batch-on-250)
+[ "$s" = 1 ] && grep -q 'GOFLAGS has -race' "$work/goflags.txt" && [ "$(ran goflags)" = 0 ] &&
+  [ "$s2" = 1 ] && grep -q "GOAMD64 is not Go's default" "$work/goamd64.txt" && [ "$(ran goamd64)" = 0 ] &&
+  [ "$s3" = 1 ] && grep -q 'GOFLAGS has -race' "$work/goenvfile.txt" && [ "$(ran goenvfile)" = 0 ] &&
+  [ "$s4" = 1 ] && grep -q 'GOFLAGS has -buildvcs=false' "$work/novcs.txt" && [ "$(ran novcs)" = 0 ] &&
+  [ "$s5" = 1 ] && grep -q "GOFIPS140 is not Go's default" "$work/gofips.txt" && [ "$(ran gofips)" = 0 ] &&
+  failclosed gofail GOFAIL_ON "$work/gofail" 'env GOFLAGS:go env GOFLAGS failed; stopping' \
+    'env -changed:go env -changed failed; stopping' 'version:go version failed; stopping' \
+    'env GOFLAGS GOTOOLCHAIN *:go env failed; stopping' && [ ! -e "$ev/phase1-trials" ]
+verdict "a build flag in GOFLAGS, or a Go setting other than the default, is refused" $? goflags
+
+ev="$work/ev-gochange"
+# The Go set-up changed during the runs (go env -w, by the fake, in its first run): that
+# run does not count (its status says why), and the next run is not made.
+: > "$work/go.env-change"
+s=$(GOENV="$work/go.env-change" FAKE_GOENV_W=batch-on-250 run gochange batch-on)
+[ "$s" = 1 ] && grep -q 'the Go set-up changed during the runs' "$work/gochange.txt" && [ "$(ran gochange)" = 1 ] &&
+  [ "$(cat "$ev"/phase1-trials/*/batch-on-250/run1.status)" = "exit 0; the Go set-up changed during the run" ]
+verdict "a Go set-up that changes during the runs stops them" $? gochange
+
+ev="$work/ev-gorefused"
+# The Go set-up changed during a run to one that is refused (GOAMD64=v3): that run does
+# not count (its status says why), and the next run is not made.
+: > "$work/go.env-refused"
+s=$(GOENV="$work/go.env-refused" FAKE_GOENV_W=batch-on-250 FAKE_GOENV_W_VALUE=GOAMD64=v3 run gorefused batch-on)
+[ "$s" = 1 ] && grep -q "GOAMD64 is not Go's default" "$work/gorefused.txt" && [ "$(ran gorefused)" = 1 ] &&
+  grep -q 'batch-on-250 run 1 does not count: the Go set-up after it was refused or could not be read' "$work/gorefused.txt" &&
+  grep -qx 'exit 0; the Go set-up after the run was refused or could not be read; see [0-9-]*/phase1-[0-9TZ]*/batch-on-250-run1.out in the evidence folder' "$ev"/phase1-trials/*/batch-on-250/run1.status &&
+  grep -q "GOAMD64 is not Go's default" "$ev"/*/phase1-*/batch-on-250-run1.out && ! grep -rqF "$work" "$ev/phase1-trials"
+verdict "a Go set-up refused after a run stops the runs, and that run does not count" $? gorefused
+
+ev="$work/ev-goprerun"
+# The Go set-up changed during a run that left no result (so no check follows it): the
+# check before the next run stops the call, and that run is not made.
+: > "$work/go.env-prerun"
+s=$(GOENV="$work/go.env-prerun" FAKE_GOENV_W=batch-on-250 FAKE_NO_RESULT=batch-on-250 run goprerun batch-on)
+[ "$s" = 1 ] && grep -q 'the Go set-up changed during the runs' "$work/goprerun.txt" && [ "$(ran goprerun)" = 1 ]
+verdict "a Go set-up changed during a run that left no result stops the runs before the next" $? goprerun
+
+ev="$work/ev-gosetup"
+# A later call at the same commit with another Go set-up (GOFLAGS differs here) is
+# refused; so is one whose attempt has a start but no go-setup recorded.
+s=$(run gosetup-1 batch-on-250) && s2=$(GOFLAGS=-buildvcs=true run gosetup-2 batch-on-250)
+[ "$s" = 0 ] && [ "$s2" = 1 ] && grep -q 'the Go set-up is not the one this attempt started with' "$work/gosetup-2.txt" &&
+  grep -q '^go version go' "$(echo "$ev"/phase1-trials/*)/go-setup" && rm "$(echo "$ev"/phase1-trials/*)/go-setup" &&
+  s3=$(run gosetup-3 batch-on-250) && [ "$s3" = 1 ] && grep -q 'has no go-setup recorded' "$work/gosetup-3.txt" && [ "$(ran gosetup-3)" = 0 ]
+verdict "a later call with another Go set-up, or with none recorded, is refused" $? gosetup
+
+ev="$work/ev-untracked"
+# An untracked Go file hidden from a plain git status (status.showUntrackedFiles=no) still
+# makes the tree not clean: Go would build it in, and its own mark of a modified tree
+# would not see it.
+git config status.showUntrackedFiles no && touch cmd/assignd/stray.go
+s=$(run untracked batch-on-250)
+rm -f cmd/assignd/stray.go && git config --unset status.showUntrackedFiles
+[ "$s" = 1 ] && grep -q 'the tree is not clean' "$work/untracked.txt" && [ "$(ran untracked)" = 0 ]
+verdict "an untracked file is seen even when git status is set to hide it" $? untracked
+
+ev="$work/ev-ignored"
+# An ignored Go file, and a changed tracked file marked assume-unchanged: not clean.
+echo stray_ignored.go >> .git/info/exclude && touch cmd/assignd/stray_ignored.go
+s=$(run ignored batch-on-250)
+rm -f cmd/assignd/stray_ignored.go && sed -i '/^stray_ignored.go$/d' .git/info/exclude
+echo "changed" >> README.md && git update-index --assume-unchanged README.md
+s2=$(run unchanged batch-on-250)
+git update-index --no-assume-unchanged README.md && git checkout -q -- README.md
+echo "changed" >> README.md && git update-index --skip-worktree README.md
+s3=$(run skipped batch-on-250)
+git update-index --no-skip-worktree README.md && git checkout -q -- README.md
+# An ignored Go file listed before many other ignored files (over the 64 KiB a pipe
+# holds): a listing cut short must not pass for clean.
+printf 'a_ignored.go\nzz_ignored/\n' >> .git/info/exclude && touch a_ignored.go && mkdir zz_ignored &&
+  (cd zz_ignored && seq -f 'file-with-a-long-name-%05g' 6000 | xargs touch)
+s4=$(run biglist batch-on-250)
+rm -rf a_ignored.go zz_ignored && sed -i '/^a_ignored.go$/d; /^zz_ignored\/$/d' .git/info/exclude
+[ "$s" = 1 ] && grep -q 'the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.go)' "$work/ignored.txt" && [ "$(ran ignored)" = 0 ] &&
+  [ "$s2" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/unchanged.txt" && [ "$(ran unchanged)" = 0 ] &&
+  [ "$s3" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/skipped.txt" && [ "$(ran skipped)" = 0 ] &&
+  [ "$s4" = 1 ] && grep -q 'the tree is not clean (ignored Go files: a_ignored.go)' "$work/biglist.txt" && [ "$(ran biglist)" = 0 ]
+verdict "an ignored Go file, or a tracked file marked assume-unchanged or skip-worktree, is not clean" $? ignored
+
+ev="$work/ev-gitfail"
+# A git that fails any of clean's three listings (a wrapper first on PATH that fails the
+# call whose words match GITFAIL_ON): not clean.
+# shellcheck disable=SC2016 # $*, $GITFAIL_ON and $@ are the wrapper's own, not expanded here
+mkdir -p "$work/gitfail" && printf '#!/usr/bin/env bash\n# shellcheck disable=SC2254\ncase "$*" in $GITFAIL_ON) exit 1 ;; esac\nexec %s "$@"\n' "$(printf %q "$(command -v git)")" > "$work/gitfail/git" &&
+  chmod +x "$work/gitfail/git"
+failclosed gitfail GITFAIL_ON "$work/gitfail" 'status *:the tree is not clean (git status failed)' \
+  'ls-files --others *:the tree is not clean (git ls-files failed)' 'ls-files -v:the tree is not clean (git ls-files -v failed)' &&
+  [ ! -e "$ev/phase1-trials" ]
+verdict "a git that fails a listing means the tree is not clean" $? gitfail-1
+
+ev="$work/ev-signal"
+# A signal to the runner during a run (the fake sleeps 60 s) stops that run at once, and
+# no later run starts; the run stays recorded as cut off.
+rm -f "$work/fake.pid"
+PHASE1_EVIDENCE=$ev FAKE_SLEEP=batch-on-500 FAKE_PIDFILE="$work/fake.pid" bash bench/phase1.sh batch-on > "$work/signal.txt" 2>&1 &
+runner=$!
+for _ in $(seq 200); do [ -s "$work/fake.pid" ] && break; sleep 0.1; done
+t0=$SECONDS
+kill -TERM "$runner"; wait "$runner"; s=$?
+[ "$s" = 130 ] && [ $((SECONDS - t0)) -lt 30 ] && [ -s "$work/fake.pid" ] && ! kill -0 "$(cat "$work/fake.pid")" 2> /dev/null &&
+  grep -q 'stopped by a signal; the run in progress does not count' "$work/signal.txt" && [ "$(ran signal)" = 2 ] &&
+  [ "$(cat "$ev"/phase1-trials/*/batch-on-500/run1.status)" = "started; did not finish" ] && [ ! -e "$(echo "$ev"/phase1-trials/*)/batch-on-1000" ]
+verdict "a signal to the runner stops the run in progress and every later one" $? signal
+
+ev="$work/ev-machine"
+# Every run counts on its own, but one says it ran on another machine: the summary finds a
+# problem, and the whole call says so and fails.
+s=$(FAKE_MACHINE=batch-off-2000 run machine)
+[ "$s" = 1 ] && [ "$(ran machine)" = 24 ] && ! grep -q '^phase1.sh: did not count' "$work/machine.txt" &&
+  grep -q 'every run counts, but the summary finds a problem' "$work/machine.txt"
+verdict "runs that count on their own, but not together, fail a whole call" $? machine
+git checkout -q -- . && git clean -qfd bench/results
+
+ev="../ev-relative"
+# A relative evidence folder is taken from the repository's root (where the tests call
+# the script from, so this case shows only that such a folder works).
+s=$(run relative batch-on-250)
+[ "$s" = 0 ] && [ "$(ran relative)" = 3 ] && [ -d "$work/ev-relative/phase1-trials" ]
+verdict "a relative evidence folder, from the repository's root, works" $? relative
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"
