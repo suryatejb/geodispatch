@@ -97,6 +97,10 @@ print("result:", path)
 sys.exit(1 if picked("FAKE_EXIT") else 3 if not valid else 0)
 PY
 FAKE
+# The cases start from no committed results, as before the first measurement: a trial must
+# leave the folder absent, and a whole call fills it from nothing. Only this throwaway
+# clone drops the committed measurement.
+git rm -rq --ignore-unmatch bench/results/phase1
 commit -am "fake assigntest"
 # The fake commit stands for main: phase1.sh measures only a HEAD that origin/main contains.
 git update-ref refs/remotes/origin/main HEAD

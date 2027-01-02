@@ -9,12 +9,15 @@ questions in milliseconds: *which available vehicles are nearest to this point?*
 path.
 
 **Status:** Phase 0 of 10 (skeleton and baseline) is done: built, measured, and its
-revised targets approved. Phase 1 (one Raft group of the assignment tier) is in progress.
-The merged parts are the assignment state machine, the replicated log, the replica
-process, the linearizability and TLA+ checks, the measurement scripts with their rules,
-and a short end-to-end test of assignments in CI. The failure test and the batching of
-proposals are in open pull requests. Nothing of Phase 1 is measured yet. Everything so far
-ran on one machine, under WSL, over 127.0.0.1. Nothing has run on AWS yet.
+revised targets approved. Phase 1 (one Raft group of the assignment tier) is built and
+measured, but not met. The merged parts are the assignment state machine, the replicated
+log, the replica process with batched proposals, the linearizability and TLA+ checks, the
+failure test, the measurement scripts with their rules, and a short end-to-end test of
+assignments in CI. A leader killed under load is writable again within 2 s (the target),
+but a commit takes about 0.75 s even at light load, so the assignment target (500/s with
+an assign p99 under 500 ms) is not met; why is being looked into
+([#90](https://github.com/suryatejb/geodispatch/issues/90)). Everything so far ran on one
+machine, under WSL, over 127.0.0.1. Nothing has run on AWS yet.
 
 **Stack:** Go, gRPC and protobuf (`buf`), H3, HdrHistogram, Prometheus metrics, etcd's
 Raft library, Porcupine, TLA+ and TLC. Planned: Kubernetes, Terraform and AWS.
@@ -61,6 +64,8 @@ flowchart LR
 |---|---|---|
 | 0 | Nearest-k p99 1.47 ms, p99.9 1.82 ms at 2,000 queries/s, k = 10 (Phase 0's target: under 20 ms and 50 ms; revised to 10 ms and 25 ms through the gateway) | Local, one process |
 | 0 | One process kept up with 1,280,000 updates/s (target: 10,000) | Local, one process |
+| 1 | Leader killed under load: writable again within 1.88 s in all 10 runs (target: 2 s) | Local, three replicas |
+| 1 | 500 assignments/s answered, but with an assign p99 of at least 1.55 s (target: 500/s with p99 under 500 ms, not met) | Local, three replicas |
 
 More in [docs/results.md](docs/results.md).
 
@@ -69,9 +74,10 @@ More in [docs/results.md](docs/results.md).
 - One machine, under WSL; the Phase 0 server and the generator share it on separate
   virtual CPUs (pinned with `taskset`, not dedicated cores), and talk over 127.0.0.1.
   There is no network and no sharding yet.
-- The assignment tier is one Raft group of local processes, checked for linearizability
-  and modelled in TLA+ but not yet measured or tested under a leader kill at load; what
-  those checks do not prove is in the [fault report](docs/fault-report.md).
+- The assignment tier is one Raft group of local processes, checked for linearizability,
+  modelled in TLA+, and tested with a leader killed under load; what those checks do not
+  prove is in the [fault report](docs/fault-report.md). Its commits are slow (about 0.75 s
+  at the median at 250 assigns a second, more at higher rates, [#90](https://github.com/suryatejb/geodispatch/issues/90)).
 - At light load, most of the measured latency is outside the server (its own p99 is
   0.13 ms); the likely cause, CPUs waking from idle, is not reproduced.
 

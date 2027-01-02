@@ -40,8 +40,15 @@ snapshot was never answered, fixed in #28
 and the replica's loop neither ticks nor answers messages while it installs a snapshot:
 on CI, followers installing a snapshot showed gaps of 980 ms, 1.28 s and 2.36 s
 ([block 13's notes](notes/2026-12-24-block-13-the-stalls-on-ci-and-the-election-timeouts-limit.md);
-#52, open). Its commit latency
-and failover time are not measured yet; that is the rest of Phase 1.
+#52, open). Measured on one machine
+([results](results.md#phase-1-one-replicated-assignment-shard-in-progress)): a leader
+killed under load left the group writable again within 1.88 s in all 10 runs, almost all
+of it the election timeout the library draws; but a commit took about 0.75 s at the median
+even at 250 assigns a second. One fsync on the idle disk takes about 1 ms, and no replica
+logged a sync over 100 ms, so the disk is not the likely cause, though the disk under the
+runs' own load was not measured; where the time goes is not known yet
+([#90](https://github.com/suryatejb/geodispatch/issues/90)). So whether this choice held
+is open.
 
 ## D3: shard the index by H3 parent cell
 

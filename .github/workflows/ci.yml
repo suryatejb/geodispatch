@@ -29,8 +29,9 @@
 #   bench     the tests of the baseline's and Phase 1's summary rules and of their runners
 #             (with fake run scripts), shellcheck on the runners, and a check that the
 #             committed baseline summary is what summarize.py makes from the committed
-#             run files, and the same of the committed failover results
-#             (bench/check_failover_results.sh, with its known-bad inputs)
+#             run files, and the same of the committed failover and Phase 1 results
+#             (bench/check_failover_results.sh, with its known-bad inputs, and
+#             bench/check_phase1_results.sh)
 #   e2e       the tests of the result checker and of the end-to-end script (with a fake
 #             run script), shellcheck on both, then one short assignload run against a
 #             real three-replica assignd group built from the checkout
@@ -339,11 +340,14 @@ jobs:
       - name: Tests of the failover results check (each known-bad change must fail it)
         if: ${{ !cancelled() }}
         run: bash bench/test_check_failover_results.sh
+      - name: The committed Phase 1 results are what their run files give, from the default folder
+        if: ${{ !cancelled() }}
+        run: bash bench/check_phase1_results.sh
       - name: Shellcheck the runner and its test
         if: ${{ !cancelled() }}
         run: |
           shellcheck --version
-          shellcheck bench/baseline.sh bench/test_baseline.sh bench/phase1.sh bench/test_phase1.sh bench/failover.sh bench/test_failover.sh bench/check_failover_results.sh bench/test_check_failover_results.sh tools/assigntest.sh tools/test_assigntest.sh
+          shellcheck bench/baseline.sh bench/test_baseline.sh bench/phase1.sh bench/test_phase1.sh bench/failover.sh bench/test_failover.sh bench/check_failover_results.sh bench/test_check_failover_results.sh bench/check_phase1_results.sh tools/assigntest.sh tools/test_assigntest.sh
       - name: Tests of the runner (fake load test)
         if: ${{ !cancelled() }}
         run: |
