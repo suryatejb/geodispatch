@@ -12,6 +12,7 @@ produced. Nothing here ran on AWS.
 | 0 | One index process kept up with 1,280,000 updates/s; at 2,560,000 it no longer did | Same | Phase 0's: 10,000 updates/s (revised after Phase 0: the index tier keeps up with 100,000) |
 | 0 | The single index lock stays: updates were not slower with queries (ratio 0.31; the rule needed above 3 and above 5 ms) | Same, on 2 and 4 server CPUs | A rule written before the runs |
 | 1 | Leader killed under load: writable again in 1.66 s at the median, 1.88 s at the longest, of 10 runs at production's timing; every client within 2 s in every run | Three replicas and four clients, local (WSL), CPUs 0–7 | Affected shard writable again within 2 s: met |
+| 1 | 500 and 1,000 assignments/s answered with batching, but with an assign p99 of 1.55 s and 1.80 s (median of three runs); commit p50 0.75 s already at 250/s | Three replicas and one generator, local (WSL), CPUs 0–9 | 500 assignments/s with every run's assign p99 under 500 ms (a provisional limit): not met |
 
 ## Phase 0: skeleton and baseline
 
@@ -86,12 +87,100 @@ at zero. Drawn on 2026-12-22 by `bench/plot.py` from the run files.*
 that decides vehicle assignments, with its WAL, snapshots and log compaction, proposals
 batched into one Ready, and a failure test that kills the leader under load, sends every
 acknowledged assignment again with its idempotency key (it must come back the same), and
-checks the recorded run (`check/history`). The rest of Phase 1's
-measurements (commit latency, assignments/s and its latency-versus-rate curve, snapshot
-time) are not yet made.
+checks the recorded run (`check/history`).
 
-**Status:** not met yet. The failover target is met (below); the other measurements and
-the other "done when" items are still open.
+**Status:** not met. The failover target is met; the assignment target is not: the group
+answered 500 assignments a second, but far too slowly, with an assign p99 of 1.55 s
+against the 500 ms limit (below). Why a commit takes about 0.75 s even at 250 a second is
+not known yet ([#90](https://github.com/suryatejb/geodispatch/issues/90)).
+
+### Commit latency, assignments per second and snapshot time
+
+**How it was measured:** an AI tool ran `bench/phase1.sh` once, from `main` at commit
+51ca73f, starting at 23:57 UTC on 2027-01-01. It ran eight settings, proposal batching on
+and off at 250, 500, 1,000 and 2,000 assigns a second, three runs each (24 runs, in
+rounds, one at a time), each against a fresh three-replica group at production's timing
+(100 ms tick, 10 election ticks), with 8,000 vehicles and at most 4,096 assigns in flight.
+Each run sent assigns for 70 s, open loop, and measured the last 60; each assign answered
+OK was followed by its ride's complete, so the group committed about twice the assign
+rate. The replicas ran on CPUs 0–5 (two each) and the generator on CPUs 6–9, under WSL on
+one laptop (13th Gen Intel Core i7-13620H, 16 virtual CPUs, 6.8 GiB of memory for WSL),
+over 127.0.0.1, with the replicas' logs on one ext4 virtual disk. The sleep check said
+VALID. Before the runs, WSL had 6.4 GB of memory available and a load average of 0.08;
+during them, the AI tool did light work on Windows (git, CI watches, and one two-second
+Python test), and none in WSL. The rules, including what counts as a run, the latency
+limit and the target, were written before the runs ([the
+notes](notes/2026-12-24-phase-1-measurements-decided-before-the-runs.md)). The run files
+are in `bench/results/phase1`, with the summary `bench/summarize_phase1.py` makes from
+them; 12 of the 24 runs count.
+
+**The numbers** (medians of three runs; "≥" marks a lower bound: at least one run had one
+assign still unanswered when it gave up, which the summary's rules count as a lower
+bound):
+
+| Setting | Assigns answered OK per second | Assign latency p50 / p99 / p99.9 | Commit latency p50 / p99 | Snapshots per run, time p50 / p99 |
+|---|---|---|---|---|
+| Batching on, 250/s | 250 | ≥ 0.73 / ≥ 0.98 / ≥ 1.01 s | 0.75 / 0.98 s | 3, 189 / 288 ms |
+| Batching on, 500/s | 500 | ≥ 0.95 / ≥ 1.55 / ≥ 1.61 s | 0.94 / 1.55 s | 6, 290 / 485 ms |
+| Batching on, 1,000/s | 1,000 | ≥ 1.15 / ≥ 1.80 / ≥ 1.86 s | 1.13 / 1.91 s | 8, 410 / 577 ms |
+| Batching on, 2,000/s | not counted: 1,855 to 1,955 answered OK a second, but every run ran out of free vehicles | p50 1.50 to 1.53 s, p99 2.18 to 2.33 s (not counted) | | |
+| Batching off, 250/s | 250 | ≥ 0.89 / ≥ 1.32 / ≥ 1.34 s | 0.91 / 1.25 s | 3, 189 / 288 ms |
+| Batching off, 500/s | not counted: completes timed out, so vehicles were never freed; 69 to 182 answered OK a second | p99 3.27 to 3.36 s (not counted) | | |
+| Batching off, 1,000/s and 2,000/s | not counted: no assign answered OK in the window; every one found no free vehicle | | | |
+
+- **Assignments per second:** with batching, every rate up to 1,000 a second was
+  answered, all of it, in every run. At 2,000 a second the runs did not count, because
+  some assigns found no free vehicle. Likely (from Little's law, not tested): each vehicle
+  is busy from its assign until its complete is answered, and at about 1.5 s for each of
+  the two, 2,000 rides a second need about as many vehicles as the 8,000 there are. Without
+  batching, 500 a second was already too much: the completes waited past their deadline,
+  the vehicles stayed assigned, and the run ran out of them.
+- **Latency:** no setting kept the assign p99 under the 500 ms limit, not even 250 a
+  second, so the throughput figure under the limit is none of the rates, with batching or
+  without, and the target (500 a second, every run's p99 under 500 ms) is not met. At
+  250 a second the answers kept pace with the sends from the first second, so the number
+  waiting stayed level: it is not a backlog building up. Each commit takes about 0.75 s
+  even when the group keeps up.
+- **Batching** made commits faster at 250 a second (0.75 s against 0.91 s at the median,
+  0.98 s against 1.25 s at p99). With it, every rate up to 1,000 a second counted; without
+  it, 500 a second already did not.
+- **Snapshot time** rose with the state's size: each replica snapshots every 10,000
+  entries, and the state grows through a run (about 0.7 MB per 1,000 entries: every
+  idempotency key and ended assignment is kept for a day, by default), so a faster run takes more snapshots of a bigger state: up
+  to 577 ms at p99 at 1,000 a second, with snapshots of up to 65 MB. A snapshot is taken on
+  the replica's loop, which neither ticks nor answers meanwhile: the longest gaps between
+  two ticks, with batching, were 434 ms at 250 a second, 573 ms at 500 and 784 ms at 1,000.
+
+![Two panels of commit latency against the rate sent: batching on rises from 0.75 s at 250/s to 1.13 s at 1,000/s at p50, and from 0.98 s to 1.91 s at p99; batching off is one point at 250/s, above it](../bench/charts/phase1-commit-latency.png)
+
+*Commit latency on the leader. Drawn on 2027-01-02 by `bench/plot_phase1.py` from the
+committed summary.*
+
+![Assigns answered OK per second against the rate sent, on the dashed line where all sent were answered: batching on at 250, 500 and 1,000, all hollow (over the latency limit); batching off only at 250, hollow](../bench/charts/phase1-assigns-per-second.png)
+
+*Assignments answered per second; a hollow point is over the latency limit. Drawn on
+2027-01-02 by `bench/plot_phase1.py` from the committed summary.*
+
+![Two panels of assign latency against the rate sent, on a log scale: every point above the 500 ms limit line, batching on rising from about 0.73 s to 1.15 s at p50 and 0.98 s to 1.80 s at p99](../bench/charts/phase1-assign-latency.png)
+
+*The latency-versus-rate curve, as far as runs counted; the summary lists the latency of
+every run that did not count. Drawn on 2027-01-02 by `bench/plot_phase1.py` from the
+committed summary.*
+
+**What these numbers don't show:**
+
+- Why a commit takes about 0.75 s. It is not the disk: on the same virtual disk, a 4 KiB
+  write and `fsync` took 0.74 ms at the median and 1.43 ms at the most, in 100 tries
+  (a check the AI tool ran after the runs, not part of the measurement), and no replica
+  logged a log write and sync slower than a tick (100 ms) in any of the 24 runs. The
+  snapshots' stalls add to the tail, but they come once every 10,000 entries, so they
+  cannot make the median. The cause is being looked for in [#90](https://github.com/suryatejb/geodispatch/issues/90); until
+  it is found, these numbers are what the code does on this machine, not what a Raft
+  group can do.
+- One group on one machine, as for the failover: no network between replicas, CPUs
+  shared with the generator, and the three logs on one disk.
+- How the rate without batching behaves between 250 and 500 a second.
+
 
 ### Leader failover
 

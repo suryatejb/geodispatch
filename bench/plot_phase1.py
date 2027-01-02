@@ -45,13 +45,28 @@ def hollow(ax, summary, mode, key, color, marker):
             markeredgecolor=color, markeredgewidth=2)
 
 
-def caption(fig, text, width=130):
-    fig.text(0.01, 0.01, textwrap.fill(text, width), ha="left", va="bottom", fontsize=8, color=MUTED)
+def caption(fig, text, width=130, plot_in=2.9, top_in=0.9):
+    """Writes the caption under the plots, and sizes the figure so that it never runs into
+    the axis labels: the plots keep plot_in inches of height, the title and the legend
+    top_in, and the caption as many lines as it wraps to."""
+    wrapped = textwrap.fill(text, width)
+    caption_in = (wrapped.count("\n") + 1) * 8 * 1.3 / 72 + 0.15
+    bottom_in = caption_in + 0.75  # the tick labels and the axis label above the caption
+    height = plot_in + top_in + bottom_in
+    fig.set_size_inches(fig.get_size_inches()[0], height)
+    fig.subplots_adjust(top=1 - top_in / height, bottom=bottom_in / height)
+    fig.text(0.01, 0.01, wrapped, ha="left", va="bottom", fontsize=8, color=MUTED)
+
+
+def legend_above(fig, ax):
+    """One legend for both plots, under the title, where no point or direct label is."""
+    handles, labels = ax.get_legend_handles_labels()
+    fig.legend(handles, labels, frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(0.01, 0.93), ncol=2)
 
 
 def commit_latency(summary, machine):
     fig, axes = plt.subplots(1, 2, figsize=(9, 4.4), sharex=True)
-    fig.subplots_adjust(left=0.08, right=0.9, top=0.82, bottom=0.33, wspace=0.3)
+    fig.subplots_adjust(left=0.08, right=0.9, wspace=0.3)
     for ax, key, title in ((axes[0], "commit_p50_ms", "p50"), (axes[1], "commit_p99_ms", "p99")):
         for mode, label, color, marker in MODES:
             xs, ys = p1.series(summary, mode, key)
@@ -67,7 +82,7 @@ def commit_latency(summary, machine):
         ax.set_title(f"commit latency, {title}", fontsize=10, loc="left")
         ax.set_xlabel("assigns sent per second")
         ax.set_ylabel("ms")
-    axes[0].legend(frameon=False, fontsize=8, loc="upper left")
+    legend_above(fig, axes[0])
     fig.suptitle("Phase 1: commit latency on the leader, with and without batching", x=0.01, ha="left", fontsize=12)
     lower = sorted({f"{name} {k[len('commit_'):-len('_ms')]}" for name, v in summary["settings"].items()
                     if v.get("reported") for k in v["median"]["lower_bounds"] if k.startswith("commit_")})
@@ -82,7 +97,7 @@ def commit_latency(summary, machine):
 
 def assigns_per_second(summary, machine):
     fig, ax = plt.subplots(figsize=(7, 6.2))
-    fig.subplots_adjust(left=0.11, right=0.8, top=0.9, bottom=0.39)
+    fig.subplots_adjust(left=0.11, right=0.8)
     ax.plot(p1.RATES, p1.RATES, color=MUTED, linewidth=1, linestyle="--")
     ax.annotate("all sent answered", (p1.RATES[-1], p1.RATES[-1]), xytext=(6, 0), textcoords="offset points",
                 va="center", fontsize=8, color=MUTED)
@@ -104,7 +119,8 @@ def assigns_per_second(summary, machine):
     caption(fig, f"Medians of {p1.RUNS} {window} s windows per point; a line stops at the first rate where a run did not "
             "count, and a run counts only if nearly all it sent was answered, so the points sit near the dashed line by "
             "construction. " + p1.throughput_caption(summary) + " The target is 500 per second, with the same limit. "
-            f"{p1.LIMITS} Where they ran: {machine}. Commit: {', '.join(summary['commits'])}.", width=100)
+            f"{p1.LIMITS} Where they ran: {machine}. Commit: {', '.join(summary['commits'])}.", width=100,
+            plot_in=3.6, top_in=0.6)
     return fig
 
 
@@ -120,7 +136,7 @@ def lower_bound_points(summary):
 def assign_latency(summary, machine):
     limit = summary["latency_p99_limit_ms"]
     fig, axes = plt.subplots(1, 2, figsize=(9, 5.2), sharex=True)
-    fig.subplots_adjust(left=0.08, right=0.9, top=0.84, bottom=0.42, wspace=0.3)
+    fig.subplots_adjust(left=0.08, right=0.9, wspace=0.3)
     for ax, key, title in ((axes[0], "assign_p50_ms", "p50"), (axes[1], "assign_p99_ms", "p99")):
         for mode, label, color, marker in MODES:
             xs, ys = p1.series(summary, mode, key)
@@ -134,6 +150,8 @@ def assign_latency(summary, machine):
         ax.set_yscale("log")
         ax.set_xticks(p1.RATES, [f"{r:,}" for r in p1.RATES])
         ax.minorticks_off()
+        # Ticks at 1, 2 and 5 times each power of ten, so a short range still has labels.
+        ax.yaxis.set_major_locator(matplotlib.ticker.LogLocator(subs=(1, 2, 5)))
         ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
         ax.set_title(f"assign latency, {title}", fontsize=10, loc="left")
         ax.set_xlabel("assigns sent per second")
@@ -141,7 +159,7 @@ def assign_latency(summary, machine):
     axes[1].axhline(limit, color=MUTED, linewidth=1, linestyle="--")
     axes[1].annotate(f"limit, {limit:g} ms (provisional)", (p1.RATES[0], limit), xytext=(0, 4),
                      textcoords="offset points", fontsize=8, color=MUTED)
-    axes[0].legend(frameon=False, fontsize=8, loc="upper left")
+    legend_above(fig, axes[0])
     fig.suptitle("Phase 1: assign latency against the rate sent, with and without batching", x=0.01, ha="left", fontsize=12)
     caption(fig, f"Medians of {p1.RUNS} runs per point, from the generator, from each assign's scheduled send "
             "time to its answer, so a backlog counts (open loop). A line stops at the first rate where a run did "
