@@ -251,7 +251,10 @@ def attempts(root: str, reported: str = "", folder: str = "") -> str:
     the order they started, with how many of its runs count and its verdict, as Markdown;
     the one named reported is marked, and folder (default or FAILOVER_EVIDENCE) says which
     evidence folder root is in: attempts recorded in another are not listed."""
-    lines = ["# Every attempt at the failover measurement", "",
+    # A folder set for the script's tests holds no measurement, and its title says so.
+    title = ("# Every attempt in a folder for the runner's tests (not a measurement)"
+             if folder == "FAILOVER_EVIDENCE" else "# Every attempt at the failover measurement")
+    lines = [title, "",
              "One line per commit the runs were made from, in the order the attempts started; "
              "the attempt reported is the one in this folder, marked. "
              + FOLDERS.get(folder, "Which evidence folder they were recorded in is not known: attempts "

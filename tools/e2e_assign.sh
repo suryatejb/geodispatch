@@ -18,7 +18,8 @@
 #   E2E_LOADGEN_CPUS  CPUs for assignload (default "2-3")
 #   E2E_KEEP          a directory, new or empty, to copy the result and the replicas'
 #                     logs into
-#   E2E_TIMEOUT       the run's limit in seconds (default 480)
+#   E2E_TIMEOUT       the run's limit in seconds, a whole number from 1 to 999999
+#                     (default 480)
 #   E2E_ASSIGNTEST    for this script's own test only (tools/test_e2e_assign.sh): the
 #                     run script to call in place of tools/assigntest.sh; the script then
 #                     says, first, that the run is not real

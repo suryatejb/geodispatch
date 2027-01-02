@@ -146,8 +146,9 @@ from `main`, not under the runner, and not among the 10.
   where it fails before it measures anything. That was once on the draft, as a trial,
   and it is again on the commit that merges, for the gate.
 
-**The rules were revised** during the first three reviews of this change, after the AI
-tool had read that one run's numbers. What counts as writable again, the target and the
+**The rules were revised** during the reviews of this change, after the AI tool had read
+that one run's numbers: most in the first three full reviews, and two later, each
+dated where it is listed below. What counts as writable again, the target and the
 number of runs are as first written. Everything else in the revision:
 
 - new conditions for a run to count: its settings and its data's file system recorded,
@@ -167,7 +168,8 @@ number of runs are as first written. Everything else in the revision:
 - the conditions for drawing the charts, the 500 ms wait before the first write among
   them;
 - the installs placed on the test's monotonic clock by their interval from the
-  restart.
+  restart (after the first three full reviews: the history of the change's planted
+  faults puts it in the final-diff reviews; this is inferred, not recorded).
 
 ### The known-bad inputs
 
@@ -200,8 +202,9 @@ number of runs are as first written. Everything else in the revision:
     malformed.
 - `bench/test_failover.sh`, with a fake `go` whose test binary refuses to run unless it is
   asked for the good case at production's tick, and a fake `cmd.exe` that answers nothing,
-  so that no case can find the real evidence folder (the script's hooks and the Go
-  variables are unset first, whatever the caller's shell has):
+  so that no case can find the real evidence folder (the script's hooks, the failure
+  test's tick, output and batching switches, and the Go variables are unset first,
+  whatever the caller's shell has):
   - a failed run and a run at the test tick do not count, and neither does a run with a
     problem;
   - a cut-off run, or a run whose runner was killed, is not made again and does not
@@ -216,8 +219,16 @@ number of runs are as first written. Everything else in the revision:
     call;
   - the fake test binary refuses to run outside `cmd/assignd`, where go test runs the
     real one;
-  - a relative evidence folder is taken from where the script was called, not from
-    `cmd/assignd`;
+  - the tests' switch for batching off, set in the caller's shell, is refused before
+    any run (the case `batchmode`); since #89, the fake test binary also refuses to run
+    with it set, and records each refusal, and the test fails at its end if any run was
+    refused, so a runner that set it on its own run line fails the test, even in a case
+    that expects failed runs (anticipated from the test's code; the planted fault that
+    sets it, run on the commit that merges, is to show it);
+  - a relative evidence folder is taken from the repository's root, not from the folder
+    the script is called from or from `cmd/assignd` (since #89, the case calls it from
+    `cmd/`; before, it called it from the root, and said the folder was taken from where
+    the script was called, which the runner does not do);
   - a data folder a run leaves in the home folder is listed;
   - runs whose memory figure came from the tests' hook do not count;
   - without `FAILOVER_EVIDENCE` outside WSL, nothing is written;

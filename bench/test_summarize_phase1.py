@@ -106,6 +106,11 @@ class RunChecks(unittest.TestCase):
         self.bad(run(), "did not end cleanly: exit 1", status="exit 1")
         self.bad(run(), "did not end cleanly: started; did not finish", status="started; did not finish")
         self.bad(run(), "did not end cleanly: no exit status recorded", status=None)
+        # A clean exit that a check after the run refused: the reason, with no claim that
+        # the script did not end cleanly.
+        self.bad(run(), "the run does not count: the Go set-up changed during the run",
+                 status="exit 0; the Go set-up changed during the run")
+        self.bad(run(), "did not end cleanly: exit 0;", status="exit 0;")
 
     def test_another_placement_does_not_count(self):
         d = run()

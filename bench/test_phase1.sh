@@ -429,11 +429,34 @@ printf 'a_ignored.go\nzz_ignored/\n' >> .git/info/exclude && touch a_ignored.go 
   (cd zz_ignored && seq -f 'file-with-a-long-name-%05g' 6000 | xargs touch)
 s4=$(run biglist batch-on-250)
 rm -rf a_ignored.go zz_ignored && sed -i '/^a_ignored.go$/d; /^zz_ignored\/$/d' .git/info/exclude
-[ "$s" = 1 ] && grep -q 'the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.go)' "$work/ignored.txt" && [ "$(ran ignored)" = 0 ] &&
-  [ "$s2" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/unchanged.txt" && [ "$(ran unchanged)" = 0 ] &&
-  [ "$s3" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/skipped.txt" && [ "$(ran skipped)" = 0 ] &&
-  [ "$s4" = 1 ] && grep -q 'the tree is not clean (ignored Go files: a_ignored.go)' "$work/biglist.txt" && [ "$(ran biglist)" = 0 ]
-verdict "an ignored Go file, or a tracked file marked assume-unchanged or skip-worktree, is not clean" $? ignored
+# An ignored .syso object in a package's folder (a Go build links it in): not clean.
+echo stray_ignored.syso >> .git/info/exclude && touch cmd/assignd/stray_ignored.syso
+s5=$(run ignoredsyso batch-on-250)
+rm -f cmd/assignd/stray_ignored.syso && sed -i '/^stray_ignored.syso$/d' .git/info/exclude
+# Each of the other files a Go build takes from a package's folder (cgo, assembly, Fortran
+# and SWIG sources and headers), ignored: not clean, and named. This list is kept apart
+# from the runner's, so that a name missing or mistyped there fails here.
+ignfails=""
+for e in c cc cxx cpp m h hh hpp hxx s S sx f F for f90 swig swigcxx; do
+  echo "stray_ignored.$e" >> .git/info/exclude && touch "cmd/assignd/stray_ignored.$e"
+  se=$(run "ignored-$e" batch-on-250)
+  rm -f "cmd/assignd/stray_ignored.$e" && sed -i "/^stray_ignored\.$e\$/d" .git/info/exclude
+  { [ "$se" = 1 ] && grep -qF "the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.$e)" "$work/ignored-$e.txt" &&
+    [ "$(ran "ignored-$e")" = 0 ]; } || ignfails="$ignfails .$e"
+done
+# Each part that failed is named in the message, so that a failure shows its own reason.
+{ [ "$s" = 1 ] && grep -q 'the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.go)' "$work/ignored.txt" && [ "$(ran ignored)" = 0 ]; } ||
+  ignfails=" .go$ignfails"
+{ [ "$s5" = 1 ] && grep -q 'the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.syso)' "$work/ignoredsyso.txt" && [ "$(ran ignoredsyso)" = 0 ]; } ||
+  ignfails="$ignfails .syso"
+{ [ "$s2" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/unchanged.txt" && [ "$(ran unchanged)" = 0 ]; } ||
+  ignfails="$ignfails assume-unchanged"
+{ [ "$s3" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/skipped.txt" && [ "$(ran skipped)" = 0 ]; } ||
+  ignfails="$ignfails skip-worktree"
+{ [ "$s4" = 1 ] && grep -q 'the tree is not clean (ignored Go files: a_ignored.go)' "$work/biglist.txt" && [ "$(ran biglist)" = 0 ]; } ||
+  ignfails="$ignfails long-listing"
+[ -z "$ignfails" ] || { echo "not refused as not clean, or not named:$ignfails" >> "$work/ignored.txt"; false; }
+verdict "an ignored Go file, .syso object or other Go build file, or a tracked file marked assume-unchanged or skip-worktree, is not clean" $? ignored
 
 ev="$work/ev-gitfail"
 # A git that fails any of clean's three listings (a wrapper first on PATH that fails the
@@ -470,11 +493,11 @@ verdict "runs that count on their own, but not together, fail a whole call" $? m
 git checkout -q -- . && git clean -qfd bench/results
 
 ev="../ev-relative"
-# A relative evidence folder is taken from the repository's root (where the tests call
-# the script from, so this case shows only that such a folder works).
-s=$(run relative batch-on-250)
-[ "$s" = 0 ] && [ "$(ran relative)" = 3 ] && [ -d "$work/ev-relative/phase1-trials" ]
-verdict "a relative evidence folder, from the repository's root, works" $? relative
+# A relative evidence folder is taken from the repository's root, not from the folder the
+# script is called from: called from cmd/, ../ev-relative is beside the clone, not in it.
+s=$(cd cmd && PHASE1_EVIDENCE=$ev timeout 300 bash ../bench/phase1.sh batch-on-250 > "$work/relative.txt" 2>&1; echo $?)
+[ "$s" = 0 ] && [ "$(ran relative)" = 3 ] && [ -d "$work/ev-relative/phase1-trials" ] && [ ! -e "$work/repo/ev-relative" ]
+verdict "a relative evidence folder is taken from the repository's root" $? relative
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"

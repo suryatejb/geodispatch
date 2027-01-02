@@ -54,13 +54,16 @@ runner's tests sets `PHASE1_EVIDENCE`.
   Go's default; or if `go` fails any of the four calls that read the set-up (a test makes
   each one fail). The runs, and those calls, use `GOWORK=off`. The Go version and those
   settings are recorded with the attempt (`go-setup`, also in the summary), before its
-  start time, so an attempt with a start always has them. The checks run again before and
-  after every run, since each run builds afresh, in two builds that each read the set-up
+  start time, so an attempt with a start always has them. The checks run again before every
+  run, and after every run that leaves a result, since each run builds afresh, in two builds that each read the set-up
   when they start. A change found before a run stops the call; one found after a run (made
   after the check before it, or during its builds) also marks that run as not counting
   (found in the third review), and so does a set-up refused after a run. A run that leaves
-  no result is not checked after it; the check before the next run covers it, or, after a
-  call's last run, the next call's checks. A change made during a run and undone before
+  no result (so it never counts) is not checked after it; the check before the next run
+  covers it. After a call's last run, nothing in that call does: a later call's checks
+  catch a set-up that is still refused, or another set-up at the same commit and in the
+  same folder, but not a change undone before that call. (Corrected by the Phase 1 nits
+  cleanup; this line first said the next call's checks covered it.) A change made during a run and undone before
   its end is not seen. A later call at the same commit with another Go set-up is refused,
   and so is one whose attempt has a start but no `go-setup`. So an attempt's runs share
   one set-up, as far as these settings show. Not refused: `CC` and the other `CGO_`
@@ -116,7 +119,8 @@ came from this change's own review.
   set-up, or at a commit whose attempt has no `go-setup` recorded, is refused; a Go set-up
   changed during a run stops the runs, and that run's status says why (so it is not `exit
   0` and does not count); so does one changed during a run to a refused set-up
-  (`GOAMD64=v3`); one changed during a run that left no result stops the call before the
+  (`GOAMD64=v3`), whose run log holds the refusal, and whose status names that log with no
+  local path; one changed during a run that left no result stops the call before the
   next run; an untracked Go file hidden from `git status`, an ignored Go file (also listed
   before 6,000 other ignored files), a file marked assume-unchanged or skip-worktree, and
   a git that fails any of the three listings each make the tree not clean; a signal during

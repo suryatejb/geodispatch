@@ -44,11 +44,12 @@ whether that stops the failover target being met.
   ticks was 124 to 134 ms, against a 100 ms tick. The killed leader's restart, later in
   each run, also installed a snapshot (at an index between 3,772 and 4,788), and had 124
   to 136 ms. The stopped follower's first start, which installed nothing, had 101 to
-  103 ms; it ended before the compaction, the kill and the election. The logs have no
+  103 ms; it ended before the leader's log was compacted past it (and before the kill
+  and the election). The logs have no
   other start without an install: the killed leader's first start has no report (it was
-  killed with SIGKILL), and the third replica, never stopped, has no report line in any
-  run, for a reason not yet established. So the two starts with an install had gaps
-  21 to 35 ms longer than the one start without; both ran after the kill or across it, so
+  killed with SIGKILL), and the third replica, never killed or restarted, has no report line in any
+  run, for a reason not yet established. So, within each run, the two starts with an
+  install had gaps 23 to 35 ms longer than the one start without; both ran after the kill or across it, so
   these runs cannot tell the install apart from the rest of a restart's catching up or
   from the failover itself. (The first version of these notes quoted 101 to 103 ms for the
   restarted follower: it took the first start's line for the restart's. The review of
@@ -89,8 +90,11 @@ The runs do not record whether the replicas ran batched
 `GEODISPATCH_TEST_BATCH`, and the failure test checks, when each replica stops, that its
 flag and raftnode's start line say batched. The start line is checked only for a
 replica whose output has it (`assignd: id=`). A run with such a replica that was not
-batched would have failed, and all 10 passed. Every replica in the failure test starts
-through that check. So they ran batched: inferred from the test's code, not recorded.
+batched would have failed, and all 10 passed. Every replica in the failure test stops
+through that check, but it is known to have run only for the replicas that reported: the
+replica that was never killed or restarted never reports, and if its stop-time check did not run, its batch check did
+not either. So the replicas that reported ran batched: inferred from the test's code, not
+recorded.
 
 ### The charts
 

@@ -260,8 +260,10 @@ catch-up ended; the test sends that write some time after it sees the install. D
 - The 10 runs do not record whether the replicas ran batched. The runner refuses the
   tests' switch that turns batching off, and the failure test checks, when each replica
   stops, that its flag and its start line say batched (for a replica whose output has
-  its start line), so a passing run ran batched; that is inferred from the test's code,
-  not recorded ([#81](https://github.com/suryatejb/geodispatch/issues/81)).
+  its start line). So in a passing run, every replica whose check ran was batched; the
+  replica that was never killed or restarted never reports, so its check is not known to have run. That is inferred
+  from the test's code, not recorded
+  ([#81](https://github.com/suryatejb/geodispatch/issues/81)).
 - The time to the new leader's line is taken on the wall clock, the others on the
   monotonic clock ([#79](https://github.com/suryatejb/geodispatch/issues/79)).
 - The terminal output that the outline pairs with the failover chart is not here yet: the

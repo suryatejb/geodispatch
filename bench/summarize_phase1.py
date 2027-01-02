@@ -107,6 +107,9 @@ def run_problem(d, setting, run, status):
         return problem
     if d.get("valid") is not True:
         return f"the run is invalid: {d.get('invalid_because')}"
+    if status is not None and status.startswith("exit 0; "):
+        # The script ended cleanly, but a check after it refused the run (phase1.sh adds why).
+        return f"the run does not count: {status[len('exit 0; '):]}"
     if status != "exit 0":
         return f"tools/assigntest.sh did not end cleanly: {status or 'no exit status recorded'}"
     info = d["server"]["info"]

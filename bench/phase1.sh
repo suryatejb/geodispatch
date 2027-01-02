@@ -42,19 +42,26 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 # A result must name the clean commit it came from, and Go builds every .go file in a
 # package's folder: so no uncommitted or untracked file (even one a local setting hides
-# from git status), no ignored Go source or module file, and no tracked file marked
+# from git status), no ignored Go source or module file, or other file a Go build can take
+# from a package's folder (C, C++, Objective-C, assembly, Fortran and SWIG sources and
+# headers, and .syso objects, which are linked in as they are), and no tracked file marked
 # assume-unchanged or skip-worktree. Each listing is read whole (git itself picks the Go
 # files), never cut short by grep -q in a pipe, where git, killed by SIGPIPE, would turn
 # a listing with a match into "clean" under pipefail; and a git that fails means not
 # clean. The ignored check also refuses Go files no build includes (_test.go files,
 # testdata): it errs on the side of refusing. why says what it found.
+gobuildglobs=()
+for e in c cc cxx cpp m h hh hpp hxx s S sx f F for f90 swig swigcxx syso; do
+  gobuildglobs+=(":(glob)**/*.$e")
+done
 why=""
 clean() {
   local out
   out="$(git status --porcelain --untracked-files=all)" || { why="git status failed"; return 1; }
   [ -z "$out" ] || { why="git status shows: $(head -3 <<< "$out" | paste -sd' ' -)"; return 1; }
   out="$(git ls-files --others --ignored --exclude-standard -- ':(glob)**/*.go' ':(glob)**/go.mod' \
-    ':(glob)**/go.sum' ':(glob)**/go.work' ':(glob)**/go.work.sum')" || { why="git ls-files failed"; return 1; }
+    ':(glob)**/go.sum' ':(glob)**/go.work' ':(glob)**/go.work.sum' "${gobuildglobs[@]}")" ||
+    { why="git ls-files failed"; return 1; }
   [ -z "$out" ] || { why="ignored Go files: $(head -3 <<< "$out" | paste -sd' ' -)"; return 1; }
   out="$(git ls-files -v)" || { why="git ls-files -v failed"; return 1; }
   out="$(grep -E '^([a-z]|S) ' <<< "$out" || true)"
@@ -88,8 +95,8 @@ done
 # commit they were built from, so no run could count), and a GOEXPERIMENT, CGO_ENABLED,
 # GOAMD64, GOFIPS140, GOARCH or GOOS other than Go's default, are refused, and so is a go
 # that fails to answer. Every go call here uses GOWORK=off, as the builds do. gocheck sets
-# gosetup, the Go version and those settings. It runs here, and again before and after
-# every run, since each run builds afresh (two builds, each reading the set-up when it
+# gosetup, the Go version and those settings. It runs here, and again before every run
+# and after every run that leaves a result, since each run builds afresh (two builds, each reading the set-up when it
 # starts): a change before or during a run's builds is seen after it, and that run does
 # not count. The set-up must stay the one the call started with, and the one recorded
 # with the attempt (go-setup), which a later call at the same commit must have too. Not

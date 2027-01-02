@@ -206,6 +206,10 @@ class Rules(unittest.TestCase):
         other = sf.attempts(self.base, "aaaaaaaaaaaa", "FAILOVER_EVIDENCE")
         self.assertIn("set by FAILOVER_EVIDENCE", other)
         self.assertIn("anywhere else, are not listed", other)
+        # A test folder's list is not titled as the measurement's; the default folder's is.
+        self.assertEqual(other.splitlines()[0], "# Every attempt in a folder for the runner's tests (not a measurement)")
+        self.assertEqual(sf.attempts(self.base, "aaaaaaaaaaaa", "default").splitlines()[0],
+                         "# Every attempt at the failover measurement")
         self.assertIn("is not known", sf.attempts(self.base, "aaaaaaaaaaaa"))
 
 
