@@ -88,7 +88,9 @@ this entry records the run itself, what the AI tool decided, and what is not kno
   cannot check the other attempts' rows, whose run files are not committed; it says so.
   After the second review it also checks the committed start time against the first
   run's start in the run files (at most 10 minutes before it), so that the start time and
-  the row can't be edited together, and reports a crash of its own checks as a crash. Its planted fault caught a bug in the
+  the row can't be edited together (an attempt whose first run did not finish, and that
+  went on more than 10 minutes later, would fail it although right: the check fails safe
+  there), and reports a crash of its own checks as a crash. Its planted fault caught a bug in the
   first try at that: the error output was redirected outside the command substitution,
   so the check never saw the traceback.
 - **The chart's lone point.** After the second review, a series with one point (batching

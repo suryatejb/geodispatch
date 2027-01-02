@@ -10,7 +10,10 @@
 #   - the committed start time (attempt-started) is no later than the first run's start in
 #     the run files, and at most 10 minutes before it (the runner writes it just before the
 #     first run, whose build, group start and vehicle set-up come before the run's own
-#     start: 7 s in the committed attempt), so it can't be edited with the list's row alone;
+#     start: 7 s in the committed attempt), so it can't be edited with the list's row alone.
+#     An attempt whose first run did not finish (it leaves no run file) and that went on
+#     more than 10 minutes later would fail this although it is right: the check fails
+#     safe there, and would have to be changed for such an attempt;
 #   - the list of attempts covers the default evidence folder, not one set for the script's
 #     tests (PHASE1_EVIDENCE), and has exactly one row for the summary's commit: marked
 #     "(reported here)", with the committed start time, and the runs that count and the
