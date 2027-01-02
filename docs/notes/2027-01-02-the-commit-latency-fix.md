@@ -83,3 +83,6 @@ into the Ready loop).
 
 - The numbers here come from probes and trials on one machine, not from the measurement.
 - Whether the Phase 1 target is met now: that needs the measurement again from `main`.
+- How long one turn with a full inbox takes. The limit counts messages, not bytes: each
+  forwarded proposal is at most `maxSizePerMsg`, but the size of one turn's log write,
+  and so how long the ticks wait for it, is not bounded by bytes, and was not measured.
