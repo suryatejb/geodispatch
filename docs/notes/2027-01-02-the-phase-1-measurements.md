@@ -38,7 +38,7 @@ this entry records the run itself, what the AI tool decided, and what is not kno
 
 ### Looking for the cause (#90)
 
-- Probably not the disk: a 4 KiB write plus `fsync` on the same ext4 virtual disk took
+- Probably not the disk: an `fsync` after each 4 KiB write on the same ext4 virtual disk took
   0.74 ms at the median and 1.43 ms at the most, in 100 tries one after another on an idle
   machine (run by the AI tool after the measurement, in a scratch folder; not a
   measurement). No replica logged a log write and sync slower than a tick (100 ms) in any
@@ -88,15 +88,22 @@ this entry records the run itself, what the AI tool decided, and what is not kno
   cannot check the other attempts' rows, whose run files are not committed; it says so.
   After the second review it also checks the committed start time against the first
   run's start in the run files (at most 10 minutes before it), so that the start time and
-  the row can't be edited together (an attempt whose first run did not finish, and that
-  went on more than 10 minutes later, would fail it although right: the check fails safe
-  there), and reports a crash of its own checks as a crash. Its planted fault caught a bug in the
+  the row can't be edited together (an attempt with no run file from its first 10 minutes,
+  because its runs did not finish or left no result, would fail it although right: the
+  check fails safe there), and reports a crash of its own checks as a crash. Its planted fault caught a bug in the
   first try at that: the error output was redirected outside the command substitution,
-  so the check never saw the traceback.
-- **The chart's lone point.** After the second review, a series with one point (batching
-  off, which counted only at 250 a second) is labelled under its marker, where the other
-  series' line no longer crosses the label, and the round tick values run every 100 ms up
-  to 2,000 ms, with a finer fallback for a narrow range.
+  so the check never saw the traceback. After the third review it takes the attempt's
+  commit from every readable run file (all must name one), not from the runs that count,
+  so that an attempt in which no run counts is not refused; it checks that the start time
+  is a UTC time as the runner writes it, that the Go set-up names the Go the run files
+  were built with, and that exactly one row is marked as reported; and it skips an
+  unreadable run file (summarize lists it) instead of crashing on it.
+- **The charts' lone points.** After the second and third reviews, on both latency charts,
+  a series with one point (batching off, which counted only at 250 a second) is labelled
+  above or under its marker, on the side away from the other series, whose line crossed
+  the label when it sat to the right. The latency axes are labelled at round values, with
+  a step of 1 ms to 50 s chosen to give two to six labels when too few round values fall
+  in a panel's range.
 - **The measurements are published as they came out.** No run was repeated, and no rule
   was changed after the numbers were seen.
 
@@ -113,8 +120,10 @@ Planted faults, to be run three times each on the commit that merges, from a cle
 - a list of attempts from a test folder; and its row for the summary's commit unmarked,
   with other runs that count and another verdict, with another start time, twice, or
   missing (the row given another commit);
-- the committed start time edited with the row, to an hour before the first run, and to
-  after it.
+- the committed start time edited with the row, to an hour before the first run, to
+  after it, and to a time that is not UTC as the runner writes it;
+- a run file that did not count naming another commit; the Go set-up edited with the
+  summaries; a second row marked as reported.
 
 The charts' layout has no test (CI has no matplotlib); the AI tool looked at each chart
 after drawing it.

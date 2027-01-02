@@ -77,7 +77,7 @@ More in [docs/results.md](docs/results.md).
 - The assignment tier is one Raft group of local processes, checked for linearizability,
   modelled in TLA+, and tested with a leader killed under load; what those checks do not
   prove is in the [fault report](docs/fault-report.md). Its commits are slow (about 0.75 s
-  at the median, [#90](https://github.com/suryatejb/geodispatch/issues/90)).
+  at the median at 250 assigns a second, more at higher rates, [#90](https://github.com/suryatejb/geodispatch/issues/90)).
 - At light load, most of the measured latency is outside the server (its own p99 is
   0.13 ms); the likely cause, CPUs waking from idle, is not reproduced.
 

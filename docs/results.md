@@ -180,7 +180,7 @@ committed summary.*
 **What these numbers don't show:**
 
 - Why a commit takes about 0.75 s. The disk is not the likely cause: on the same virtual
-  disk, a 4 KiB write and `fsync` took 0.74 ms at the median and 1.43 ms at the most, in
+  disk, an `fsync` after each 4 KiB write took 0.74 ms at the median and 1.43 ms at the most, in
   100 tries one after another on an otherwise idle machine (a check the AI tool ran after
   the runs, not part of the measurement), and no replica logged a log write and sync slower
   than a tick (100 ms) in any of the 24 runs. But three replicas syncing at once, with
