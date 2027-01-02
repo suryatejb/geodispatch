@@ -123,7 +123,7 @@ bound):
 | Batching on, 250/s | 250 | ≥ 0.73 / ≥ 0.98 / ≥ 1.01 s | 0.75 / 0.98 s | 3, 189 / 288 ms |
 | Batching on, 500/s | 500 | ≥ 0.95 / ≥ 1.55 / ≥ 1.61 s | 0.94 / 1.55 s | 6, 290 / 485 ms |
 | Batching on, 1,000/s | 1,000 | ≥ 1.15 / ≥ 1.80 / ≥ 1.86 s | 1.13 / 1.91 s | 8, 410 / 577 ms |
-| Batching on, 2,000/s | not counted: 1,855 to 1,955 answered OK a second, but every run ran out of free vehicles | p50 1.50 to ≥ 1.53 s, p99 ≥ 2.18 to ≥ 2.33 s (not counted) | | |
+| Batching on, 2,000/s | not counted: 1,855 to 1,955 answered OK a second, but every run ran out of free vehicles | p50 ≥ 1.50 to ≥ 1.53 s, p99 ≥ 2.18 to ≥ 2.33 s (not counted) | | |
 | Batching off, 250/s | 250 | ≥ 0.89 / ≥ 1.32 / ≥ 1.34 s | 0.91 / 1.25 s | 3, 189 / 288 ms |
 | Batching off, 500/s | not counted: completes timed out, so vehicles were never freed; 69 to 182 answered OK a second | p99 3.27 to ≥ 3.36 s (not counted) | | |
 | Batching off, 1,000/s and 2,000/s | not counted: no assign answered OK in the window; every one answered found no free vehicle | | | |
@@ -139,12 +139,14 @@ bound):
 - **Latency:** no setting kept the assign p99 under the 500 ms limit, not even 250 a
   second, so the throughput figure under the limit is none of the rates, with batching or
   without, and the target (500 a second, every run's p99 under 500 ms) is not met. At
-  250 a second, fewer assigns were answered than sent in each of the first ten seconds or
-  so of every run (about 180 fewer in all with batching, about 220 without, close to the
-  rate times the median latency); after that the answers kept pace with the sends, so the
-  number waiting, once built up, stayed level through the measured window (the last 60 of
-  the 70 s). The latency rose during that warm-up and then held at about 0.75 s a commit,
-  although the group kept up with the rate.
+  250 a second, over the first ten seconds or so of every run, fewer assigns were answered
+  than sent: about 180 fewer in all with batching (180 to 189) and about 220 without (216
+  to 235), most of it in the first five or six seconds, close to the rate times the median
+  latency. After that the answers kept pace with the sends, so the number waiting, once
+  built up, stayed level through the measured window (the last 60 of the 70 s). So the
+  latency rose during that warm-up and then held at about 0.75 s a commit, although the
+  group kept up with the rate: that is inferred from these counts (Little's law), not
+  measured as a time series.
 - **Batching** made commits faster at 250 a second (0.75 s against 0.91 s at the median,
   0.98 s against 1.25 s at p99). With it, every rate up to 1,000 a second counted; without
   it, 500 a second already did not.

@@ -7,10 +7,16 @@
 #     fails the check, whatever its exit status;
 #   - the summary covers one commit, from the default evidence folder, with no runs mixed
 #     from more than one commit or machine set-up;
+#   - the committed start time (attempt-started) is no later than the first run's start in
+#     the run files, and at most 10 minutes before it (the runner writes it just before the
+#     first run, whose build, group start and vehicle set-up come before the run's own
+#     start: 7 s in the committed attempt), so it can't be edited with the list's row alone;
 #   - the list of attempts covers the default evidence folder, not one set for the script's
 #     tests (PHASE1_EVIDENCE), and has exactly one row for the summary's commit: marked
 #     "(reported here)", with the committed start time, and the runs that count and the
 #     target's verdict that the summary gives.
+# A crash (a Python traceback) of summarize or of the summary's own checks below fails the
+# check as a crash, not as one of the failures it looks for.
 # Not checked: the other attempts' rows. Their run files are not committed, so nothing here
 # can show that the list names every attempt, or that their rows are right.
 # bench/summarize_phase1.py exits 1 when a run did not count, as some of these did, so
@@ -37,12 +43,13 @@ if grep -q "^Traceback (most recent call last):" "$err"; then
 fi
 [ "$rc" -le 1 ] || fail "bench/summarize_phase1.py failed (exit $rc)"
 changed="$(git status --porcelain --untracked-files=all -- "$r")" || fail "git status failed"
-[ -z "$changed" ] || fail "the committed Phase 1 summary is not what its run files give:" "$changed"
+[ -z "$changed" ] ||
+  fail "the Phase 1 results folder is not what is committed, or its summary not what its run files give:" "$changed"
 grep -qF "These are the attempts recorded in the default evidence folder" "$r/attempts.md" ||
   fail "the Phase 1 attempts list does not cover the default evidence folder"
 # The summary's own checks, then the row the list must have for its commit, made from it.
 want="$(python3 - "$r" <<'EOF'
-import json, os, sys
+import datetime, glob, json, os, sys
 sys.path.insert(0, "bench")
 import summarize_phase1 as p1
 r = sys.argv[1]
@@ -54,9 +61,20 @@ if s["mixed"] or len(s["commits"]) != 1:
 n = sum(len(v["runs"]) if v["reported"] else len(v.get("counted_runs", [])) for v in s["settings"].values())
 verdict = {True: "met", False: "not met", None: "not reported"}[s["target"]]
 started = open(os.path.join(r, "attempt-started"), encoding="utf-8").read().strip() or "unknown"
+def when(t):  # "2027-01-01T23:58:03.435762325Z" or "...:56Z", to the second, as UTC
+    return datetime.datetime.strptime(t[:19], "%Y-%m-%dT%H:%M:%S")
+first = min(json.load(open(f, encoding="utf-8"))["started"] for f in glob.glob(os.path.join(r, "*", "run*.json")))
+gap = (when(first) - when(started)).total_seconds()
+if not 0 <= gap <= 600:
+    sys.exit(f"the committed start time {started} is not within 10 minutes before the first run's start, {first}")
 print(f"| {s['commits'][0][:12]} (reported here) | {started} | {n} of {p1.RUNS * len(p1.settings())} | {verdict} |")
 EOF
-)" || fail "the Phase 1 summary does not name one attempt from the default evidence folder (see above)"
+)" 2> "$err"; rc2=$?
+if grep -q "^Traceback (most recent call last):" "$err"; then
+  fail "the Phase 1 summary's own checks crashed (exit $rc2):" "$(tail -n 3 "$err")"
+fi
+[ "$rc2" = 0 ] ||
+  fail "the Phase 1 summary does not name one attempt from the default evidence folder, or its start time is wrong:" "$(cat "$err")"
 commit="${want:2:12}"
 rows="$(grep -cE "^\| $commit( |\|)" "$r/attempts.md")"
 [ "$rows" = 1 ] || fail "the Phase 1 attempts list has $rows rows for the summary's commit $commit, not one"

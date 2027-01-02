@@ -23,8 +23,8 @@ this entry records the run itself, what the AI tool decided, and what is not kno
 ### What the numbers say
 
 - With batching, the group answered every rate up to 1,000 assigns a second, but with a
-  commit p50 of 0.75 s at 250 a second and an assign p99 of 0.98 s there, 1.55 s at 500 and
-  1.80 s at 1,000. The latency limit (500 ms, provisional) rules out every rate, so the
+  commit p50 of 0.75 s at 250 a second and an assign p99 of at least 0.98 s there, 1.55 s at
+  500 and 1.80 s at 1,000. The latency limit (500 ms, provisional) rules out every rate, so the
   throughput figure is none, and the target, 500 a second under the limit, is not met.
   Phase 1 is not met.
 - At 2,000 a second with batching, and at 500 a second and above without it, the runs ran
@@ -46,9 +46,10 @@ this entry records the run itself, what the AI tool decided, and what is not kno
   were not measured, so syncs of tens of milliseconds under that load are not ruled out.
 - A backlog that builds up and then holds: at 250 a second, each run answered fewer
   assigns than it sent over its first ten seconds or so (about 180 fewer with batching,
-  about 220 without, close to the rate times the median latency), and kept pace after
-  that. So the latency rose during the warm-up and then held, while the group kept up.
-  What sets the level it holds at is not known.
+  about 220 without, most of it in the first five or six seconds, close to the rate times
+  the median latency), and kept pace after that. So the latency rose during the warm-up
+  and then held, while the group kept up: inferred from these counts (Little's law), not
+  measured as a time series. What sets the level it holds at is not known.
 - Snapshots stall the loop. Each replica takes one every 10,000 entries, on its loop. The
   state grows through a run, since every idempotency key and ended assignment is kept for
   a day by default, so the snapshots grow: 23 MB, 44 MB and 65 MB at the end of the 250,
@@ -85,6 +86,13 @@ this entry records the run itself, what the AI tool decided, and what is not kno
   commit, and on any row for the summary's commit other than exactly the one the summary
   gives (marked, with the committed start time, the runs that count and the verdict). It
   cannot check the other attempts' rows, whose run files are not committed; it says so.
+  After the second review it also checks the committed start time against the first
+  run's start in the run files (at most 10 minutes before it), so that the start time and
+  the row can't be edited together, and reports a crash of its own checks as a crash.
+- **The chart's lone point.** After the second review, a series with one point (batching
+  off, which counted only at 250 a second) is labelled under its marker, where the other
+  series' line no longer crosses the label, and the round tick values run every 100 ms up
+  to 2,000 ms, with a finer fallback for a narrow range.
 - **The measurements are published as they came out.** No run was repeated, and no rule
   was changed after the numbers were seen.
 
@@ -95,9 +103,14 @@ Planted faults, to be run three times each on the commit that merges, from a cle
 - a summary edited; a summary never committed; a file in the folder not committed;
 - a summarize that stops before writing, with an exit status the check accepts; one that
   crashes with a Python traceback; one that exits with 2;
-- runs from a test folder, with the summaries made to agree with them;
+- runs from a test folder, with the summaries made to agree with them; a summary that
+  names two commits, and one marked as mixed, each with summarize made to agree;
+- a summarize that can't be imported by the check's own checks (a crash there);
 - a list of attempts from a test folder; and its row for the summary's commit unmarked,
-  with other runs that count and another verdict, with another start time, or twice.
+  with other runs that count and another verdict, with another start time, twice, or
+  missing (the row given another commit);
+- the committed start time edited with the row, to an hour before the first run, and to
+  after it.
 
 The charts' layout has no test (CI has no matplotlib); the AI tool looked at each chart
 after drawing it.
@@ -108,6 +121,6 @@ From the first review, as not changing a number or what a reader is told:
 - on the assigns-per-second chart, the hollow square of batching off at 250 a second sits
   on the hollow circle of batching on there (the two values are the same, 250);
 - no case of `bench/test_phase1.sh` runs the script over committed results (recorded in
-  an issue for the next measurement);
+  [#92](https://github.com/suryatejb/geodispatch/issues/92) for the next measurement);
 - the check does not show that the summary's commit is on `main`, which needs the whole
   history in CI; the pull request that commits the results shows it.

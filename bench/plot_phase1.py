@@ -37,10 +37,10 @@ plt.rcParams.update({
 })
 
 
-# The values a latency axis may be labelled at, in ms: every 100 ms or so over a range of
-# less than twice its bottom, and sparser over a wider one.
+# The values a latency axis may be labelled at, in ms: every 100 ms from 200 to 2,000 over
+# a range of less than twice its bottom, and sparser over a wider one.
 NICE_MS = [10, 20, 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500,
-           1700, 2000, 2500, 3000, 4000, 5000]
+           1600, 1700, 1800, 1900, 2000, 2500, 3000, 4000, 5000]
 SPARSE_MS = [10, 20, 50, 100, 200, 300, 500, 700, 1000, 1500, 2000, 3000, 5000]
 
 def hollow(ax, summary, mode, key, color, marker):
@@ -149,7 +149,12 @@ def assign_latency(summary, machine):
             ax.plot(xs, ys, color=color, linewidth=2, marker=marker, markersize=8,
                     markeredgecolor="white", markeredgewidth=2, label=label)
             hollow(ax, summary, mode, key, color, marker)
-            if xs:
+            if len(xs) == 1:
+                # A lone point is labelled under its marker: to its right, the other
+                # series' line on to the next rate would cross the label.
+                ax.annotate(label, (xs[0], ys[0]), xytext=(0, -9), textcoords="offset points",
+                            ha="center", va="top", fontsize=8, color=TEXT)
+            elif xs:
                 ax.annotate(label, (xs[-1], ys[-1]), xytext=(6, 0), textcoords="offset points",
                             va="center", fontsize=8, color=TEXT)
         ax.set_xscale("log")
@@ -167,8 +172,12 @@ def assign_latency(summary, machine):
     # evenly spaced ones.
     for ax in axes:
         lo, hi = ax.get_ylim()
-        ticks = NICE_MS if hi < 2 * lo else SPARSE_MS
-        ax.yaxis.set_major_locator(matplotlib.ticker.FixedLocator([v for v in ticks if lo <= v <= hi]))
+        ticks = [v for v in (NICE_MS if hi < 2 * lo else SPARSE_MS) if lo <= v <= hi]
+        if len(ticks) < 2:  # too narrow a range for the round values: every 100 ms, then 10
+            ticks = [v for v in range(0, 10001, 100) if lo <= v <= hi]
+        if len(ticks) < 2:
+            ticks = [v for v in range(0, 10001, 10) if lo <= v <= hi]
+        ax.yaxis.set_major_locator(matplotlib.ticker.FixedLocator(ticks))
         ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
         ax.yaxis.set_minor_locator(matplotlib.ticker.NullLocator())
     legend_above(fig, axes[0])
