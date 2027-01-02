@@ -50,7 +50,7 @@ case_ summary-not-committed "the committed failover summary is not what its run 
 case_ summary-edited "the committed failover summary is not what its run files give" \
   "sed -i '1s/\$/ (edited)/' $r/summary.md"
 case_ no-attempt-started "the failover results have no attempt-started" \
-  "git rm -q $r/attempt-started && sed -i 's/| 2027-01-01T18:03:59Z |/| unknown |/' $r/attempts.md"
+  "git rm -q $r/attempt-started && sed -i 's/| 2027-01-01T18:03:59Z |/| unknown |/' $r/attempts.md && grep -qF '| unknown |' $r/attempts.md"
 case_ test-folder-list "the failover attempts list does not cover the default evidence folder" \
   "sed -i 's/These are the attempts recorded in the default evidence folder/These are the attempts recorded in a folder set by FAILOVER_EVIDENCE/' $r/attempts.md"
 case_ reported-row-unmarked "the failover attempts list does not mark the summary's commit as the one reported" \

@@ -432,20 +432,26 @@ rm -f cmd/assignd/stray_ignored.syso && sed -i '/^stray_ignored.syso$/d' .git/in
 # Each of the other files a Go build takes from a package's folder (cgo, assembly, Fortran
 # and SWIG sources and headers), ignored: not clean, and named. This list is kept apart
 # from the runner's, so that a name missing or mistyped there fails here.
-extfails=""
+ignfails=""
 for e in c cc cxx cpp m h hh hpp hxx s S sx f F for f90 swig swigcxx; do
   echo "stray_ignored.$e" >> .git/info/exclude && touch "cmd/assignd/stray_ignored.$e"
   se=$(run "ignored-$e" batch-on-250)
   rm -f "cmd/assignd/stray_ignored.$e" && sed -i "/^stray_ignored\.$e\$/d" .git/info/exclude
   { [ "$se" = 1 ] && grep -qF "the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.$e)" "$work/ignored-$e.txt" &&
-    [ "$(ran "ignored-$e")" = 0 ]; } || extfails="$extfails $e"
+    [ "$(ran "ignored-$e")" = 0 ]; } || ignfails="$ignfails .$e"
 done
-[ "$s" = 1 ] && grep -q 'the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.go)' "$work/ignored.txt" && [ "$(ran ignored)" = 0 ] &&
-  [ "$s5" = 1 ] && grep -q 'the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.syso)' "$work/ignoredsyso.txt" && [ "$(ran ignoredsyso)" = 0 ] &&
-  [ "$s2" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/unchanged.txt" && [ "$(ran unchanged)" = 0 ] &&
-  [ "$s3" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/skipped.txt" && [ "$(ran skipped)" = 0 ] &&
-  [ "$s4" = 1 ] && grep -q 'the tree is not clean (ignored Go files: a_ignored.go)' "$work/biglist.txt" && [ "$(ran biglist)" = 0 ] &&
-  { [ -z "$extfails" ] || { echo "not refused as not clean, or not named: ignored .${extfails# } files" > "$work/ignored.txt"; false; }; }
+# Each part that failed is named in the message, so that a failure shows its own reason.
+{ [ "$s" = 1 ] && grep -q 'the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.go)' "$work/ignored.txt" && [ "$(ran ignored)" = 0 ]; } ||
+  ignfails=" .go$ignfails"
+{ [ "$s5" = 1 ] && grep -q 'the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.syso)' "$work/ignoredsyso.txt" && [ "$(ran ignoredsyso)" = 0 ]; } ||
+  ignfails="$ignfails .syso"
+{ [ "$s2" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/unchanged.txt" && [ "$(ran unchanged)" = 0 ]; } ||
+  ignfails="$ignfails assume-unchanged"
+{ [ "$s3" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/skipped.txt" && [ "$(ran skipped)" = 0 ]; } ||
+  ignfails="$ignfails skip-worktree"
+{ [ "$s4" = 1 ] && grep -q 'the tree is not clean (ignored Go files: a_ignored.go)' "$work/biglist.txt" && [ "$(ran biglist)" = 0 ]; } ||
+  ignfails="$ignfails long-listing"
+[ -z "$ignfails" ] || { echo "not refused as not clean, or not named:$ignfails" > "$work/ignored.txt"; false; }
 verdict "an ignored Go file, .syso object or other Go build file, or a tracked file marked assume-unchanged or skip-worktree, is not clean" $? ignored
 
 ev="$work/ev-gitfail"

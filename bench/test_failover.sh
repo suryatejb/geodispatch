@@ -40,15 +40,17 @@ cat > "$work/fake.test" <<'FAKE'
 # file in the tree, one that commits in it, one with other settings, one that leaves a
 # data folder in the home folder, one that sleeps (its PID in FAKE_PIDFILE);
 # FAKE_KILL_RUNNER kills failover.sh itself. Like go test, it must be run from its
-# package's folder.
+# package's folder. Each refusal is also added to FAKE_REFUSALS, which the test reads at
+# the end: a refused run may otherwise pass a case that expects a failed run.
 out="$GEODISPATCH_FAILURE_OUT"
 n="${out##*/run}"
-case "$PWD" in */cmd/assignd) ;; *) echo "fake: run from $PWD, not cmd/assignd" >&2; exit 9 ;; esac
-if [ "${GEODISPATCH_FAILURE_TICK:-}" != production ]; then echo "fake: GEODISPATCH_FAILURE_TICK is '${GEODISPATCH_FAILURE_TICK:-}'" >&2; exit 9; fi
+refuse() { echo "fake: $1" >&2; echo "run $n: $1" >> "$FAKE_REFUSALS"; exit 9; }
+case "$PWD" in */cmd/assignd) ;; *) refuse "run from $PWD, not cmd/assignd" ;; esac
+if [ "${GEODISPATCH_FAILURE_TICK:-}" != production ]; then refuse "GEODISPATCH_FAILURE_TICK is '${GEODISPATCH_FAILURE_TICK:-}'"; fi
 # A measurement runs the replicas batched: the tests' switch for batching off must not
 # reach the test binary, however the runner came to set it.
-if [ -n "${GEODISPATCH_TEST_BATCH+set}" ]; then echo "fake: GEODISPATCH_TEST_BATCH is set ('${GEODISPATCH_TEST_BATCH}')" >&2; exit 9; fi
-case " $* " in *" -test.run ^TestFailureLeaderKilledUnderLoad\$/^leader_killed\$ "*) ;; *) echo "fake: asked for $*" >&2; exit 9 ;; esac
+if [ -n "${GEODISPATCH_TEST_BATCH+set}" ]; then refuse "GEODISPATCH_TEST_BATCH is set ('${GEODISPATCH_TEST_BATCH}')"; fi
+case " $* " in *" -test.run ^TestFailureLeaderKilledUnderLoad\$/^leader_killed\$ "*) ;; *) refuse "asked for $*" ;; esac
 root="$(git rev-parse --show-toplevel)"
 [ "${FAKE_KILL_RUNNER:-}" = "$n" ] && { kill -9 "$(ps -o ppid= -p "$PPID" | tr -d ' ')" 2> /dev/null; kill -9 "$PPID"; exit 1; }
 [ "${FAKE_FAIL:-}" = "$n" ] && { echo "--- FAIL: fake"; exit 1; }
@@ -83,7 +85,7 @@ esac
 GO
 printf '#!/usr/bin/env bash\n# Fake cmd.exe: answers nothing, as outside WSL.\nexit 0\n' > "$work/gobin/cmd.exe"
 chmod +x "$work/gobin/go" "$work/gobin/cmd.exe"
-export PATH="$work/gobin:$PATH" FAKE_BIN="$work/fake.test"
+export PATH="$work/gobin:$PATH" FAKE_BIN="$work/fake.test" FAKE_REFUSALS="$work/refusals"
 
 fails=0
 run() { # run <name>: the script, output in $work/<name>.txt; prints its exit status
@@ -347,6 +349,14 @@ s=$(run lock)
 exec 8>&-
 [ "$s" = 1 ] && grep -q 'another measurement is running' "$work/lock.txt" && [ "$(ran lock)" = 0 ] && [ ! -e "$ev/phase1-failover-results" ]
 verdict "a call beside a running measurement is refused, and leaves no attempt" $? lock
+
+# No case may pass on a run the fake test binary refused (it refuses only a runner that asks
+# for the wrong test, at the wrong tick, from the wrong folder, or with batching off).
+if [ -s "$work/refusals" ]; then
+  echo "FAILED: the fake test binary refused a run:"; cat "$work/refusals"; fails=$((fails + 1))
+else
+  echo "ok: the fake test binary refused no run"
+fi
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"

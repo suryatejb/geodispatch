@@ -221,8 +221,10 @@ number of runs are as first written. Everything else in the revision:
     real one;
   - the tests' switch for batching off, set in the caller's shell, is refused before
     any run (the case `batchmode`); since #89, the fake test binary also refuses to run
-    with it set, so a runner that set it on its own run line fails every case that reaches
-    a run (read from the test's code; a planted fault that sets it shows the test failing);
+    with it set, and records each refusal, and the test fails at its end if any run was
+    refused, so a runner that set it on its own run line fails the test, even in a case
+    that expects failed runs (anticipated from the test's code; the planted fault that
+    sets it, run on the commit that merges, is to show it);
   - a relative evidence folder is taken from where the script was called, not from
     `cmd/assignd`;
   - a data folder a run leaves in the home folder is listed;

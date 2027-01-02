@@ -1,7 +1,7 @@
 ## 2027-01-01: the Phase 1 nits that matter
 
-An AI tool wrote this change and these notes, and ran every check listed here; I have
-not reviewed them. I asked for
+An AI tool wrote this change and these notes, and ran every test and check listed here;
+the planted faults are still to be run. I have not reviewed them. I asked for
 one pull request for the nits left in issues #72, #74, #79, #81, #83 and #84, with only
 those that affect correctness, privacy or a reader's understanding. The AI tool chose
 which those are. Its reasons are below.
@@ -18,8 +18,11 @@ which those are. Its reasons are below.
   edit to any other line.
 - **The batching switch (#81, 1).** The fake test binary in `bench/test_failover.sh` now
   refuses to run when `GEODISPATCH_TEST_BATCH` is set. Before, only the runner's own
-  check refused it, so a runner that set it on its own run line would have passed every
-  case that reaches a run.
+  check refused it, so a runner that set it on its own run line would have passed the
+  test. After the second review, the fake also records every refusal, and the test fails
+  at its end if there was one: a refused run could otherwise pass a case that expects
+  failed runs (the second review found, from the test's code, that the case `cut` would
+  have).
 - **A test folder's list of attempts (#81, 4)** is no longer titled as the measurement's.
 - **The notes of the failover runner and results (#81, 2 and 3; #84, 1 to 3):**
   - the known-bad list names the switches the tests unset and the `batchmode` case;
@@ -35,9 +38,13 @@ which those are. Its reasons are below.
     say this too.
 - **The failover charts' text (#84, 6).** No leak check of it had been recorded. The AI
   tool checked the charts' text chunks and the committed files they are drawn from (the
-  script and its output are kept with the evidence): the text chunks hold only
-  Matplotlib's Software tag, the only dotted quad is the WSL kernel version, and every run
-  of 12 or more digits is in a decimal fraction.
+  scripts and their output are kept with the evidence): after the second review, for the
+  Windows and WSL user and computer names (given to the script at run time, never
+  written down), home, Windows and WSL paths, emails, dotted quads and runs of 12 or more
+  digits. Nothing was found: the text chunks hold only Matplotlib's Software tag, the
+  only dotted quad is the WSL kernel version, and every run of 12 or more digits is in a
+  decimal fraction. A run with a word known to be in the files as the name showed the
+  name search finds it.
 - **`tools/e2e_assign.sh`'s header (#72, 1)** names the range `E2E_TIMEOUT` must be in.
 - **The Phase 1 runner (#83):**
   - a run that ended cleanly but that a check after it refused (its status starts
@@ -66,26 +73,30 @@ which those are. Its reasons are below.
 - `bench/test_check_failover_results.sh` (new; CI runs it in the bench job): the
   committed failover results pass, and so do they with another attempt's row added. Each
   of these, committed in a throwaway clone, fails the check with its own message: the
-  summary never committed, the summary edited, no `attempt-started`, a list that says it
-  covers a test folder, the reported row unmarked or edited, a second unmarked row for the summary's
-  commit, the list's text edited, and a row that is not another attempt's. Before, these cases were tried only by a script
-  outside the repository.
-- `bench/test_failover.sh`: the fake test binary refuses `GEODISPATCH_TEST_BATCH`.
+  summary never committed, the summary edited, no `attempt-started` (with the reported
+  row's start time made "unknown", which the case now requires of its change), a list
+  that says it covers a test folder, the reported row unmarked or edited, a second
+  unmarked row for the summary's commit, the list's text edited, and a row that is not
+  another attempt's. Before, these cases were tried only by a script outside the
+  repository.
+- `bench/test_failover.sh`: the fake test binary refuses `GEODISPATCH_TEST_BATCH`, records
+  each refusal, and the test fails at its end if any run was refused.
 - `bench/test_summarize_failover.py`: a test folder's list of attempts has its own title,
   and the default folder's keeps the measurement's.
 - `bench/test_summarize_phase1.py`: a status `exit 0; <why>` is reported as "the run does
   not count: <why>", and a bare `exit 0;` still as a run that did not end cleanly.
 - `bench/test_phase1.sh`: an ignored file of each kind a Go build takes, `.syso` among
-  them, is not clean, and is named; a relative evidence
-  folder, with the runner called from `cmd/`, is taken from the repository's root.
+  them, is not clean, and is named (a failure names each part that failed); a relative
+  evidence folder, with the runner called from `cmd/`, is taken from the repository's
+  root.
 - 13 planted faults, to be run three times each on the commit that merges, from a clean
   copy (the pull request gives the result): the results check back on `git diff`; no
   `attempt-started` check; only the reported row compared; other attempts' rows kept; a
-  looser pattern for them; a second row for the summary's commit let through; a runner that sets the
-  batching switch on the test binary's line; a test folder's list titled as the
-  measurement's; a refused run reported as not ending cleanly; a bare `exit 0;` taken for
-  a refusal; `.syso` files left out of the check; `.s` files left out
-  of it; and a relative folder taken from the
+  looser pattern for them; a second row for the summary's commit let through; a runner
+  that sets the batching switch on the test binary's line (the test must end with the
+  fake's refusal); a test folder's list titled as the measurement's; a refused run
+  reported as not ending cleanly; a bare `exit 0;` taken for a refusal; `.syso` files
+  left out of the check; `.s` files left out of it; and a relative folder taken from the
   caller's folder.
 
 ### Left as they are
@@ -102,9 +113,11 @@ which those are. Its reasons are below.
   until the failover is measured again.
 - **The rest of #83, 5:** a signal between starting a run and recording its process ID
   (a window of one bash statement); INT and HUP untested (one trap handles all three, and
-  TERM is tested); the resume order after `attempt-started` and the mixed row untested (these two are
-  checks without a known-bad input, recorded in #93);
-  the copy into the repository not atomic (a call cut off there leaves a tree that is not
-  clean, which the next call refuses: read from the code, not tried); the loose ISO-time
-  pattern; and the wording of one comment. None changes a published number or what a
-  reader is told.
+  TERM is tested); the copy into the repository not atomic (a call cut off there leaves a
+  tree that is not clean, which the next call refuses: read from the code, not tried);
+  the loose ISO-time pattern; and the wording of one comment. None changes a published
+  number or what a reader is told.
+- **Two checks without a known-bad input (#83, 5), recorded in #93:** the resume order
+  after `attempt-started`, and the mixed row. Both feed the list of attempts a reader is
+  shown, so they are not nits; they are left for #93 because the reported attempt has
+  runs from one commit and machine set-up, so the mixed row reaches no published number.
