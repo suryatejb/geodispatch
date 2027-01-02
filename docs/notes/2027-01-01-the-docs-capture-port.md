@@ -125,16 +125,16 @@ scans on it:
   resource ID prefix the tool redacts, and a URL password with an empty user or beside a
   placeholder user. A quote mark still ends a URL's user or password, so that a match
   never runs across two quoted strings: a password with a quote mark in it is not caught.
-- The last run puts one value on each line: 28 values. The leak scan caught 26. It
-  missed the Linux home path with the self-test's made-up name (it has no rule for any
-  name under `/home`). With my real user name the path is caught: that run was on
-  Windows, so the name was my Windows user name, and my WSL user name on this laptop is
-  the same name, caught by the same rule. It also missed the image tag
-  alone, which is not private. gitleaks, which runs in CI, caught none of the 28 on their
-  own; the leak scan is the one that covers them.
+- The last run, after the third review, puts one value on each line: 37 values, each
+  kind the self-test builds, with the self-test's made-up name and with my real user name
+  for every kind of user path. The leak scan caught 32. It missed the four made-up names
+  (in a `/home` path, a WSL home folder as Windows shows it, a VS Code URI, and a name
+  given alone): it has no rule for any name there, and none of them is private. With my
+  real user name each of those was caught. That run was on Windows, so the name was my
+  Windows user name; my WSL user name on this laptop is the same name, caught by the same
+  rule. It also missed the image tag alone, which is not private. gitleaks, which runs in
+  CI, caught none of the 37 on their own; the leak scan is the one that covers them.
 - The leak scan's 31 tests pass, and 39 of its 39 planted faults are caught.
-- Still to be run again: the proof with the values added in the second and third reviews
-  (see the pull request's gate evidence).
 
 ### Pillow, and the CI job
 
@@ -142,6 +142,10 @@ scans on it:
   `--require-hashes`. The hashes cover the CPython 3.12 Linux wheel (CI) and the
   CPython 3.11, 3.12 and 3.13 Windows wheels. Each of the four matches the SHA-256 that
   PyPI publishes for that file.
+- On 36abebf (the third review's answers), the self-test passed on Windows with Python
+  3.11 and Pillow 13.0.0 installed with `--require-hashes`, and on Linux (WSL) with Python
+  3.12, where the same Linux wheel CI installs was unpacked by hand, since WSL's Python
+  has no pip; CI is the first pip install on Linux.
 - A new CI job, "Docs capture self-test", installs Pillow that way and runs the self-test.
   It then runs `check_files.py` over `docs/` and `README.md`; today neither has a private
   value in it.
