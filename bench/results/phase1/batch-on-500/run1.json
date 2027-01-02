@@ -1,6 +1,6 @@
 {
   "config": {
-    "target": "127.0.0.1:22465",
+    "target": "127.0.0.1:23546",
     "seed": 1,
     "vehicles": 8000,
     "assign_rate_per_sec": 500,
@@ -13,13 +13,13 @@
   },
   "valid": true,
   "invalid_because": [],
-  "started": "2027-01-01T23:59:21.878192624Z",
-  "run_id": "20270101T235919Z-18d7f17d",
-  "git_commit": "51ca73f7d65e2877f020bcd4b2b6eec691d03c26",
+  "started": "2027-01-02T04:11:59.269902687Z",
+  "run_id": "20270102T041156Z-e35ef5ea",
+  "git_commit": "3ff457626caf43b192ac483d6110442a499ff0b6",
   "go_version": "go1.26.12",
   "cpu_affinity": "6-9",
   "gomaxprocs": 4,
-  "vehicle_setup_time": "1.869387656s",
+  "vehicle_setup_time": "1.940289s",
   "server": {
     "info": {
       "batch": "true",
@@ -27,7 +27,7 @@
       "election_ticks": "10",
       "expire_every": "1s",
       "faults": "none (built without faultinject)",
-      "git_commit": "51ca73f7d65e2877f020bcd4b2b6eec691d03c26",
+      "git_commit": "3ff457626caf43b192ac483d6110442a499ff0b6",
       "go_version": "go1.26.12",
       "gomaxprocs": "2",
       "id": "3",
@@ -38,41 +38,41 @@
     },
     "call_times": {
       "Assign": {
-        "count": 30447,
-        "mean_ms": 992.9274810254268,
+        "count": 30003,
+        "mean_ms": 38.17561163600287,
         "p50": {
-          "estimate_ms": 937.2695114779992,
+          "estimate_ms": 7.688713742832786,
+          "low_ms": 7.610925536017412,
+          "high_ms": 9.050966799187805
+        },
+        "p99": {
+          "estimate_ms": 870.507454864164,
           "low_ms": 819.1999999999997,
           "high_ms": 974.1984686102287
         },
-        "p99": {
-          "estimate_ms": 1562.5950213708547,
-          "low_ms": 1377.7246867516856,
-          "high_ms": 1638.3999999999994
-        },
         "p99_9": {
-          "estimate_ms": 1630.819502137085,
-          "low_ms": 1377.7246867516856,
-          "high_ms": 1638.3999999999994
+          "estimate_ms": 1295.5161155456994,
+          "low_ms": 1158.523750296039,
+          "high_ms": 1377.7246867516856
         }
       },
       "Complete": {
-        "count": 30886,
-        "mean_ms": 976.4574346322973,
+        "count": 30007,
+        "mean_ms": 10.161459008964606,
         "p50": {
-          "estimate_ms": 931.0625595848679,
-          "low_ms": 819.1999999999997,
-          "high_ms": 974.1984686102287
+          "estimate_ms": 7.895748461932848,
+          "low_ms": 7.610925536017412,
+          "high_ms": 9.050966799187805
         },
         "p99": {
-          "estimate_ms": 1543.7910960636018,
-          "low_ms": 1377.7246867516856,
-          "high_ms": 1638.3999999999994
+          "estimate_ms": 25.173515694776512,
+          "low_ms": 21.526948230495087,
+          "high_ms": 25.59999999999999
         },
         "p99_9": {
-          "estimate_ms": 1628.93910960636,
-          "low_ms": 1377.7246867516856,
-          "high_ms": 1638.3999999999994
+          "estimate_ms": 165.3176063748623,
+          "low_ms": 144.81546878700487,
+          "high_ms": 172.2155858439607
         }
       },
       "UpdateVehicle": {
@@ -98,41 +98,41 @@
     "updates": {},
     "histograms": {
       "geodispatch_commit_duration_seconds": {
-        "count": 61334,
-        "mean_ms": 984.6207126473082,
+        "count": 60010,
+        "mean_ms": 24.151336695184188,
         "p50": {
-          "estimate_ms": 934.0871652618448,
-          "low_ms": 819.1999999999997,
-          "high_ms": 974.1984686102287
+          "estimate_ms": 7.8001185495030345,
+          "low_ms": 7.610925536017412,
+          "high_ms": 9.050966799187805
         },
         "p99": {
-          "estimate_ms": 1554.162593979071,
-          "low_ms": 1377.7246867516856,
-          "high_ms": 1638.3999999999994
+          "estimate_ms": 593.3154835740078,
+          "low_ms": 579.2618751480195,
+          "high_ms": 688.8623433758428
         },
         "p99_9": {
-          "estimate_ms": 1629.9762593979062,
-          "low_ms": 1377.7246867516856,
-          "high_ms": 1638.3999999999994
+          "estimate_ms": 1219.2397687191096,
+          "low_ms": 1158.523750296039,
+          "high_ms": 1377.7246867516856
         }
       },
       "geodispatch_snapshot_duration_seconds": {
         "count": 6,
-        "mean_ms": 312.79081950000005,
+        "mean_ms": 624.3120721666668,
         "p50": {
-          "estimate_ms": 289.63093757400975,
-          "low_ms": 243.54961715255718,
-          "high_ms": 289.63093757400975
+          "estimate_ms": 533.1805547265669,
+          "low_ms": 487.09923430511435,
+          "high_ms": 579.2618751480195
         },
         "p99": {
-          "estimate_ms": 573.7321166974451,
-          "low_ms": 487.09923430511435,
-          "high_ms": 579.2618751480195
+          "estimate_ms": 1364.5726305643466,
+          "low_ms": 1158.523750296039,
+          "high_ms": 1377.7246867516856
         },
         "p99_9": {
-          "estimate_ms": 578.7088993029621,
-          "low_ms": 487.09923430511435,
-          "high_ms": 579.2618751480195
+          "estimate_ms": 1376.4094811329517,
+          "low_ms": 1158.523750296039,
+          "high_ms": 1377.7246867516856
         }
       }
     },
@@ -146,13 +146,13 @@
         "end": 2
       },
       "geodispatch_snapshot_bytes": {
-        "start": 2374717,
-        "end": 44057537
+        "start": 2279640,
+        "end": 43942437
       }
     },
     "raft_checks": "done",
-    "read_from": "2027-01-01T23:59:31.878192624Z",
-    "read_to": "2027-01-02T00:00:33.103476835Z"
+    "read_from": "2027-01-02T04:12:09.269902687Z",
+    "read_to": "2027-01-02T04:13:09.279967873Z"
   },
   "assign": {
     "rates": {
@@ -163,29 +163,29 @@
     },
     "latency_from_scheduled": {
       "count": 30000,
-      "p50_ms": 954.367,
-      "p90_ms": 1139.711,
-      "p99_ms": 1546.239,
-      "p99_9_ms": 1607.679,
-      "max_ms": 1613.823
+      "p50_ms": 8.367,
+      "p90_ms": 22.367,
+      "p99_ms": 871.423,
+      "p99_9_ms": 1256.447,
+      "max_ms": 1311.743
     },
     "latency_from_sent": {
       "count": 30000,
-      "p50_ms": 953.855,
-      "p90_ms": 1139.711,
-      "p99_ms": 1545.215,
-      "p99_9_ms": 1607.679,
-      "max_ms": 1612.799
+      "p50_ms": 7.899,
+      "p90_ms": 21.855,
+      "p99_ms": 870.399,
+      "p99_9_ms": 1255.423,
+      "max_ms": 1311.743
     },
     "generator_lag": {
       "count": 30000,
-      "p50_ms": 0.448,
-      "p90_ms": 0.941,
-      "p99_ms": 1.069,
-      "p99_9_ms": 1.12,
-      "max_ms": 5.247
+      "p50_ms": 0.446,
+      "p90_ms": 0.948,
+      "p99_ms": 1.075,
+      "p99_9_ms": 1.13,
+      "max_ms": 2.891
     },
-    "max_send_lateness_ms": 5.246501,
+    "max_send_lateness_ms": 2.890963,
     "in_flight_bound_hits": 0,
     "unsent_at_end": 0,
     "unfinished": 0,
@@ -337,94 +337,94 @@
       500
     ],
     "ok_replies_per_second": [
-      252,
-      358,
-      481,
-      455,
-      524,
-      482,
+      497,
+      499,
       500,
-      504,
-      511,
-      485,
-      499,
-      497,
-      490,
-      420,
-      597,
-      458,
-      521,
-      495,
-      510,
-      507,
-      492,
-      499,
-      504,
-      370,
-      609,
-      497,
       501,
+      500,
+      500,
+      497,
       503,
-      511,
+      499,
+      500,
+      499,
+      500,
+      502,
+      499,
+      500,
       501,
-      505,
-      498,
-      498,
-      323,
-      681,
-      477,
-      482,
-      492,
-      529,
-      494,
-      513,
-      491,
+      499,
+      500,
       501,
-      354,
-      655,
+      498,
+      501,
+      495,
       506,
-      512,
       497,
+      503,
+      499,
+      501,
+      498,
+      501,
+      501,
+      500,
+      489,
+      510,
+      501,
+      500,
+      492,
       507,
-      487,
-      506,
-      492,
-      518,
-      267,
-      654,
-      544,
-      471,
-      509,
-      494,
-      493,
-      514,
+      501,
+      491,
+      508,
+      501,
+      489,
+      223,
+      788,
+      499,
+      496,
       497,
-      485,
-      244,
-      475,
-      887,
-      467,
-      490,
-      475,
-      983
+      505,
+      503,
+      492,
+      508,
+      483,
+      0,
+      1017,
+      498,
+      499,
+      502,
+      501,
+      499,
+      500,
+      482,
+      498,
+      520,
+      501,
+      498,
+      493,
+      508,
+      501,
+      500,
+      503
     ],
     "server_side": {
-      "count": 30447,
-      "mean_ms": 992.9274810254268,
+      "count": 30003,
+      "mean_ms": 38.17561163600287,
       "p50": {
-        "estimate_ms": 937.2695114779992,
+        "estimate_ms": 7.688713742832786,
+        "low_ms": 7.610925536017412,
+        "high_ms": 9.050966799187805
+      },
+      "p99": {
+        "estimate_ms": 870.507454864164,
         "low_ms": 819.1999999999997,
         "high_ms": 974.1984686102287
       },
-      "p99": {
-        "estimate_ms": 1562.5950213708547,
-        "low_ms": 1377.7246867516856,
-        "high_ms": 1638.3999999999994
-      },
       "p99_9": {
-        "estimate_ms": 1630.819502137085,
-        "low_ms": 1377.7246867516856,
-        "high_ms": 1638.3999999999994
+        "estimate_ms": 1295.5161155456994,
+        "low_ms": 1158.523750296039,
+        "high_ms": 1377.7246867516856
       }
     }
   },
@@ -435,10 +435,10 @@
     "assigns_not_sent_no_free_vehicle": 0,
     "failures": {},
     "vehicles_free_at_end": 8000,
-    "completed_in_window": 29916,
-    "completes_per_second_in_window": 498.6
+    "completed_in_window": 30001,
+    "completes_per_second_in_window": 500.01666666666665
   },
-  "hdr_log_file": "assignload-20270101T235921Z-phase1-batch-on-500-run1.hlog",
+  "hdr_log_file": "assignload-20270102T041159Z-phase1-batch-on-500-run1.hlog",
   "notes": [
     "Each ride is two commands to the group: the measured Assign, and a Complete sent in the background once the Assign is answered OK. The Completes are not bounded by max_in_flight, and compete with the Assigns: assign_rate_per_sec is half the commands per second.",
     "server.histograms' commit time covers every command in the window, Assigns and Completes alike.",

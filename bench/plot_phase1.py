@@ -99,7 +99,7 @@ def legend_above(fig, ax):
 
 def commit_latency(summary, machine):
     fig, axes = plt.subplots(1, 2, figsize=(9, 4.4), sharex=True)
-    fig.subplots_adjust(left=0.08, right=0.9, wspace=0.3)
+    fig.subplots_adjust(left=0.08, right=0.9, wspace=0.45)
     for ax, key, title in ((axes[0], "commit_p50_ms", "p50"), (axes[1], "commit_p99_ms", "p99")):
         for mode, label, color, marker in MODES:
             xs, ys = p1.series(summary, mode, key)
@@ -167,7 +167,7 @@ def lower_bound_points(summary):
 def assign_latency(summary, machine):
     limit = summary["latency_p99_limit_ms"]
     fig, axes = plt.subplots(1, 2, figsize=(9, 5.2), sharex=True)
-    fig.subplots_adjust(left=0.08, right=0.9, wspace=0.3)
+    fig.subplots_adjust(left=0.08, right=0.9, wspace=0.45)
     for ax, key, title in ((axes[0], "assign_p50_ms", "p50"), (axes[1], "assign_p99_ms", "p99")):
         for mode, label, color, marker in MODES:
             xs, ys = p1.series(summary, mode, key)

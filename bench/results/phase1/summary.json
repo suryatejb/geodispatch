@@ -4,91 +4,80 @@
    "reported": true,
    "median": {
     "ok_assigns_per_sec": 250.0,
-    "assign_p50_ms": 729.087,
-    "assign_p99_ms": 979.455,
-    "assign_p99_9_ms": 1005.567,
-    "commit_count": 30543,
+    "assign_p50_ms": 7.207,
+    "assign_p99_ms": 43.999,
+    "assign_p99_9_ms": 269.823,
+    "commit_count": 30004,
     "snapshots": 3,
-    "assign_p99_upper_ms": 988.671,
-    "commit_p50_ms": 754.2956742380691,
-    "commit_p99_ms": 977.4997284783634,
+    "assign_p99_upper_ms": 43.999,
+    "commit_p50_ms": 6.658451824165281,
+    "commit_p99_ms": 19.68286473872862,
     "snapshot_p50_ms": 188.5077929219803,
-    "snapshot_p99_ms": 288.2484979613662,
-    "lower_bounds": [
-     "assign_p50_ms",
-     "assign_p99_9_ms",
-     "assign_p99_ms"
-    ]
+    "snapshot_p99_ms": 342.787164664504,
+    "lower_bounds": []
    },
    "runs": [
     {
      "ok_assigns_per_sec": 250.0,
-     "assign_p50_ms": 729.087,
-     "assign_p99_ms": 1057.791,
-     "assign_p99_9_ms": 1115.135,
-     "commit_count": 30555,
+     "assign_p50_ms": 7.411,
+     "assign_p99_ms": 119.231,
+     "assign_p99_9_ms": 387.071,
+     "commit_count": 30004,
      "snapshots": 3,
-     "assign_p99_upper_ms": 1057.791,
-     "commit_p50_ms": 754.123770641155,
-     "commit_p99_ms": 1048.522598305611,
-     "snapshot_p50_ms": 224.17480857627856,
-     "snapshot_p99_ms": 342.787164664504,
+     "assign_p99_upper_ms": 119.231,
+     "commit_p50_ms": 6.8363695625287955,
+     "commit_p99_ms": 29.49740813982577,
+     "snapshot_p50_ms": 377.0155858439606,
+     "snapshot_p99_ms": 484.7742572759609,
      "lower_bounds": []
     },
     {
      "ok_assigns_per_sec": 250.0,
-     "assign_p50_ms": 727.039,
-     "assign_p99_ms": 979.455,
-     "assign_p99_9_ms": 1005.567,
-     "commit_count": 30543,
+     "assign_p50_ms": 6.967,
+     "assign_p99_ms": 33.759,
+     "assign_p99_9_ms": 209.791,
+     "commit_count": 30007,
      "snapshots": 3,
-     "assign_p99_upper_ms": 979.455,
-     "commit_p50_ms": 754.2956742380691,
-     "commit_p99_ms": 977.4997284783634,
-     "snapshot_p50_ms": 158.51552731548279,
+     "assign_p99_upper_ms": 33.759,
+     "commit_p50_ms": 6.442922240496752,
+     "commit_p99_ms": 17.163682323331102,
+     "snapshot_p50_ms": 188.5077929219803,
      "snapshot_p99_ms": 288.2484979613662,
      "lower_bounds": []
     },
     {
-     "ok_assigns_per_sec": 249.98333333333332,
-     "assign_p50_ms": 736.767,
-     "assign_p99_ms": 974.335,
-     "assign_p99_9_ms": 988.671,
-     "commit_count": 30538,
+     "ok_assigns_per_sec": 250.0,
+     "assign_p50_ms": 7.207,
+     "assign_p99_ms": 43.999,
+     "assign_p99_9_ms": 269.823,
+     "commit_count": 30003,
      "snapshots": 3,
-     "assign_p99_upper_ms": 988.671,
-     "commit_p50_ms": 755.296717946644,
-     "commit_p99_ms": 972.3825723301222,
-     "snapshot_p50_ms": 188.5077929219803,
-     "snapshot_p99_ms": 288.2484979613662,
-     "lower_bounds": [
-      "assign_p50_ms",
-      "assign_p99_ms",
-      "assign_p99_9_ms"
-     ]
+     "assign_p99_upper_ms": 43.999,
+     "commit_p50_ms": 6.658451824165281,
+     "commit_p99_ms": 19.68286473872862,
+     "snapshot_p50_ms": 158.51552731548279,
+     "snapshot_p99_ms": 342.787164664504,
+     "lower_bounds": []
     }
    ],
    "counted_runs": [
     {
      "run": 1,
-     "assign_p50_ms": 729.087,
-     "assign_p99_ms": 1057.791,
+     "assign_p50_ms": 7.411,
+     "assign_p99_ms": 119.231,
      "lower_bounds": []
     },
     {
      "run": 2,
-     "assign_p50_ms": 727.039,
-     "assign_p99_ms": 979.455,
+     "assign_p50_ms": 6.967,
+     "assign_p99_ms": 33.759,
      "lower_bounds": []
     },
     {
      "run": 3,
-     "assign_p50_ms": 736.767,
-     "assign_p99_ms": 974.335,
-     "lower_bounds": [
-      "assign_p50_ms",
-      "assign_p99_ms"
-     ]
+     "assign_p50_ms": 7.207,
+     "assign_p99_ms": 43.999,
+     "lower_bounds": []
     }
    ]
   },
@@ -96,16 +85,16 @@
    "reported": true,
    "median": {
     "ok_assigns_per_sec": 500.0,
-    "assign_p50_ms": 954.367,
-    "assign_p99_ms": 1546.239,
-    "assign_p99_9_ms": 1607.679,
-    "commit_count": 61307,
+    "assign_p50_ms": 8.079,
+    "assign_p99_ms": 372.479,
+    "assign_p99_9_ms": 580.095,
+    "commit_count": 60010,
     "snapshots": 6,
-    "assign_p99_upper_ms": 1548.287,
-    "commit_p50_ms": 943.934093825848,
-    "commit_p99_ms": 1554.4650135014995,
-    "snapshot_p50_ms": 289.63093757400975,
-    "snapshot_p99_ms": 484.7742572759609,
+    "assign_p99_upper_ms": 580.095,
+    "commit_p50_ms": 7.532979224841215,
+    "commit_p99_ms": 247.40162612018227,
+    "snapshot_p50_ms": 409.59999999999985,
+    "snapshot_p99_ms": 682.2863152821733,
     "lower_bounds": [
      "assign_p50_ms",
      "assign_p99_9_ms",
@@ -115,44 +104,44 @@
    "runs": [
     {
      "ok_assigns_per_sec": 500.0,
-     "assign_p50_ms": 954.367,
-     "assign_p99_ms": 1546.239,
-     "assign_p99_9_ms": 1607.679,
-     "commit_count": 61334,
+     "assign_p50_ms": 8.367,
+     "assign_p99_ms": 871.423,
+     "assign_p99_9_ms": 1256.447,
+     "commit_count": 60010,
      "snapshots": 6,
-     "assign_p99_upper_ms": 1546.239,
-     "commit_p50_ms": 934.0871652618448,
-     "commit_p99_ms": 1554.162593979071,
-     "snapshot_p50_ms": 289.63093757400975,
-     "snapshot_p99_ms": 573.7321166974451,
+     "assign_p99_upper_ms": 871.423,
+     "commit_p50_ms": 7.8001185495030345,
+     "commit_p99_ms": 593.3154835740078,
+     "snapshot_p50_ms": 533.1805547265669,
+     "snapshot_p99_ms": 1364.5726305643466,
      "lower_bounds": []
     },
     {
      "ok_assigns_per_sec": 500.0,
-     "assign_p50_ms": 950.783,
-     "assign_p99_ms": 1548.287,
-     "assign_p99_9_ms": 1627.135,
-     "commit_count": 61307,
+     "assign_p50_ms": 8.079,
+     "assign_p99_ms": 317.439,
+     "assign_p99_9_ms": 557.567,
+     "commit_count": 60009,
      "snapshots": 6,
-     "assign_p99_upper_ms": 1548.287,
-     "commit_p50_ms": 943.934093825848,
-     "commit_p99_ms": 1554.4650135014995,
-     "snapshot_p50_ms": 289.63093757400975,
-     "snapshot_p99_ms": 484.7742572759609,
+     "assign_p99_upper_ms": 317.439,
+     "commit_p50_ms": 7.532979224841215,
+     "commit_p99_ms": 202.7524115055016,
+     "snapshot_p50_ms": 409.59999999999985,
+     "snapshot_p99_ms": 573.7321166974451,
      "lower_bounds": []
     },
     {
      "ok_assigns_per_sec": 499.98333333333335,
-     "assign_p50_ms": 994.815,
-     "assign_p99_ms": 1544.191,
-     "assign_p99_9_ms": 1577.983,
-     "commit_count": 61300,
+     "assign_p50_ms": 7.855,
+     "assign_p99_ms": 372.479,
+     "assign_p99_9_ms": 580.095,
+     "commit_count": 60013,
      "snapshots": 6,
-     "assign_p99_upper_ms": 1577.983,
-     "commit_p50_ms": 1005.9251074730333,
-     "commit_p99_ms": 1562.6323532379242,
-     "snapshot_p50_ms": 289.63093757400975,
-     "snapshot_p99_ms": 482.44928024680746,
+     "assign_p99_upper_ms": 580.095,
+     "commit_p50_ms": 7.437766915255824,
+     "commit_p99_ms": 247.40162612018227,
+     "snapshot_p50_ms": 409.59999999999985,
+     "snapshot_p99_ms": 682.2863152821733,
      "lower_bounds": [
       "assign_p50_ms",
       "assign_p99_ms",
@@ -163,20 +152,20 @@
    "counted_runs": [
     {
      "run": 1,
-     "assign_p50_ms": 954.367,
-     "assign_p99_ms": 1546.239,
+     "assign_p50_ms": 8.367,
+     "assign_p99_ms": 871.423,
      "lower_bounds": []
     },
     {
      "run": 2,
-     "assign_p50_ms": 950.783,
-     "assign_p99_ms": 1548.287,
+     "assign_p50_ms": 8.079,
+     "assign_p99_ms": 317.439,
      "lower_bounds": []
     },
     {
      "run": 3,
-     "assign_p50_ms": 994.815,
-     "assign_p99_ms": 1544.191,
+     "assign_p50_ms": 7.855,
+     "assign_p99_ms": 372.479,
      "lower_bounds": [
       "assign_p50_ms",
       "assign_p99_ms"
@@ -187,121 +176,98 @@
   "batch-on-1000": {
    "reported": true,
    "median": {
-    "ok_assigns_per_sec": 999.9833333333333,
-    "assign_p50_ms": 1146.879,
-    "assign_p99_ms": 1800.191,
-    "assign_p99_9_ms": 1864.703,
-    "commit_count": 123186,
+    "ok_assigns_per_sec": 1000.0,
+    "assign_p50_ms": 8.719,
+    "assign_p99_ms": 1361.919,
+    "assign_p99_9_ms": 1763.327,
+    "commit_count": 120018,
     "snapshots": 8,
-    "assign_p99_upper_ms": 1827.839,
-    "commit_p50_ms": 1125.6602160152581,
-    "commit_p99_ms": 1907.8647225240022,
-    "snapshot_p50_ms": 409.59999999999985,
-    "snapshot_p99_ms": 577.4186223311614,
-    "lower_bounds": [
-     "assign_p50_ms",
-     "assign_p99_9_ms",
-     "assign_p99_ms"
-    ]
+    "assign_p99_upper_ms": 1361.919,
+    "commit_p50_ms": 8.138550863493803,
+    "commit_p99_ms": 1171.70368577577,
+    "snapshot_p50_ms": 615.795364557294,
+    "snapshot_p99_ms": 1923.5971822428207,
+    "lower_bounds": []
    },
    "runs": [
     {
-     "ok_assigns_per_sec": 999.9833333333333,
-     "assign_p50_ms": 1218.559,
-     "assign_p99_ms": 1932.287,
-     "assign_p99_9_ms": 2078.719,
-     "commit_count": 123186,
-     "snapshots": 8,
-     "assign_p99_upper_ms": 2078.719,
-     "commit_p50_ms": 1245.4289313891238,
-     "commit_p99_ms": 1938.3644223570432,
-     "snapshot_p50_ms": 487.09923430511435,
-     "snapshot_p99_ms": 577.4186223311614,
-     "lower_bounds": [
-      "assign_p50_ms",
-      "assign_p99_ms",
-      "assign_p99_9_ms"
-     ]
-    },
-    {
      "ok_assigns_per_sec": 1000.0,
-     "assign_p50_ms": 1083.391,
-     "assign_p99_ms": 1800.191,
-     "assign_p99_9_ms": 1864.703,
-     "commit_count": 123108,
+     "assign_p50_ms": 8.983,
+     "assign_p99_ms": 1361.919,
+     "assign_p99_9_ms": 1763.327,
+     "commit_count": 120018,
      "snapshots": 8,
-     "assign_p99_upper_ms": 1800.191,
-     "commit_p50_ms": 1099.268877311249,
-     "commit_p99_ms": 1889.801661698676,
-     "snapshot_p50_ms": 317.03105463096557,
-     "snapshot_p99_ms": 684.4783246467298,
+     "assign_p99_upper_ms": 1361.919,
+     "commit_p50_ms": 8.338839433629616,
+     "commit_p99_ms": 1171.70368577577,
+     "snapshot_p50_ms": 819.1999999999997,
+     "snapshot_p99_ms": 1923.5971822428207,
      "lower_bounds": []
     },
     {
-     "ok_assigns_per_sec": 999.9833333333333,
-     "assign_p50_ms": 1146.879,
-     "assign_p99_ms": 1730.559,
-     "assign_p99_9_ms": 1827.839,
-     "commit_count": 123193,
+     "ok_assigns_per_sec": 1000.0,
+     "assign_p50_ms": 8.719,
+     "assign_p99_ms": 1538.047,
+     "assign_p99_9_ms": 2054.143,
+     "commit_count": 119989,
      "snapshots": 8,
-     "assign_p99_upper_ms": 1827.839,
-     "commit_p50_ms": 1125.6602160152581,
-     "commit_p99_ms": 1907.8647225240022,
-     "snapshot_p50_ms": 409.59999999999985,
-     "snapshot_p99_ms": 571.8888638805871,
-     "lower_bounds": [
-      "assign_p50_ms",
-      "assign_p99_ms",
-      "assign_p99_9_ms"
-     ]
+     "assign_p99_upper_ms": 1538.047,
+     "commit_p50_ms": 8.138550863493803,
+     "commit_p99_ms": 1206.759615940561,
+     "snapshot_p50_ms": 448.34961715255713,
+     "snapshot_p99_ms": 2287.5554555223484,
+     "lower_bounds": []
+    },
+    {
+     "ok_assigns_per_sec": 1000.0,
+     "assign_p50_ms": 8.703,
+     "assign_p99_ms": 719.871,
+     "assign_p99_9_ms": 1230.847,
+     "commit_count": 120023,
+     "snapshots": 8,
+     "assign_p99_upper_ms": 719.871,
+     "commit_p50_ms": 8.031031913434719,
+     "commit_p99_ms": 601.4923573196061,
+     "snapshot_p50_ms": 615.795364557294,
+     "snapshot_p99_ms": 1360.1886118352338,
+     "lower_bounds": []
     }
    ],
    "counted_runs": [
     {
      "run": 1,
-     "assign_p50_ms": 1218.559,
-     "assign_p99_ms": 1932.287,
-     "lower_bounds": [
-      "assign_p50_ms",
-      "assign_p99_ms"
-     ]
+     "assign_p50_ms": 8.983,
+     "assign_p99_ms": 1361.919,
+     "lower_bounds": []
     },
     {
      "run": 2,
-     "assign_p50_ms": 1083.391,
-     "assign_p99_ms": 1800.191,
+     "assign_p50_ms": 8.719,
+     "assign_p99_ms": 1538.047,
      "lower_bounds": []
     },
     {
      "run": 3,
-     "assign_p50_ms": 1146.879,
-     "assign_p99_ms": 1730.559,
-     "lower_bounds": [
-      "assign_p50_ms",
-      "assign_p99_ms"
-     ]
+     "assign_p50_ms": 8.703,
+     "assign_p99_ms": 719.871,
+     "lower_bounds": []
     }
    ]
   },
   "batch-on-2000": {
-   "reported": false,
-   "why": "a run did not count",
-   "counted_runs": []
-  },
-  "batch-off-250": {
    "reported": true,
    "median": {
-    "ok_assigns_per_sec": 250.0,
-    "assign_p50_ms": 887.295,
-    "assign_p99_ms": 1321.983,
-    "assign_p99_9_ms": 1340.415,
-    "commit_count": 30653,
-    "snapshots": 3,
-    "assign_p99_upper_ms": 1321.983,
-    "commit_p50_ms": 907.2741901251467,
-    "commit_p99_ms": 1252.600546990514,
-    "snapshot_p50_ms": 188.5077929219803,
-    "snapshot_p99_ms": 288.2484979613662,
+    "ok_assigns_per_sec": 1999.9833333333333,
+    "assign_p50_ms": 14.175,
+    "assign_p99_ms": 1136.639,
+    "assign_p99_9_ms": 1312.767,
+    "commit_count": 240061,
+    "snapshots": 6,
+    "assign_p99_upper_ms": 1312.767,
+    "commit_p50_ms": 11.737699640984026,
+    "commit_p99_ms": 1088.6473329005876,
+    "snapshot_p50_ms": 579.2618751480195,
+    "snapshot_p99_ms": 1364.5726305643466,
     "lower_bounds": [
      "assign_p50_ms",
      "assign_p99_9_ms",
@@ -310,45 +276,53 @@
    },
    "runs": [
     {
-     "ok_assigns_per_sec": 250.0,
-     "assign_p50_ms": 953.343,
-     "assign_p99_ms": 1367.039,
-     "assign_p99_9_ms": 1413.119,
-     "commit_count": 30704,
-     "snapshots": 3,
-     "assign_p99_upper_ms": 1367.039,
-     "commit_p50_ms": 951.4652433449075,
-     "commit_p99_ms": 1345.789724633193,
-     "snapshot_p50_ms": 224.17480857627856,
-     "snapshot_p99_ms": 288.2484979613662,
-     "lower_bounds": []
+     "ok_assigns_per_sec": 1999.9833333333333,
+     "assign_p50_ms": 28.767,
+     "assign_p99_ms": 1586.175,
+     "assign_p99_9_ms": 1830.911,
+     "commit_count": 240064,
+     "snapshots": 6,
+     "assign_p99_upper_ms": 1830.911,
+     "commit_p50_ms": 26.123492424032133,
+     "commit_p99_ms": 1355.499127368015,
+     "snapshot_p50_ms": 1066.3611094531338,
+     "snapshot_p99_ms": 1622.7594812051004,
+     "lower_bounds": [
+      "assign_p50_ms",
+      "assign_p99_ms",
+      "assign_p99_9_ms"
+     ]
     },
     {
-     "ok_assigns_per_sec": 250.0,
-     "assign_p50_ms": 887.295,
-     "assign_p99_ms": 1321.983,
-     "assign_p99_9_ms": 1340.415,
-     "commit_count": 30653,
-     "snapshots": 3,
-     "assign_p99_upper_ms": 1321.983,
-     "commit_p50_ms": 907.2741901251467,
-     "commit_p99_ms": 1252.600546990514,
-     "snapshot_p50_ms": 158.51552731548279,
-     "snapshot_p99_ms": 288.2484979613662,
-     "lower_bounds": []
+     "ok_assigns_per_sec": 1999.9833333333333,
+     "assign_p50_ms": 14.175,
+     "assign_p99_ms": 1136.639,
+     "assign_p99_9_ms": 1297.407,
+     "commit_count": 240046,
+     "snapshots": 6,
+     "assign_p99_upper_ms": 1297.407,
+     "commit_p50_ms": 11.737699640984026,
+     "commit_p99_ms": 1074.9226061188992,
+     "snapshot_p50_ms": 448.34961715255713,
+     "snapshot_p99_ms": 964.8985604936149,
+     "lower_bounds": [
+      "assign_p50_ms",
+      "assign_p99_ms",
+      "assign_p99_9_ms"
+     ]
     },
     {
-     "ok_assigns_per_sec": 249.98333333333332,
-     "assign_p50_ms": 879.103,
-     "assign_p99_ms": 1184.767,
-     "assign_p99_9_ms": 1212.415,
-     "commit_count": 30645,
-     "snapshots": 3,
-     "assign_p99_upper_ms": 1212.415,
-     "commit_p50_ms": 899.7641297629563,
-     "commit_p99_ms": 1206.7981550040188,
-     "snapshot_p50_ms": 188.5077929219803,
-     "snapshot_p99_ms": 288.2484979613662,
+     "ok_assigns_per_sec": 1999.9833333333333,
+     "assign_p50_ms": 10.879,
+     "assign_p99_ms": 1131.519,
+     "assign_p99_9_ms": 1312.767,
+     "commit_count": 240061,
+     "snapshots": 6,
+     "assign_p99_upper_ms": 1312.767,
+     "commit_p50_ms": 10.01686625890247,
+     "commit_p99_ms": 1088.6473329005876,
+     "snapshot_p50_ms": 579.2618751480195,
+     "snapshot_p99_ms": 1364.5726305643466,
      "lower_bounds": [
       "assign_p50_ms",
       "assign_p99_ms",
@@ -359,26 +333,37 @@
    "counted_runs": [
     {
      "run": 1,
-     "assign_p50_ms": 953.343,
-     "assign_p99_ms": 1367.039,
-     "lower_bounds": []
+     "assign_p50_ms": 28.767,
+     "assign_p99_ms": 1586.175,
+     "lower_bounds": [
+      "assign_p50_ms",
+      "assign_p99_ms"
+     ]
     },
     {
      "run": 2,
-     "assign_p50_ms": 887.295,
-     "assign_p99_ms": 1321.983,
-     "lower_bounds": []
+     "assign_p50_ms": 14.175,
+     "assign_p99_ms": 1136.639,
+     "lower_bounds": [
+      "assign_p50_ms",
+      "assign_p99_ms"
+     ]
     },
     {
      "run": 3,
-     "assign_p50_ms": 879.103,
-     "assign_p99_ms": 1184.767,
+     "assign_p50_ms": 10.879,
+     "assign_p99_ms": 1131.519,
      "lower_bounds": [
       "assign_p50_ms",
       "assign_p99_ms"
      ]
     }
    ]
+  },
+  "batch-off-250": {
+   "reported": false,
+   "why": "a run did not count",
+   "counted_runs": []
   },
   "batch-off-500": {
    "reported": false,
@@ -397,18 +382,18 @@
   }
  },
  "problems": [
-  "batch-on-2000 run 1: the run is invalid: ['Assign: 8727 measured requests failed map[FailedPrecondition:8727]', 'rides: 8727 assigns found no free vehicle; use more vehicles']; 1854.5 assigns/s answered OK in the window, not counted; assign p50 / p99 ≥ 1526.78 / ≥ 2328.57 ms, not counted (2 censored, 8727 answered with an error, so these are lower bounds)",
-  "batch-on-2000 run 2: the run is invalid: ['Assign: 8714 measured requests failed map[FailedPrecondition:8714]', 'rides: 8714 assigns found no free vehicle; use more vehicles']; 1854.8 assigns/s answered OK in the window, not counted; assign p50 / p99 1521.66 / 2289.66 ms, not counted (8714 answered with an error)",
-  "batch-on-2000 run 3: the run is invalid: ['Assign: 2698 measured requests failed map[FailedPrecondition:2698]', 'rides: 2698 assigns found no free vehicle; use more vehicles']; 1955.0 assigns/s answered OK in the window, not counted; assign p50 / p99 ≥ 1502.21 / ≥ 2177.02 ms, not counted (2 censored, 2698 answered with an error, so these are lower bounds)",
-  "batch-off-500 run 1: the run is invalid: ['Assign: 19263 measured requests failed map[FailedPrecondition:19263]', 'rides: 19263 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7946 times', 'rides: 54 of 8000 vehicles free at the end']; 178.9 assigns/s answered OK in the window, not counted; assign p50 / p99 0.78 / 3293.18 ms, not counted (19263 answered with an error)",
-  "batch-off-500 run 2: the run is invalid: ['Assign: 25874 measured requests failed map[FailedPrecondition:25874]', 'rides: 25874 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 8000 times', 'rides: 0 of 8000 vehicles free at the end']; 68.8 assigns/s answered OK in the window, not counted; assign p50 / p99 0.71 / 3266.56 ms, not counted (25874 answered with an error)",
-  "batch-off-500 run 3: the run is invalid: ['Assign: 19102 measured requests failed map[FailedPrecondition:19102]', 'rides: 19102 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7985 times', 'rides: 15 of 8000 vehicles free at the end']; 181.6 assigns/s answered OK in the window, not counted; assign p50 / p99 ≥ 0.79 / ≥ 3364.86 ms, not counted (1 censored, 19102 answered with an error, so these are lower bounds)",
-  "batch-off-1000 run 1: the run is invalid: ['Assign: 60000 measured requests failed map[FailedPrecondition:60000]', 'rides: 61841 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 8000 times', 'rides: 0 of 8000 vehicles free at the end']; 0.0 assigns/s answered OK in the window, not counted; assign p50 / p99 0.53 / 1.28 ms, not counted (60000 answered with an error)",
-  "batch-off-1000 run 2: the run is invalid: ['Assign: 59999 measured requests failed map[FailedPrecondition:59999]', 'rides: 61837 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 8000 times', 'rides: 0 of 8000 vehicles free at the end']; 0.0 assigns/s answered OK in the window, not counted; assign p50 / p99 ≥ 0.56 / ≥ 1.41 ms, not counted (1 censored, 59999 answered with an error, so these are lower bounds)",
-  "batch-off-1000 run 3: the run is invalid: ['Assign: 60000 measured requests failed map[FailedPrecondition:60000]', 'rides: 61837 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 8000 times', 'rides: 0 of 8000 vehicles free at the end']; 0.0 assigns/s answered OK in the window, not counted; assign p50 / p99 0.54 / 1.30 ms, not counted (60000 answered with an error)",
-  "batch-off-2000 run 1: the run is invalid: ['Assign: 119999 measured requests failed map[FailedPrecondition:119999]', 'rides: 131951 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 8000 times', 'rides: 0 of 8000 vehicles free at the end']; 0.0 assigns/s answered OK in the window, not counted; assign p50 / p99 ≥ 0.55 / ≥ 1.33 ms, not counted (1 censored, 119999 answered with an error, so these are lower bounds)",
-  "batch-off-2000 run 2: the run is invalid: ['Assign: 119999 measured requests failed map[FailedPrecondition:119999]', 'rides: 131931 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 8000 times', 'rides: 0 of 8000 vehicles free at the end']; 0.0 assigns/s answered OK in the window, not counted; assign p50 / p99 ≥ 0.56 / ≥ 1.38 ms, not counted (1 censored, 119999 answered with an error, so these are lower bounds)",
-  "batch-off-2000 run 3: the run is invalid: ['Assign: 119999 measured requests failed map[FailedPrecondition:119999]', 'rides: 131933 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 8000 times', 'rides: 0 of 8000 vehicles free at the end']; 0.0 assigns/s answered OK in the window, not counted; assign p50 / p99 ≥ 0.56 / ≥ 1.37 ms, not counted (1 censored, 119999 answered with an error, so these are lower bounds)"
+  "batch-off-250 run 1: the run is invalid: ['Assign: 2007 measured requests failed map[FailedPrecondition:2007]', 'rides: 2007 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7261 times', 'rides: 739 of 8000 vehicles free at the end']; 216.6 assigns/s answered OK in the window, not counted; assign p50 / p99 2003.97 / 2201.60 ms, not counted (2007 answered with an error)",
+  "batch-off-250 run 2: the run is invalid: ['Assign: 1417 measured requests failed map[FailedPrecondition:1417]', 'rides: 1417 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7100 times', 'rides: 900 of 8000 vehicles free at the end']; 226.4 assigns/s answered OK in the window, not counted; assign p50 / p99 2000.89 / 2369.53 ms, not counted (1417 answered with an error)",
+  "batch-off-250 run 3: the run is invalid: ['Assign: 2020 measured requests failed map[FailedPrecondition:2020]', 'rides: 2020 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7204 times', 'rides: 796 of 8000 vehicles free at the end']; 216.3 assigns/s answered OK in the window, not counted; assign p50 / p99 2000.89 / 2024.45 ms, not counted (2020 answered with an error)",
+  "batch-off-500 run 1: the run is invalid: ['Assign: 18906 measured requests failed map[FailedPrecondition:18906]', 'rides: 18906 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7418 times', 'rides: 582 of 8000 vehicles free at the end']; 184.9 assigns/s answered OK in the window, not counted; assign p50 / p99 0.79 / 3637.25 ms, not counted (18906 answered with an error)",
+  "batch-off-500 run 2: the run is invalid: ['Assign: 18611 measured requests failed map[FailedPrecondition:18611]', 'rides: 18611 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7377 times', 'rides: 623 of 8000 vehicles free at the end']; 189.8 assigns/s answered OK in the window, not counted; assign p50 / p99 ≥ 0.81 / ≥ 3588.09 ms, not counted (1 censored, 18611 answered with an error, so these are lower bounds)",
+  "batch-off-500 run 3: the run is invalid: ['Assign: 17174 measured requests failed map[FailedPrecondition:17174]', 'rides: 17174 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7286 times', 'rides: 714 of 8000 vehicles free at the end']; 213.8 assigns/s answered OK in the window, not counted; assign p50 / p99 0.89 / 5267.45 ms, not counted (17174 answered with an error)",
+  "batch-off-1000 run 1: the run is invalid: ['Assign: 51888 measured requests failed map[FailedPrecondition:51888]', 'rides: 53545 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7328 times', 'rides: 672 of 8000 vehicles free at the end']; 135.2 assigns/s answered OK in the window, not counted; assign p50 / p99 0.51 / 2342.91 ms, not counted (51888 answered with an error)",
+  "batch-off-1000 run 2: the run is invalid: ['Assign: 51891 measured requests failed map[FailedPrecondition:51891]', 'rides: 53577 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7361 times', 'rides: 639 of 8000 vehicles free at the end']; 135.2 assigns/s answered OK in the window, not counted; assign p50 / p99 0.50 / 2031.62 ms, not counted (51891 answered with an error)",
+  "batch-off-1000 run 3: the run is invalid: ['Assign: 51014 measured requests failed map[FailedPrecondition:51014]', 'rides: 52681 assigns found no free vehicle; use more vehicles', 'rides: assign failed with DeadlineExceeded 2143 times', 'rides: complete failed with DeadlineExceeded 4934 times', 'rides: 923 of 8000 vehicles free at the end']; 149.8 assigns/s answered OK in the window, not counted; assign p50 / p99 ≥ 0.59 / ≥ 3272.70 ms, not counted (1 censored, 51014 answered with an error, so these are lower bounds)",
+  "batch-off-2000 run 1: the run is invalid: ['Assign: 111143 measured requests failed map[FailedPrecondition:111143]', 'rides: 122978 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7363 times', 'rides: 637 of 8000 vehicles free at the end']; 147.6 assigns/s answered OK in the window, not counted; assign p50 / p99 0.51 / 1995.78 ms, not counted (111143 answered with an error)",
+  "batch-off-2000 run 2: the run is invalid: ['Assign: 110145 measured requests failed map[FailedPrecondition:110145]', 'rides: 121977 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7342 times', 'rides: 658 of 8000 vehicles free at the end']; 164.2 assigns/s answered OK in the window, not counted; assign p50 / p99 ≥ 0.50 / ≥ 1678.34 ms, not counted (1 censored, 110145 answered with an error, so these are lower bounds)",
+  "batch-off-2000 run 3: the run is invalid: ['Assign: 110818 measured requests failed map[FailedPrecondition:110818]', 'rides: 122656 assigns found no free vehicle; use more vehicles', 'rides: complete failed with DeadlineExceeded 7501 times', 'rides: 499 of 8000 vehicles free at the end']; 153.0 assigns/s answered OK in the window, not counted; assign p50 / p99 ≥ 0.52 / ≥ 1775.62 ms, not counted (1 censored, 110818 answered with an error, so these are lower bounds)"
  ],
  "machine": "three assignd replicas on CPUs 0-1 2-3 4-5, assignload on CPUs 6-9 (taskset); replica data directories on ext4 (findmnt); kernel 6.6.87.2-microsoft-standard-WSL2, 13th Gen Intel(R) Core(TM) i7-13620H, 16 CPUs, 6.8 GiB of memory",
  "limits": "One machine (its kernel, CPU and memory are under \"Where they ran\"), one shard: the three replicas and the generator share its CPUs (pinned apart, but to virtual CPUs, which may share physical cores), all three replicas' logs sync to one shared disk, and every message goes over loopback, so there is no network delay. Separate machines would give other numbers.",
@@ -416,10 +401,10 @@
  "go_setup": "go version go1.26.12 linux/amd64;  local  1 v1 off linux amd64",
  "mixed": false,
  "commits": [
-  "51ca73f7d65e2877f020bcd4b2b6eec691d03c26"
+  "3ff457626caf43b192ac483d6110442a499ff0b6"
  ],
  "highest_rate": {
-  "on": null,
+  "on": 250,
   "off": null
  },
  "highest_rate_is_the_highest_tried": {
@@ -428,16 +413,16 @@
  },
  "stopped_at": {
   "on": [
-   250,
+   500,
    "a run's assign p99 was not under 500 ms"
   ],
   "off": [
    250,
-   "a run's assign p99 was not under 500 ms"
+   "a run did not count"
   ]
  },
  "target": false,
- "target_why": "run 1's assign p99 was not under 500 ms; run 2's assign p99 was not under 500 ms; run 3's assign p99 was not under 500 ms",
+ "target_why": "run 1's assign p99 was not under 500 ms; run 3's assign p99 was only a lower bound, with no upper bound under 500 ms",
  "latency_p99_limit_ms": 500,
  "snapshot_counts": [
   3,
