@@ -84,7 +84,8 @@ type Config struct {
 	// last one taken, which Raft is then given in a proposal message of its own).
 	// NoBatch turns off only this: the Raft messages waiting when the replica takes an
 	// event are always stepped together before its Ready (see run), so a follower can put
-	// several proposals' entries in one sync either way. Numbers measured with NoBatch
+	// several proposals' appends, and a leader several forwarded proposals, in one sync
+	// either way. Numbers measured with NoBatch
 	// before that (#94) are not comparable with later ones.
 	NoBatch bool
 	Logf    func(format string, args ...any)
@@ -739,7 +740,7 @@ func (n *Node) run() {
 		// (about 800 times a second in a probe at 500 commands a second), its loop spent
 		// nearly all its time syncing, and the entries waited to commit (#90). At most the
 		// inbox's size, so that the ticks are held off for at most one turn: that many
-		// messages stepped, and one Ready.
+		// messages stepped, and the Readys they make.
 		n.stepWaiting(cap(n.recvc))
 		for n.rn.HasReady() {
 			if err := n.ready(); err != nil {

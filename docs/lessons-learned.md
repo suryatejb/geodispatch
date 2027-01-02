@@ -325,12 +325,15 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   counted the syncs, the proposals taken at a time and the entries waiting.
 - **Fix:** #94. Before each Ready, the loop steps every message already waiting (at most
   the inbox's size), so that they share one log write and sync. In the probe, the median
-  commit at 500 commands a second fell from 708 ms to 7.8 ms (a probe, not a measurement).
+  time from a Propose to its reply (after the entry is applied) at 500 commands a second
+  fell from 708 ms to 7.8 ms (a probe, not a measurement).
 - **Prevention:** a test holds a follower's log sync while 41 entries commit, then counts
-  its syncs as it catches up: 2 with the fix, 82 without. It runs in CI, with batching on
+  its syncs as it catches up: 2 with the fix, 82 or 83 without. It runs in CI, with batching on
   and off. The Phase 1 measurement is to be run again from `main`.
-- **Who did what:** an AI tool found the cause, wrote the change and its test, and ran the
-  trials and probes. I have not reviewed them.
+- **Who did what:** an AI tool found the cause, wrote the change, its test and its planted
+  faults, ran the trials, probes and faults, and changed the notes and comments after
+  automated reviews (which also prompted the planted fault for the limit). None of these
+  choices were mine, and I have not reviewed them.
 - **Takeaway:** batching proposals was not enough: every event that makes a Ready of its
   own costs a sync, and the messages between replicas were most of the events. Count the
   syncs for each command, not only how long one takes.

@@ -76,8 +76,9 @@ func (g *syncGate) open() {
 
 // The Raft messages a replica has received while its loop was busy are stepped together,
 // before the Ready they make is handled, so that they share one log write and sync. A
-// follower's log sync is held while the leader commits 40 entries one at a time (with
-// the other follower): the 40 append messages, and others, wait in the follower's inbox.
+// follower's log sync is held while the leader commits 41 entries one at a time (with
+// the other follower): v0, whose sync is held, and then 40 whose append messages, and
+// others, wait in the follower's inbox.
 // Once the sync goes on, the follower must catch up in a few syncs, not one per message.
 // Handled one message per Ready, as before this change (#94), a loop synced about once
 // per message, and at a few hundred commands a second the leader's loop spent nearly all

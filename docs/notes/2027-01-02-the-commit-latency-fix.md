@@ -29,27 +29,31 @@ The loop took one event (a proposal, or one message from another replica), then 
 the Ready it made, with its own log write and sync. So the leader synced for each take
 and for each acknowledgement that moved its commit index: about 800 times a second, as
 the probe counted, and its loop saturated. Why the backlog held at a few hundred entries
-is likely, not measured: Raft's limit of 256 messages in flight to each follower (at 1.2
-entries a message, about 300 entries; the probe saw 211 to 443 waiting). At 500 a
+is likely, not measured: Raft's limit of 256 messages in flight to each follower (taking
+the 1.2 proposals a take as the entries of a message, about 300 entries; the probe saw
+211 to 443 waiting). At 500 a
 second, a backlog of that size is the ~0.7 s seen.
 
 ### The change
 
 After the event it takes, the loop now steps every Raft message already in its inbox (at
 most the inbox's size, 4,096, so that the ticks are held off for at most one turn: that
-many messages stepped, and one Ready) before the Ready, so that they share one log write
-and sync. Stepping several messages before a Ready is what etcd's own `raft.Node` does
-while the application is busy with the last Ready. Raft's rules for what is made durable
-before a message is sent are unchanged, as each Ready is still handled in full (made
-durable, then sent, then applied).
+many messages stepped, and the Readys they make) before the Ready, so that they share
+one log write and sync. Stepping several messages before a Ready is what etcd's own
+`raft.Node` does while the application is busy with the last Ready. Raft's rules for
+what is made durable before a message is sent are unchanged, as each Ready is still
+handled in full (made durable, then sent, then applied).
 
-The same probe with a trial patch that does this: p50 7.8 ms and p99 16 ms at 500
+The same probe with a trial patch that does this, timing each Propose to its reply (after
+the entry is applied; 708 ms at the median before): p50 7.8 ms and p99 16 ms at 500
 commands a second (20 s), 7.8 and 14 ms at 1,000, 7.6 and 132 ms at 2,000 (10 s each).
 These are probes on one machine, not measurements: the Phase 1 results stand until the
-measurement is run again from `main`. The leader's loop is still mostly syncing: at 500
-commands a second it synced 12,092 times at 1.53 ms on average, about 92% of the 20.1 s.
-The gain comes from more work for each sync, with no backlog, not from fewer syncs, so
-the probe leaves little room above these rates.
+measurement is run again from `main`. The leader's loop still spends most of its time
+syncing: at 500 commands a second it synced 12,092 times at 1.53 ms on average, about 92%
+of the 20.1 s, against 16,489 times at 1.16 ms, 19.1 s of 20.5 s, before. So it synced
+about a quarter less often, each sync carrying more, but not for less time. At 1,000 and
+2,000 a second it was just as busy (about 92% and 90%), with each sync carrying more
+still. How far above 2,000 a second this holds was not tried.
 
 ### Decisions the AI tool made alone
 
@@ -58,8 +62,8 @@ the probe leaves little room above these rates.
 - **The limit is the inbox's size**, so one turn never steps more than could have waited.
 - **Batching off is still stepped together.** `NoBatch` turns off only proposal batching:
   the waiting messages are stepped together with it too, so a follower can put several
-  proposals' entries in one sync either way. Numbers measured without batching after this
-  change are not comparable with #90's.
+  proposals' appends, and a leader several forwarded proposals, in one sync either way.
+  Numbers measured without batching after this change are not comparable with #90's.
 
 ### What proves it
 
@@ -67,10 +71,11 @@ the probe leaves little room above these rates.
 41 entries one at a time, so that messages (83 or 84 in the runs below, most of them
 appends) wait in the follower's inbox, then lets the sync go on and counts the follower's
 syncs until it has applied what the leader applied. It must catch up in at most 5. On this
-change: 2 syncs, with batching on and off. With the change taken out: 82, and the test
-fails, in both modes. The raftnode and assignd packages' tests pass in both modes. The
-test bounds the limit only from below: a limit of 8 fails it, but one of about 40, or
-none at all, would pass.
+change: 2 syncs, with batching on and off. With the change taken out: 82 or 83, and the
+test fails, in both modes. The raftnode and assignd packages' tests pass in both modes.
+The test bounds the limit only from below: a limit of 8 fails it (11 syncs), and by those
+counts a limit of about 20 or more would likely pass (not tried); no limit at all would
+step no more than the inbox's size, which passes.
 
 Known-bad inputs, planted faults run three times each from a clean copy (in a trial on
 the change, and on the commit that merges; the pull request gives the result), each
@@ -84,5 +89,6 @@ into the Ready loop).
 - The numbers here come from probes and trials on one machine, not from the measurement.
 - Whether the Phase 1 target is met now: that needs the measurement again from `main`.
 - How long one turn with a full inbox takes. The limit counts messages, not bytes: each
-  forwarded proposal is at most `maxSizePerMsg`, but the size of one turn's log write,
-  and so how long the ticks wait for it, is not bounded by bytes, and was not measured.
+  forwarded proposal is at most `maxSizePerMsg`, or one entry, but the size of one turn's
+  log write, and so how long the ticks wait for it, is not bounded by bytes, and was not
+  measured.
