@@ -19,6 +19,7 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - [The test disk forgot too much](#the-test-disk-forgot-too-much)
 - [The test disk also forgot too little](#the-test-disk-also-forgot-too-little)
 - [A signal to the whole group stopped the watchdog too](#a-signal-to-the-whole-group-stopped-the-watchdog-too)
+- [The replica synced its log for each message](#the-replica-synced-its-log-for-each-message)
 
 [Who did what](#who-did-what) · [What I'd do next](#what-id-do-next)
 
@@ -308,6 +309,35 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
 - **Takeaway:** a flaky test in a script that stops processes is a race between signals;
   only a sweep of the signal's timing under load makes it show.
 
+### The replica synced its log for each message
+
+- **Status:** Encountered.
+- **Problem:** in the Phase 1 measurement, commits took about 0.75 s at the median at 250
+  assigns a second, and no rate had its assign p99 under the 500 ms limit (#90).
+- **Why it happens:** the replica's loop took one event (a proposal, or one message from
+  another replica), then handled the Ready it made, with its own log write and sync. So a
+  leader synced for each take and for each acknowledgement that moved its commit index:
+  in a probe at 500 commands a second, about 800 times a second, about 93% of its loop's
+  time, while the entries waited about 0.7 s to commit.
+- **How it was found:** trials from `main` showed a cliff between 150 and 250 assigns a
+  second (a commit p50 of 3.0 ms, then 754 ms). A throwaway probe, three replicas in one
+  process, showed the same cliff at 500 commands a second, and counters added to it
+  counted the syncs, the proposals taken at a time and the entries waiting.
+- **Fix:** #94. Before each Ready, the loop steps every message already waiting (at most
+  the inbox's size), so that they share one log write and sync. In the probe, the median
+  time from a Propose to its reply (after the entry is applied) at 500 commands a second
+  fell from 708 ms to 7.8 ms (a probe, not a measurement).
+- **Prevention:** a test holds a follower's log sync while 41 entries commit, then counts
+  its syncs as it catches up: 2 with the fix, 82 or 83 without. It runs in CI, with
+  batching on and off. The Phase 1 measurement is to be run again from `main`.
+- **Who did what:** an AI tool found the cause, wrote the change, its test and its planted
+  faults, ran the trials, probes and faults, and changed the notes and comments after
+  automated reviews (which also prompted the planted fault for the limit). None of these
+  choices were mine, and I have not reviewed them.
+- **Takeaway:** batching proposals was not enough: every event that makes a Ready of its
+  own costs a sync, and the messages between replicas were most of the events. Count the
+  syncs for each command, not only how long one takes.
+
 ## Who did what
 
 An AI tool wrote the code, tests and scripts of every pull request so far, and the first
@@ -332,7 +362,9 @@ scripts (#47). On 2027-01-01 it also changed the failure test in `cmd/assignd` s
 run at production's timing, and wrote the failover runner, summary and charts (#75); it
 fixed the set-up of the batching tests in `internal/raftnode` (#80); and it made the
 failover measurement and wrote its results, charts and CI check (#82, merged on
-2027-01-01). I decided on
+2027-01-01). On 2027-01-02 it found the cause of the slow commits of the Phase 1
+measurement and changed the replica's loop to step the messages waiting before each Ready
+(`internal/raftnode`, #94). I decided on
 2026-12-23 that these are not the outline's hand-written simulation harness, which belongs
 to Phase 4. I decided on 2026-12-23 that each pull request's notes go in a dated file of
 their own; an AI tool moved the earlier notes into `docs/notes/` and wrote the script

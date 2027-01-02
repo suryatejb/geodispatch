@@ -78,10 +78,15 @@ type Config struct {
 	// a follower a little behind; one further behind is sent the snapshot. 0: 5,000.
 	SnapshotEvery, KeepEntries uint64
 	// NoBatch gives each proposal a Ready of its own, and so a log write and sync of
-	// its own. By default (false) the proposals waiting when the replica takes one are
-	// proposed with it and share one: up to maxBatch in all, taken until their entries
-	// reach maxSizePerMsg bytes (so past it by at most the last one taken, which Raft is
-	// then given in a proposal message of its own).
+	// its own, on the replica that proposes it. By default (false) the proposals waiting
+	// when the replica takes one are proposed with it and share one: up to maxBatch in
+	// all, taken until their entries reach maxSizePerMsg bytes (so past it by at most the
+	// last one taken, which Raft is then given in a proposal message of its own).
+	// NoBatch turns off only this: the Raft messages waiting when the replica takes an
+	// event are always stepped together before its Ready (see run), so a follower can put
+	// several proposals' appends, and a leader several forwarded proposals, in one sync
+	// either way. Numbers measured with NoBatch before that (#94) are not comparable
+	// with later ones.
 	NoBatch bool
 	Logf    func(format string, args ...any)
 	RaftLog *log.Logger // etcd Raft's own log; nil: discarded
@@ -729,6 +734,15 @@ func (n *Node) run() {
 			c <- Status{Lead: s.Lead, IsLeader: s.RaftState == raft.StateLeader, Term: s.GetTerm(), Commit: s.GetCommit(), Applied: n.applied, Waiting: len(n.waiting),
 				Snapshot: n.snapIdx, Installed: n.installed, Refused: n.skipped}
 		}
+		// The messages received meanwhile are stepped too, before the Ready, so that they
+		// share its log write and sync. With a Ready for each message, a leader synced its
+		// log for each take and for each acknowledgement that moved its commit index
+		// (about 800 times a second in a probe at 500 commands a second), its loop spent
+		// nearly all its time syncing, and the entries waited to commit (#90). At most the
+		// inbox's size, so that one turn stays bounded (that many messages stepped, and the
+		// Readys they make) and so how long a tick waits behind it; a tick can still lose
+		// the select above to other ready events for more than one turn.
+		n.stepWaiting(cap(n.recvc))
 		for n.rn.HasReady() {
 			if err := n.ready(); err != nil {
 				n.mu.Lock()
@@ -737,6 +751,19 @@ func (n *Node) run() {
 				n.cfg.Logf("replica %d stops: %v", n.cfg.ID, err)
 				return
 			}
+		}
+	}
+}
+
+// stepWaiting steps the messages already in the inbox, at most limit of them, without
+// waiting for more.
+func (n *Node) stepWaiting(limit int) {
+	for range limit {
+		select {
+		case m := <-n.recvc:
+			_ = n.rn.Step(m) // as in run: a message Raft refuses is dropped
+		default:
+			return
 		}
 	}
 }
