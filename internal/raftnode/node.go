@@ -78,10 +78,14 @@ type Config struct {
 	// a follower a little behind; one further behind is sent the snapshot. 0: 5,000.
 	SnapshotEvery, KeepEntries uint64
 	// NoBatch gives each proposal a Ready of its own, and so a log write and sync of
-	// its own. By default (false) the proposals waiting when the replica takes one are
-	// proposed with it and share one: up to maxBatch in all, taken until their entries
-	// reach maxSizePerMsg bytes (so past it by at most the last one taken, which Raft is
-	// then given in a proposal message of its own).
+	// its own, on the replica that proposes it. By default (false) the proposals waiting
+	// when the replica takes one are proposed with it and share one: up to maxBatch in
+	// all, taken until their entries reach maxSizePerMsg bytes (so past it by at most the
+	// last one taken, which Raft is then given in a proposal message of its own).
+	// NoBatch turns off only this: the Raft messages waiting when the replica takes an
+	// event are always stepped together before its Ready (see run), so a follower can put
+	// several proposals' entries in one sync either way. Numbers measured with NoBatch
+	// before that (#94) are not comparable with later ones.
 	NoBatch bool
 	Logf    func(format string, args ...any)
 	RaftLog *log.Logger // etcd Raft's own log; nil: discarded
@@ -730,10 +734,12 @@ func (n *Node) run() {
 				Snapshot: n.snapIdx, Installed: n.installed, Refused: n.skipped}
 		}
 		// The messages received meanwhile are stepped too, before the Ready, so that they
-		// share its log write and sync: with one Ready for each, a leader synced once for
-		// every follower's acknowledgement, and at a few hundred commands a second its
-		// loop spent nearly all its time syncing while the entries waited to commit (#90).
-		// At most the inbox's size, so that a steady stream can't hold off the ticks.
+		// share its log write and sync. With a Ready for each message, a leader synced its
+		// log for each take and for each acknowledgement that moved its commit index
+		// (about 800 times a second in a probe at 500 commands a second), its loop spent
+		// nearly all its time syncing, and the entries waited to commit (#90). At most the
+		// inbox's size, so that the ticks are held off for at most one turn: that many
+		// messages stepped, and one Ready.
 		n.stepWaiting(cap(n.recvc))
 		for n.rn.HasReady() {
 			if err := n.ready(); err != nil {

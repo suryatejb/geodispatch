@@ -1,17 +1,20 @@
 ## 2027-01-02: the slow commits, found and fixed in the replica's loop
 
-An AI tool found the cause, wrote this change and these notes, and ran every check listed
-here; I have not reviewed them. The replica's loop is part of the replication code that
-the outline says is written by hand; an AI tool wrote it, and this change to it.
+An AI tool found the cause, wrote this change and these notes, and ran every test and
+trial listed here; the planted faults ran in a trial on the change, and run again on the
+commit that merges (the pull request gives that result). I have not reviewed them. The
+replica's loop is part of the replication code that the outline says is written by hand;
+an AI tool wrote it, and this change to it.
 
 ### What was wrong
 
 The Phase 1 measurement found commits of about 0.75 s at the median even at 250 assigns a
 second (#90). It is a load cliff, not a fixed cost. Trials through `tools/assigntest.sh`
 from `main` at 51ca73f, with the measurement's settings and batching on, in 40 s runs
-(trials, not measurements; each under the sleep check, valid), gave a commit p50 of 3.6 ms
-at 50 assigns a second, 3.0 ms at 150 and 754 ms at 250. Each ride is two commands (the
-assign and the complete), so the cliff lies between 300 and 500 commands a second.
+(trials, not measurements; each under the sleep check, valid; a Python test of the leak
+scanner ran on one Windows core meanwhile), gave a commit p50 of 3.6 ms at 50 assigns a
+second, 3.0 ms at 150 and 754 ms at 250. Each ride is two commands (the assign and the
+complete), so the cliff lies between 300 and 500 commands a second.
 
 A throwaway probe (three replicas in one process over the gRPC transport, not committed)
 showed the same cliff at 500 commands a second, and, instrumented, why:
@@ -23,45 +26,58 @@ showed the same cliff at 500 commands a second, and, instrumented, why:
 - the transport lost no message.
 
 The loop took one event (a proposal, or one message from another replica), then handled
-the Ready it made, with its own log write and sync. So the leader synced once for each
-follower's acknowledgement, about a thousand a second at 500 commands a second, and its
-loop saturated. Raft's limit of 256 messages in flight to each follower then kept the
-backlog at a few hundred entries: at 500 a second, the ~0.7 s seen.
+the Ready it made, with its own log write and sync. So the leader synced for each take
+and for each acknowledgement that moved its commit index: about 800 times a second, as
+the probe counted, and its loop saturated. Why the backlog held at a few hundred entries
+is likely, not measured: Raft's limit of 256 messages in flight to each follower (at 1.2
+entries a message, about 300 entries; the probe saw 211 to 443 waiting). At 500 a
+second, a backlog of that size is the ~0.7 s seen.
 
 ### The change
 
 After the event it takes, the loop now steps every Raft message already in its inbox (at
-most the inbox's size, 4,096, so that a steady stream can't hold off the ticks) before
-the Ready, so that they share one log write and sync. Stepping several messages before a
-Ready is what etcd's own `raft.Node` does while the application is busy with the last
-Ready. Raft's rules for what is made durable before a message is sent are unchanged, as
-each Ready is still handled in full (made durable, then sent, then applied).
+most the inbox's size, 4,096, so that the ticks are held off for at most one turn: that
+many messages stepped, and one Ready) before the Ready, so that they share one log write
+and sync. Stepping several messages before a Ready is what etcd's own `raft.Node` does
+while the application is busy with the last Ready. Raft's rules for what is made durable
+before a message is sent are unchanged, as each Ready is still handled in full (made
+durable, then sent, then applied).
 
 The same probe with a trial patch that does this: p50 7.8 ms and p99 16 ms at 500
-commands a second, 7.8 and 14 ms at 1,000, 7.6 and 132 ms at 2,000. These are probes on
-one machine, not measurements: the Phase 1 results stand until the measurement is run
-again from `main`.
+commands a second (20 s), 7.8 and 14 ms at 1,000, 7.6 and 132 ms at 2,000 (10 s each).
+These are probes on one machine, not measurements: the Phase 1 results stand until the
+measurement is run again from `main`. The leader's loop is still mostly syncing: at 500
+commands a second it synced 12,092 times at 1.53 ms on average, about 92% of the 20.1 s.
+The gain comes from more work for each sync, with no backlog, not from fewer syncs, so
+the probe leaves little room above these rates.
 
 ### Decisions the AI tool made alone
 
 - **Messages only, not proposals.** Proposals are already taken together (batching). The
   change steps the messages waiting; proposals still come one take per loop turn.
 - **The limit is the inbox's size**, so one turn never steps more than could have waited.
+- **Batching off is still stepped together.** `NoBatch` turns off only proposal batching:
+  the waiting messages are stepped together with it too, so a follower can put several
+  proposals' entries in one sync either way. Numbers measured without batching after this
+  change are not comparable with #90's.
 
 ### What proves it
 
 `TestQueuedMessagesShareOneSync` holds one follower's log sync while the leader commits
-40 entries one at a time, so that their append messages (83 or 84 in the runs below)
-wait in the follower's inbox, then lets the sync go on and counts the follower's syncs
-until it has applied what the leader applied. It must catch up in at most 5. On this
+41 entries one at a time, so that messages (83 or 84 in the runs below, most of them
+appends) wait in the follower's inbox, then lets the sync go on and counts the follower's
+syncs until it has applied what the leader applied. It must catch up in at most 5. On this
 change: 2 syncs, with batching on and off. With the change taken out: 82, and the test
-fails, in both modes. The raftnode and assignd packages' tests pass in both modes.
+fails, in both modes. The raftnode and assignd packages' tests pass in both modes. The
+test bounds the limit only from below: a limit of 8 fails it, but one of about 40, or
+none at all, would pass.
 
-Known-bad inputs, planted faults to be run three times each on the commit that merges,
-from a clean copy (the pull request gives the result), each making the test fail with its
-count of syncs: the waiting messages not stepped (with batching on, and off); only one
-more stepped; stepping stopped after the first; and the messages stepped after the Ready,
-one per Ready.
+Known-bad inputs, planted faults run three times each from a clean copy (in a trial on
+the change, and on the commit that merges; the pull request gives the result), each
+making the test fail with its count of syncs: the waiting messages not stepped (with
+batching on, and off); a limit of 8; and only one more message stepped before each
+Ready, in three ways (a limit of 1, stepping stopped after the first, and the call moved
+into the Ready loop).
 
 ### What it doesn't show
 

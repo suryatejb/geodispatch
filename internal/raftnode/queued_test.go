@@ -79,8 +79,9 @@ func (g *syncGate) open() {
 // follower's log sync is held while the leader commits 40 entries one at a time (with
 // the other follower): the 40 append messages, and others, wait in the follower's inbox.
 // Once the sync goes on, the follower must catch up in a few syncs, not one per message.
-// Handled one message per Ready, as before #90, a loop synced about once per message, and
-// at a few hundred commands a second the leader's loop spent nearly all its time syncing.
+// Handled one message per Ready, as before this change (#94), a loop synced about once
+// per message, and at a few hundred commands a second the leader's loop spent nearly all
+// its time syncing.
 func TestQueuedMessagesShareOneSync(t *testing.T) {
 	gates := map[uint64]*syncGate{1: {}, 2: {}, 3: {}}
 	c := newClusterOn(t, 1, assign.DefaultConfig, never, func(id uint64) wal.FS { return gatedFS{g: gates[id]} })
