@@ -729,6 +729,12 @@ func (n *Node) run() {
 			c <- Status{Lead: s.Lead, IsLeader: s.RaftState == raft.StateLeader, Term: s.GetTerm(), Commit: s.GetCommit(), Applied: n.applied, Waiting: len(n.waiting),
 				Snapshot: n.snapIdx, Installed: n.installed, Refused: n.skipped}
 		}
+		// The messages received meanwhile are stepped too, before the Ready, so that they
+		// share its log write and sync: with one Ready for each, a leader synced once for
+		// every follower's acknowledgement, and at a few hundred commands a second its
+		// loop spent nearly all its time syncing while the entries waited to commit (#90).
+		// At most the inbox's size, so that a steady stream can't hold off the ticks.
+		n.stepWaiting(cap(n.recvc))
 		for n.rn.HasReady() {
 			if err := n.ready(); err != nil {
 				n.mu.Lock()
@@ -737,6 +743,19 @@ func (n *Node) run() {
 				n.cfg.Logf("replica %d stops: %v", n.cfg.ID, err)
 				return
 			}
+		}
+	}
+}
+
+// stepWaiting steps the messages already in the inbox, at most limit of them, without
+// waiting for more.
+func (n *Node) stepWaiting(limit int) {
+	for range limit {
+		select {
+		case m := <-n.recvc:
+			_ = n.rn.Step(m) // as in run: a message Raft refuses is dropped
+		default:
+			return
 		}
 	}
 }
