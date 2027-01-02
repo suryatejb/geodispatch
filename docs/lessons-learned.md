@@ -332,7 +332,9 @@ scripts (#47). On 2027-01-01 it also changed the failure test in `cmd/assignd` s
 run at production's timing, and wrote the failover runner, summary and charts (#75); it
 fixed the set-up of the batching tests in `internal/raftnode` (#80); and it made the
 failover measurement and wrote its results, charts and CI check (#82, merged on
-2027-01-01). I decided on
+2027-01-01). On 2027-01-02 it found the cause of the slow commits of the Phase 1
+measurement and changed the replica's loop to step the messages waiting before each Ready
+(`internal/raftnode`, #94). I decided on
 2026-12-23 that these are not the outline's hand-written simulation harness, which belongs
 to Phase 4. I decided on 2026-12-23 that each pull request's notes go in a dated file of
 their own; an AI tool moved the earlier notes into `docs/notes/` and wrote the script
