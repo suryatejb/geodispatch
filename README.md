@@ -14,9 +14,10 @@ measured, but not met. The merged parts are the assignment state machine, the re
 log, the replica process with batched proposals, the linearizability and TLA+ checks, the
 failure test, the measurement scripts with their rules, and a short end-to-end test of
 assignments in CI. A leader killed under load is writable again within 2 s (the target),
-but a commit takes about 0.75 s even at light load, so the assignment target (500/s with
-an assign p99 under 500 ms) is not met; why is being looked into
-([#90](https://github.com/suryatejb/geodispatch/issues/90)). Everything so far ran on one
+and, since the fix for slow commits ([#90](https://github.com/suryatejb/geodispatch/issues/90)),
+a median commit takes about 7 ms. With batching, 250 assignments a second are under the
+latency limit, but the assignment target (500/s with every run's assign p99 under 500 ms)
+is not met: at 500/s one run's p99 was 871 ms. Everything so far ran on one
 machine, under WSL, over 127.0.0.1. Nothing has run on AWS yet.
 
 **Stack:** Go, gRPC and protobuf (`buf`), H3, HdrHistogram, Prometheus metrics, etcd's
@@ -76,8 +77,9 @@ More in [docs/results.md](docs/results.md).
   There is no network and no sharding yet.
 - The assignment tier is one Raft group of local processes, checked for linearizability,
   modelled in TLA+, and tested with a leader killed under load; what those checks do not
-  prove is in the [fault report](docs/fault-report.md). Its commits are slow (about 0.75 s
-  at the median at 250 assigns a second, more at higher rates, [#90](https://github.com/suryatejb/geodispatch/issues/90)).
+  prove is in the [fault report](docs/fault-report.md). Its median commit takes about 7 ms,
+  but its tail grows with the rate (commit p99 247 ms at 500 assigns a second), likely from
+  snapshots taken on the replica's loop (not tested).
 - At light load, most of the measured latency is outside the server (its own p99 is
   0.13 ms); the likely cause, CPUs waking from idle, is not reproduced.
 

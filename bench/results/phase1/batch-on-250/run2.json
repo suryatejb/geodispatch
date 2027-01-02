@@ -1,6 +1,6 @@
 {
   "config": {
-    "target": "127.0.0.1:20108",
+    "target": "127.0.0.1:20715",
     "seed": 2,
     "vehicles": 8000,
     "assign_rate_per_sec": 250,
@@ -9,28 +9,28 @@
     "max_in_flight": 4096,
     "arrivals": "even",
     "label": "phase1-batch-on-250-run2",
-    "note": "three assignd replicas on CPUs 0-1 2-3 4-5, assignload on CPUs 6-9 (taskset); replica data directories on ext4 (findmnt); kernel 6.6.87.2-microsoft-standard-WSL2, 13th Gen Intel(R) Core(TM) i7-13620H, 16 CPUs, 6.8 GiB of memory; leader: replica 2; extra assignd flags: '-batch=true'"
+    "note": "three assignd replicas on CPUs 0-1 2-3 4-5, assignload on CPUs 6-9 (taskset); replica data directories on ext4 (findmnt); kernel 6.6.87.2-microsoft-standard-WSL2, 13th Gen Intel(R) Core(TM) i7-13620H, 16 CPUs, 6.8 GiB of memory; leader: replica 1; extra assignd flags: '-batch=true'"
   },
   "valid": true,
   "invalid_because": [],
-  "started": "2027-01-02T00:09:49.615090537Z",
-  "run_id": "20270102T000946Z-7e809619",
-  "git_commit": "51ca73f7d65e2877f020bcd4b2b6eec691d03c26",
+  "started": "2027-01-02T04:22:10.554106206Z",
+  "run_id": "20270102T042206Z-bffcc7a2",
+  "git_commit": "3ff457626caf43b192ac483d6110442a499ff0b6",
   "go_version": "go1.26.12",
   "cpu_affinity": "6-9",
   "gomaxprocs": 4,
-  "vehicle_setup_time": "1.758208805s",
+  "vehicle_setup_time": "3.008643425s",
   "server": {
     "info": {
       "batch": "true",
-      "cpus": "2-3",
+      "cpus": "0-1",
       "election_ticks": "10",
       "expire_every": "1s",
       "faults": "none (built without faultinject)",
-      "git_commit": "51ca73f7d65e2877f020bcd4b2b6eec691d03c26",
+      "git_commit": "3ff457626caf43b192ac483d6110442a499ff0b6",
       "go_version": "go1.26.12",
       "gomaxprocs": "2",
-      "id": "2",
+      "id": "1",
       "keep_entries": "0",
       "server": "assignd",
       "snapshot_every": "0",
@@ -38,41 +38,41 @@
     },
     "call_times": {
       "Assign": {
-        "count": 15180,
-        "mean_ms": 734.8565994640968,
+        "count": 15002,
+        "mean_ms": 7.483469900479908,
         "p50": {
-          "estimate_ms": 754.9314849377162,
-          "low_ms": 688.8623433758428,
-          "high_ms": 819.1999999999997
+          "estimate_ms": 6.2857886372722,
+          "low_ms": 5.381737057623772,
+          "high_ms": 6.399999999999998
         },
         "p99": {
-          "estimate_ms": 982.5452738186436,
-          "low_ms": 974.1984686102287,
-          "high_ms": 1158.523750296039
+          "estimate_ms": 32.79489678830046,
+          "low_ms": 30.443702144069647,
+          "high_ms": 36.20386719675122
         },
         "p99_9": {
-          "estimate_ms": 1140.9259026482991,
-          "low_ms": 974.1984686102287,
-          "high_ms": 1158.523750296039
+          "estimate_ms": 208.66721179182355,
+          "low_ms": 204.79999999999993,
+          "high_ms": 243.54961715255718
         }
       },
       "Complete": {
-        "count": 15365,
-        "mean_ms": 730.4822575561961,
+        "count": 15005,
+        "mean_ms": 6.797700671242932,
         "p50": {
-          "estimate_ms": 753.6875992063096,
-          "low_ms": 688.8623433758428,
-          "high_ms": 819.1999999999997
+          "estimate_ms": 6.636365864616788,
+          "low_ms": 6.399999999999998,
+          "high_ms": 7.610925536017412
         },
         "p99": {
-          "estimate_ms": 973.525448943895,
-          "low_ms": 819.1999999999997,
-          "high_ms": 974.1984686102287
+          "estimate_ms": 14.021506438759326,
+          "low_ms": 12.799999999999995,
+          "high_ms": 15.221851072034823
         },
         "p99_9": {
-          "estimate_ms": 1139.891132183523,
-          "low_ms": 974.1984686102287,
-          "high_ms": 1158.523750296039
+          "estimate_ms": 36.18946678412182,
+          "low_ms": 30.443702144069647,
+          "high_ms": 36.20386719675122
         }
       },
       "UpdateVehicle": {
@@ -98,31 +98,31 @@
     "updates": {},
     "histograms": {
       "geodispatch_commit_duration_seconds": {
-        "count": 30543,
-        "mean_ms": 732.6349518242145,
+        "count": 30007,
+        "mean_ms": 7.120118140933848,
         "p50": {
-          "estimate_ms": 754.2956742380691,
-          "low_ms": 688.8623433758428,
-          "high_ms": 819.1999999999997
+          "estimate_ms": 6.442922240496752,
+          "low_ms": 6.399999999999998,
+          "high_ms": 7.610925536017412
         },
         "p99": {
-          "estimate_ms": 977.4997284783634,
-          "low_ms": 974.1984686102287,
-          "high_ms": 1158.523750296039
+          "estimate_ms": 17.163682323331102,
+          "low_ms": 15.221851072034823,
+          "high_ms": 18.10193359837561
         },
         "p99_9": {
-          "estimate_ms": 1140.4213481142706,
-          "low_ms": 974.1984686102287,
-          "high_ms": 1158.523750296039
+          "estimate_ms": 184.2083652225468,
+          "low_ms": 172.2155858439607,
+          "high_ms": 204.79999999999993
         }
       },
       "geodispatch_snapshot_duration_seconds": {
         "count": 3,
-        "mean_ms": 175.62725633333335,
+        "mean_ms": 185.60195433333334,
         "p50": {
-          "estimate_ms": 158.51552731548279,
-          "low_ms": 144.81546878700487,
-          "high_ms": 172.2155858439607
+          "estimate_ms": 188.5077929219803,
+          "low_ms": 172.2155858439607,
+          "high_ms": 204.79999999999993
         },
         "p99": {
           "estimate_ms": 288.2484979613662,
@@ -146,13 +146,13 @@
         "end": 2
       },
       "geodispatch_snapshot_bytes": {
-        "start": 2304673,
-        "end": 23072611
+        "start": 2274613,
+        "end": 23029109
       }
     },
     "raft_checks": "done",
-    "read_from": "2027-01-02T00:09:59.615090537Z",
-    "read_to": "2027-01-02T00:11:00.523451162Z"
+    "read_from": "2027-01-02T04:22:20.554106206Z",
+    "read_to": "2027-01-02T04:23:20.563145551Z"
   },
   "assign": {
     "rates": {
@@ -163,29 +163,29 @@
     },
     "latency_from_scheduled": {
       "count": 15000,
-      "p50_ms": 727.039,
-      "p90_ms": 768.511,
-      "p99_ms": 979.455,
-      "p99_9_ms": 1005.567,
-      "max_ms": 1008.127
+      "p50_ms": 6.967,
+      "p90_ms": 9.111,
+      "p99_ms": 33.759,
+      "p99_9_ms": 209.791,
+      "max_ms": 269.567
     },
     "latency_from_sent": {
       "count": 15000,
-      "p50_ms": 726.527,
-      "p90_ms": 767.999,
-      "p99_ms": 978.431,
-      "p99_9_ms": 1005.055,
-      "max_ms": 1007.615
+      "p50_ms": 6.527,
+      "p90_ms": 8.639,
+      "p99_ms": 33.279,
+      "p99_9_ms": 209.151,
+      "max_ms": 268.799
     },
     "generator_lag": {
       "count": 15000,
-      "p50_ms": 0.455,
-      "p90_ms": 0.933,
+      "p50_ms": 0.469,
+      "p90_ms": 0.954,
       "p99_ms": 1.071,
-      "p99_9_ms": 1.104,
-      "max_ms": 1.877
+      "p99_9_ms": 1.124,
+      "max_ms": 1.986
     },
-    "max_send_lateness_ms": 1.876074,
+    "max_send_lateness_ms": 1.985378,
     "in_flight_bound_hits": 0,
     "unsent_at_end": 0,
     "unfinished": 0,
@@ -337,94 +337,94 @@
       250
     ],
     "ok_replies_per_second": [
-      215,
-      222,
-      221,
-      231,
-      207,
-      235,
-      233,
-      254,
-      245,
-      257,
       249,
-      241,
-      248,
-      259,
-      253,
-      247,
-      248,
-      254,
-      246,
-      247,
-      248,
-      255,
-      255,
-      253,
-      243,
-      239,
+      249,
       251,
-      248,
-      257,
-      238,
-      261,
-      252,
-      259,
-      249,
-      245,
-      254,
-      249,
-      243,
-      253,
-      254,
-      250,
       246,
-      262,
-      246,
-      241,
       254,
-      253,
-      250,
-      255,
-      248,
-      252,
       249,
-      244,
-      258,
-      253,
+      250,
+      250,
+      250,
+      250,
+      250,
+      250,
+      250,
+      250,
+      250,
+      250,
+      250,
+      251,
+      250,
+      249,
+      250,
+      250,
+      250,
       237,
-      256,
-      243,
-      259,
-      254,
-      239,
-      257,
-      241,
-      261,
-      227,
-      264,
-      251,
-      257,
+      263,
+      250,
+      250,
+      250,
       249,
-      426
+      252,
+      249,
+      251,
+      249,
+      250,
+      250,
+      251,
+      249,
+      251,
+      249,
+      250,
+      251,
+      250,
+      249,
+      227,
+      273,
+      251,
+      249,
+      250,
+      251,
+      249,
+      249,
+      251,
+      250,
+      250,
+      250,
+      250,
+      251,
+      249,
+      250,
+      249,
+      252,
+      249,
+      250,
+      217,
+      283,
+      250,
+      250,
+      250,
+      250,
+      252
     ],
     "server_side": {
-      "count": 15180,
-      "mean_ms": 734.8565994640968,
+      "count": 15002,
+      "mean_ms": 7.483469900479908,
       "p50": {
-        "estimate_ms": 754.9314849377162,
-        "low_ms": 688.8623433758428,
-        "high_ms": 819.1999999999997
+        "estimate_ms": 6.2857886372722,
+        "low_ms": 5.381737057623772,
+        "high_ms": 6.399999999999998
       },
       "p99": {
-        "estimate_ms": 982.5452738186436,
-        "low_ms": 974.1984686102287,
-        "high_ms": 1158.523750296039
+        "estimate_ms": 32.79489678830046,
+        "low_ms": 30.443702144069647,
+        "high_ms": 36.20386719675122
       },
       "p99_9": {
-        "estimate_ms": 1140.9259026482991,
-        "low_ms": 974.1984686102287,
-        "high_ms": 1158.523750296039
+        "estimate_ms": 208.66721179182355,
+        "low_ms": 204.79999999999993,
+        "high_ms": 243.54961715255718
       }
     }
   },
@@ -435,10 +435,10 @@
     "assigns_not_sent_no_free_vehicle": 0,
     "failures": {},
     "vehicles_free_at_end": 8000,
-    "completed_in_window": 15000,
-    "completes_per_second_in_window": 250
+    "completed_in_window": 15002,
+    "completes_per_second_in_window": 250.03333333333333
   },
-  "hdr_log_file": "assignload-20270102T000949Z-phase1-batch-on-250-run2.hlog",
+  "hdr_log_file": "assignload-20270102T042210Z-phase1-batch-on-250-run2.hlog",
   "notes": [
     "Each ride is two commands to the group: the measured Assign, and a Complete sent in the background once the Assign is answered OK. The Completes are not bounded by max_in_flight, and compete with the Assigns: assign_rate_per_sec is half the commands per second.",
     "server.histograms' commit time covers every command in the window, Assigns and Completes alike.",
