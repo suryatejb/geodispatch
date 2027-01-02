@@ -68,6 +68,9 @@ WSL_FORMS = [
     ("vscode-remote://wsl%2Bubuntu/home/encodeduser/geodispatch", "encodeduser", "WSL home path in a VS Code URI"),
     ("/home//dbluser/work", "dbluser", "Linux user path"),
     (_cat("/c", "/Users//", "dblwinuser", "/bin"), "dblwinuser", "WSL user path"),
+    ("file://wsl%24/Ubuntu/home/pctuser/work", "pctuser", "WSL home path seen from Windows"),
+    ("//?/UNC/wsl.localhost/Ubuntu/home/fwdlonguser/work", "fwdlonguser", "WSL home path seen from Windows"),
+    ("vscode-remote://wsl%2bubuntu/home/lowencuser/geodispatch", "lowencuser", "WSL home path in a VS Code URI"),
 ]
 # IAM unique IDs with each prefix the ID rule knows beyond AIDA (made up).
 IAM_IDS = [_cat(p, "EXAMPLE", "EXAMPLE", "5678") for p in ("AROA", "AKIA", "ASIA", "ANPA", "AGPA", "AIPA", "ASCA", "APKA", "ANVA")]
@@ -146,6 +149,9 @@ MUST_APPEAR = [
     "/home/<user>/geodispatch-work", WSL_USERS_DIR + "<user>/AppData", GITBASH_USERS_DIR + "<user>/bin",
     "\\\\wsl.localhost\\Ubuntu\\home\\<user>\\work", "wsl+ubuntu/home/<user>/geodispatch",
     "FileSystem::\\\\wsl.localhost\\Ubuntu\\home\\<user>>", "wsl%2Bubuntu/home/<user>/geodispatch",
+    _cat("\\\\wsl$", "\\Ubuntu\\home\\<user>\\work"), "//wsl.localhost/Ubuntu/home/<user>/work",
+    "\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\<user>\\work", "/home//<user>/work", _cat("/c", "/Users//<user>/bin"),
+    "file://wsl%24/Ubuntu/home/<user>/work",
 ]
 
 FAKE_ALB = "k8s-geodispatch-xxxx-1234567890.us-east-1.elb.amazonaws.com"
@@ -207,7 +213,10 @@ def terminal_capture_checks(keep: Path | None) -> list[str]:
             failures.append(f"terminal capture with a marker failed: {_one_line(proc.stderr)}")
         for name in ("selftest-marked.txt", "selftest-marked.svg"):
             path = marked_out / name
-            content = html.unescape(path.read_text(encoding="utf-8")) if path.exists() else ""
+            if not path.exists():
+                failures.append(f"{name}: not written")
+                continue
+            content = html.unescape(path.read_text(encoding="utf-8"))
             if PUBLIC_IP in content or content.count("<public-ip>") < 2:
                 failures.append(f"{name}: a public address in the marker or the stamp was not taken out")
         for flag, value in (("--shown", f"the line for {UNKNOWN_ACCOUNT}"), ("--recorded-at", f"run {UNKNOWN_ACCOUNT}")):

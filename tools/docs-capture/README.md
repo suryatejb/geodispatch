@@ -23,13 +23,16 @@ service.
   - credentials in URLs (a password with no user name too);
   - user paths: a Windows user's folder, Linux and WSL home folders (under `/home`), the
     Windows users folder seen from WSL or Git Bash, and WSL home folders as Windows
-    (`\\wsl.localhost\`, `\\wsl$\`, `\\?\UNC\wsl...`, or with forward slashes) and VS Code
+    (`\\wsl.localhost\`, `\\wsl$\`, `\\?\UNC\wsl...`, with forward slashes, or `wsl%24` in a file URI) and VS Code
     (`wsl+<distro>`, or `wsl%2B<distro>` in an encoded URI) show them. A placeholder is exactly
     `<user>`: any other name is taken out, `runner` or `ubuntu` included. A password in a URL
     written as a template (`${...}`) is replaced in a capture like any other, and refused by
     `check_files.py`; that errs on the side of refusing.
-  - Not covered (known limits): the Windows users folder under Cygwin's `/cygdrive/<drive>`, or
-    reached through the WSL share (`\\wsl.localhost\<distro>\mnt\<drive>\...`).
+  - Not covered (known limits): the Windows users folder under Cygwin's `/cygdrive/<drive>`,
+    reached through the WSL share (`\\wsl.localhost\<distro>\mnt\<drive>\...`), or written
+    `/mnt/<drive>//Users`; the `\\.\UNC\` form; a home folder after a host name
+    (`ssh://host/home/...`); VS Code URIs with encoded slashes (`%2F`); the IAM ID
+    prefixes `ABIA` and `ACCA`.
 
   Private addresses (such as `10.x`) and the IPv4 documentation ranges are kept.
 - **Leak check after redaction.** If anything private-looking remains (including any

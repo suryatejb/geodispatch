@@ -25,7 +25,7 @@ This change brings over its terminal half, for the Phase 1 visuals' terminal out
 - Added: Linux and WSL user paths are redacted and flagged, whatever the name: a home
   folder under `/home`, the Windows users folder seen from WSL or Git Bash, and WSL home
   folders as Windows shows them (`\\wsl.localhost\...`, `\\wsl$\...`, the long-path
-  `\\?\UNC\...` form, or with forward slashes) and as VS Code's WSL URIs do (encoded or
+  `\\?\UNC\...` form, with forward slashes, or `wsl$` encoded as `wsl%24` in a file URI) and as VS Code's WSL URIs do (encoded or
   not). GeoPulse redacted only Windows user paths, but this repository's runs are in
   WSL, where the user name can differ from the Windows one. For the same reason a new
   variable, `DOCS_CAPTURE_USERNAMES`, adds user names the environment does not give: run
@@ -35,8 +35,13 @@ This change brings over its terminal half, for the Phase 1 visuals' terminal out
   IDs next to an underscore are found (the UUID, node and request ID rules still need a
   word boundary, as in GeoPulse). The `--shown` note and the `--recorded-at` stamp, which
   are drawn in the image, are now redacted and leak-checked like the title; in GeoPulse
-  they were not. Not covered, as known limits: the Windows users folder under Cygwin's
-  `/cygdrive`, or reached through the WSL share.
+  they were not. `redaction.py` also knows three more IAM ID prefixes than GeoPulse's
+  (`ASCA`, `APKA`, `ANVA`), and its leak label for a user name says "your user name", not
+  "your Windows username", since the names now include WSL ones. Not covered, as known
+  limits: the Windows users folder under Cygwin's `/cygdrive`, reached through the WSL
+  share, or written `/mnt/c//Users`; the `\\.\UNC\` form; a home folder after a host
+  name (`ssh://host/home/<name>`); VS Code URIs with their slashes encoded (`%2F`); and the
+  IAM ID prefixes `ABIA` and `ACCA`.
 
 ### The self-test
 
@@ -59,13 +64,13 @@ This change brings over its terminal half, for the Phase 1 visuals' terminal out
     Windows and VS Code show it, and a URL password with an empty user are each redacted,
     and flagged before redaction;
   - each other form of those WSL and users folders (`\\wsl$`, forward slashes, the
-    PowerShell prompt's `FileSystem::` form, the long-path form, an encoded VS Code URI,
-    and repeated slashes) is redacted, with its own made-up name, and flagged on its own;
+    PowerShell prompt's `FileSystem::` form, the long-path form with either slash, an
+    encoded VS Code URI in either case, `wsl%24` in a file URI, and repeated slashes) is redacted, with its own made-up name, and flagged on its own;
   - the names in `DOCS_CAPTURE_USERNAMES` are read into the user names;
   - an IAM ID and a resource ID between underscores are redacted, and IAM IDs with each
     prefix the rule knows;
   - a public address in the `--shown` note and the `--recorded-at` stamp is taken out of
-    every written file, and an unknown 12-digit number in either refuses the capture.
+    the text and SVG files written, and an unknown 12-digit number in either refuses the capture.
 - **The made-up values are built at run time.** My answer of 2027-01-01 asked for this for
   the 12-digit ID and the user path, and for addresses from the documentation ranges.
   "Your IP" and the node host names are documentation addresses. The AI tool built the
@@ -101,10 +106,15 @@ this is mine to decide. The choices:
   documentation ranges, but it no longer tests an RFC 1918 address (the documentation
   addresses take the same path through that rule, and so would 127.0.0.1);
 - drop the check that public addresses are taken out, which no documentation address can
-  test, since none is public.
+  test, since none is public. The public address is also what the check of the `--shown`
+  note and the `--recorded-at` stamp looks for; that check could use the fake ALB host
+  name instead, so the address would be needed in one place only;
+- work the public address out at run time from an approved one (the first public address
+  after 203.0.113.0/24, say), so that no octets are written at all. Whether that still
+  names an address is mine to say.
 
-This pull request waits for my answer: its last review left this as a should-fix item,
-and my merge gate keeps a pull request open while one stands.
+The pull request stays open until I answer, since only I can decide this; once I have,
+these notes record the answer.
 
 ### The leak scan, and the proof that it still catches real values
 
@@ -125,16 +135,19 @@ scans on it:
   resource ID prefix the tool redacts, and a URL password with an empty user or beside a
   placeholder user. A quote mark still ends a URL's user or password, so that a match
   never runs across two quoted strings: a password with a quote mark in it is not caught.
-- The last run, after the third review, puts one value on each line: 37 values, each
-  kind the self-test builds, with the self-test's made-up name and with my real user name
-  for every kind of user path. The leak scan caught 32. It missed the four made-up names
-  (in a `/home` path, a WSL home folder as Windows shows it, a VS Code URI, and a name
-  given alone): it has no rule for any name there, and none of them is private. With my
-  real user name each of those was caught. That run was on Windows, so the name was my
-  Windows user name; my WSL user name on this laptop is the same name, caught by the same
-  rule. It also missed the image tag alone, which is not private. gitleaks, which runs in
-  CI, caught none of the 37 on their own; the leak scan is the one that covers them.
-- The leak scan's 31 tests pass, and 39 of its 39 planted faults are caught.
+- The run after the third review left out the kinds that review had added. The fourth
+  review found that, and that the leak scan had no rule for a temporary access key ID
+  (`ASIA...`), one of the IDs the self-test builds. The leak scan now has one.
+- The last run, after the fourth review, puts one value on each line: 68 values, each kind
+  the self-test builds, and every form of a user path both with the self-test's made-up
+  name and with my real user name. The leak scan caught 54. Every line with my real user
+  name was caught, and every IAM or access key ID. It missed the 13 made-up names (in home
+  folder paths, and one given alone): it has no rule for a name there, and none of them is
+  private. It also missed the image tag alone, which is not private. That run was on
+  Windows, so the name was my Windows user name; my WSL user name on this laptop is the
+  same. gitleaks, which runs in CI, caught none of the 68 on their own; the leak scan is
+  the one that covers them.
+- The leak scan's 31 tests pass.
 
 ### Pillow, and the CI job
 
@@ -172,12 +185,12 @@ commit that merges; each run must fail with the message named for it:
   hostname rule);
 - Windows, Linux and WSL user paths kept, and not flagged (WSL home folders as Windows and
   VS Code show them included); the Git Bash form kept; each alternative of the WSL rules
-  (`\\wsl$`, forward slashes, the long-path form, an encoded URI, the prompt's trailing
-  `>`, repeated slashes) dropped; URL passwords kept, those with an empty user, and URL
+  (`\\wsl$`, forward slashes, the long-path form, its forward-slash form, an encoded URI,
+  its lower-case form, `wsl%24`, the prompt's trailing `>`, repeated slashes) dropped, and
+  an encoded VS Code URI not flagged on its own; URL passwords kept, those with an empty user, and URL
   credentials not flagged; `DOCS_CAPTURE_USERNAMES` not read; IDs next to an underscore not
-  found, at either end; the IAM prefixes beyond the first not known;
-- the `--shown` note or the `--recorded-at` stamp not redacted, and the note not
-  leak-checked;
+  found, at either end; the three IAM prefixes added after the third review not known;
+- the `--shown` note or the `--recorded-at` stamp not redacted, or not leak-checked;
 - a public address planted in `docs/results.md`, which `check_files.py` must catch, run
   as the CI step runs it.
 

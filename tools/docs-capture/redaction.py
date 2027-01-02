@@ -125,7 +125,7 @@ WSL_USERS_RE = re.compile(r"(?i)(?<![\w.-])((?:/mnt)?/[a-z]/Users/+)(?!<user>)[^
 # WSL home folders as Windows shows them: \\wsl.localhost\<distro>\home\<name>,
 # \\wsl$\..., the same with forward slashes, the long-path form \\?\UNC\wsl..., and VS
 # Code's vscode-remote://wsl+<distro>/home/<name> (wsl%2B<distro> where the URI is encoded).
-WSL_UNC_RE = re.compile(r"(?i)((?:[\\/]{2}\?[\\/]UNC[\\/]|\\\\|//)wsl(?:\.localhost|\$)[\\/]+[^\\/\s]+[\\/]+home[\\/]+)(?!<user>)[^\\/\s\"'`:;,)>]+")
+WSL_UNC_RE = re.compile(r"(?i)((?:[\\/]{2}\?[\\/]UNC[\\/]|\\\\|//)wsl(?:\.localhost|\$|%24)[\\/]+[^\\/\s]+[\\/]+home[\\/]+)(?!<user>)[^\\/\s\"'`:;,)>]+")
 WSL_REMOTE_RE = re.compile(r"(?i)(wsl(?:\+|%2B)[a-z0-9._-]+/+home/+)(?!<user>)[^/\s\"'`:;,)]+")
 PASSWORD_ASSIGN_RE = re.compile(r"(?i)password[\"']?\s*[:=]\s*[\"']?(?![<$\[(@])[^\s\"',]{6,}")
 PUBLIC_AWS_HOSTS = {"checkip.amazonaws.com"}
