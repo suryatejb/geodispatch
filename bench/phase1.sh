@@ -253,6 +253,8 @@ for run in $(seq "$runs"); do
     built="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("git_commit"))' "$dest")"
     # The status is written once, after the comparison, so that a cut-off script never
     # leaves "exit 0" beside a result from another commit.
+    # bench/check_phase1_results.sh matches this status and the two Go set-up ones below as
+    # they are written here (BUILT, GOSTOP): a change to one needs a change to the other.
     if [ "$built" != "$head" ]; then
       echo "exit $status; built from $built, not $head" > "$status_file"
       echo "phase1.sh: $name run $run was built from $built, not $head; stopping" >&2
