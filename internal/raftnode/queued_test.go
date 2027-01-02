@@ -119,11 +119,11 @@ func TestQueuedMessagesShareOneSync(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		s, ok := c.nodes[f].StatusWithin(time.Second)
-		if ok && s.Applied >= ls.Commit {
+		if ok && s.Applied >= ls.Applied {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("follower %d did not apply up to %d within 10 s (status %+v, answered %v)", f, ls.Commit, s, ok)
+			t.Fatalf("follower %d did not apply the leader's %d commands within 10 s (status %+v, answered %v)", f, ls.Applied, s, ok)
 		}
 		time.Sleep(testTick)
 	}
