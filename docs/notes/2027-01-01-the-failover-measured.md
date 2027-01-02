@@ -47,7 +47,7 @@ whether that stops the failover target being met.
   103 ms; it ended before the leader's log was compacted past it (and before the kill
   and the election). The logs have no
   other start without an install: the killed leader's first start has no report (it was
-  killed with SIGKILL), and the third replica, never stopped, has no report line in any
+  killed with SIGKILL), and the third replica, never killed or restarted, has no report line in any
   run, for a reason not yet established. So, within each run, the two starts with an
   install had gaps 23 to 35 ms longer than the one start without; both ran after the kill or across it, so
   these runs cannot tell the install apart from the rest of a restart's catching up or
@@ -92,7 +92,7 @@ flag and raftnode's start line say batched. The start line is checked only for a
 replica whose output has it (`assignd: id=`). A run with such a replica that was not
 batched would have failed, and all 10 passed. Every replica in the failure test stops
 through that check, but it is known to have run only for the replicas that reported: the
-replica that was never stopped never reports, and if its stop-time check did not run, its batch check did
+replica that was never killed or restarted never reports, and if its stop-time check did not run, its batch check did
 not either. So the replicas that reported ran batched: inferred from the test's code, not
 recorded.
 

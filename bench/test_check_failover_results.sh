@@ -59,6 +59,9 @@ case_ reported-row-edited "the failover attempts list's reported row is not what
   "sed -i 's/| 10 of 10 | met |/| 10 of 10 | met, easily |/' $r/attempts.md"
 case_ text-edited "the failover attempts list is not what the committed records give, apart from other attempts' rows" \
   "sed -i 's/in the order the attempts started/in any order/' $r/attempts.md"
+# A second, unmarked row for the summary's own commit.
+case_ reported-commit-twice "the failover attempts list has 2 rows for the summary's commit 708bc99a4376, not one" \
+  "echo '| 708bc99a4376 | 2027-01-01T17:00:00Z | 3 of 10 | not met |' >> $r/attempts.md"
 # A row that is not another attempt's (not a 12-digit commit alone) is not taken out.
 case_ odd-row "the failover attempts list is not what the committed records give, apart from other attempts' rows" \
   "echo '| 0123456789ab odd | 2027-01-01T17:00:00Z | 3 of 10 | not met |' >> $r/attempts.md"

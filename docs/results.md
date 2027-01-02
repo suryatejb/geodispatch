@@ -160,7 +160,7 @@ catch-up ended; the test sends that write some time after it sees the install. D
   tests' switch that turns batching off, and the failure test checks, when each replica
   stops, that its flag and its start line say batched (for a replica whose output has
   its start line). So in a passing run, every replica whose check ran was batched; the
-  replica that was never stopped never reports, so its check is not known to have run. That is inferred
+  replica that was never killed or restarted never reports, so its check is not known to have run. That is inferred
   from the test's code, not recorded
   ([#81](https://github.com/suryatejb/geodispatch/issues/81)).
 - The time to the new leader's line is taken on the wall clock, the others on the

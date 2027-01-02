@@ -147,8 +147,8 @@ from `main`, not under the runner, and not among the 10.
   and it is again on the commit that merges, for the gate.
 
 **The rules were revised** during the reviews of this change, after the AI tool had read
-that one run's numbers: most in the first three full reviews, and the two items dated
-below later. What counts as writable again, the target and the
+that one run's numbers: most in the first three full reviews, and two later, each
+dated where it is listed below. What counts as writable again, the target and the
 number of runs are as first written. Everything else in the revision:
 
 - new conditions for a run to count: its settings and its data's file system recorded,
@@ -221,7 +221,8 @@ number of runs are as first written. Everything else in the revision:
     real one;
   - the tests' switch for batching off, set in the caller's shell, is refused before
     any run (the case `batchmode`); since #89, the fake test binary also refuses to run
-    with it set, so a runner that set it on its own run line fails every case;
+    with it set, so a runner that set it on its own run line fails every case that reaches
+    a run (read from the test's code; a planted fault that sets it shows the test failing);
   - a relative evidence folder is taken from where the script was called, not from
     `cmd/assignd`;
   - a data folder a run leaves in the home folder is listed;

@@ -1,6 +1,7 @@
 ## 2027-01-01: the Phase 1 nits that matter
 
-An AI tool wrote this change and these notes, and I have not reviewed them. I asked for
+An AI tool wrote this change and these notes, and ran every check listed here; I have
+not reviewed them. I asked for
 one pull request for the nits left in issues #72, #74, #79, #81, #83 and #84, with only
 those that affect correctness, privacy or a reader's understanding. The AI tool chose
 which those are. Its reasons are below.
@@ -18,22 +19,25 @@ which those are. Its reasons are below.
 - **The batching switch (#81, 1).** The fake test binary in `bench/test_failover.sh` now
   refuses to run when `GEODISPATCH_TEST_BATCH` is set. Before, only the runner's own
   check refused it, so a runner that set it on its own run line would have passed every
-  case.
+  case that reaches a run.
 - **A test folder's list of attempts (#81, 4)** is no longer titled as the measurement's.
 - **The notes of the failover runner and results (#81, 2 and 3; #84, 1 to 3):**
   - the known-bad list names the switches the tests unset and the `batchmode` case;
   - the rule revisions made after the first three reviews are dated as such;
   - the gaps between ticks are compared within each run: 23 to 35 ms, worked out again
-    from the saved logs;
+    from the saved run output (the script and its output are kept with the evidence);
   - the stopped follower's first start ended before the leader's log was compacted past
     it, not before "the compaction", which goes on throughout;
   - the batch check is known to have run only for the replicas that reported. The
-    replica that was never stopped never reports, so its check is not known to have run.
+    replica that was never killed or restarted never reports, so its check is not known to
+    have run.
     `docs/results.md` and `docs/fault-report.md` said "a passing run ran batched" and now
     say this too.
 - **The failover charts' text (#84, 6).** No leak check of it had been recorded. The AI
-  tool checked the charts' text chunks and the strings they draw from the committed
-  files. The only dotted quads are the WSL kernel version and 127.0.0.1.
+  tool checked the charts' text chunks and the committed files they are drawn from (the
+  script and its output are kept with the evidence): the text chunks hold only
+  Matplotlib's Software tag, the only dotted quad is the WSL kernel version, and every run
+  of 12 or more digits is in a decimal fraction.
 - **`tools/e2e_assign.sh`'s header (#72, 1)** names the range `E2E_TIMEOUT` must be in.
 - **The Phase 1 runner (#83):**
   - a run that ended cleanly but that a check after it refused (its status starts
@@ -49,8 +53,9 @@ which those are. Its reasons are below.
     (#83, 4);
   - the check for ignored files now also refuses the other files a Go build takes from a
     package's folder: C, C++, Objective-C, assembly, Fortran and SWIG sources and headers,
-    and `.syso` objects, which are linked in as they are. A new case plants an ignored
-    `.syso` file (#83, 5). No Go file in the repository uses `//go:embed`, so an embedded
+    and `.syso` objects, which are linked in as they are. New cases plant an ignored file
+    of each of those 19 kinds (#83, 5). Not covered: libraries named in `#cgo` flags,
+    files an `#include` names with another extension, and `//go:embed` targets. No Go file in the repository uses `//go:embed`, so an embedded
     ignored file would first need a committed change that git sees;
   - the case for a relative evidence folder could not fail: the tests call the runner from
     the repository's root, where the runner works from too. It is now called from
@@ -62,22 +67,25 @@ which those are. Its reasons are below.
   committed failover results pass, and so do they with another attempt's row added. Each
   of these, committed in a throwaway clone, fails the check with its own message: the
   summary never committed, the summary edited, no `attempt-started`, a list that says it
-  covers a test folder, the reported row unmarked or edited, the list's text edited, and a
-  row that is not another attempt's. Before, these cases were tried only by a script
+  covers a test folder, the reported row unmarked or edited, a second unmarked row for the summary's
+  commit, the list's text edited, and a row that is not another attempt's. Before, these cases were tried only by a script
   outside the repository.
 - `bench/test_failover.sh`: the fake test binary refuses `GEODISPATCH_TEST_BATCH`.
 - `bench/test_summarize_failover.py`: a test folder's list of attempts has its own title,
   and the default folder's keeps the measurement's.
 - `bench/test_summarize_phase1.py`: a status `exit 0; <why>` is reported as "the run does
   not count: <why>", and a bare `exit 0;` still as a run that did not end cleanly.
-- `bench/test_phase1.sh`: an ignored `.syso` file is not clean; a relative evidence
+- `bench/test_phase1.sh`: an ignored file of each kind a Go build takes, `.syso` among
+  them, is not clean, and is named; a relative evidence
   folder, with the runner called from `cmd/`, is taken from the repository's root.
-- 11 planted faults, each run three times on the commit that merges, from a clean copy:
-  the results check back on `git diff`; no `attempt-started` check; only the reported row
-  compared; other attempts' rows kept; a looser pattern for them; a runner that sets the
+- 13 planted faults, to be run three times each on the commit that merges, from a clean
+  copy (the pull request gives the result): the results check back on `git diff`; no
+  `attempt-started` check; only the reported row compared; other attempts' rows kept; a
+  looser pattern for them; a second row for the summary's commit let through; a runner that sets the
   batching switch on the test binary's line; a test folder's list titled as the
   measurement's; a refused run reported as not ending cleanly; a bare `exit 0;` taken for
-  a refusal; `.syso` files left out of the check; and a relative folder taken from the
+  a refusal; `.syso` files left out of the check; `.s` files left out
+  of it; and a relative folder taken from the
   caller's folder.
 
 ### Left as they are
@@ -88,12 +96,14 @@ which those are. Its reasons are below.
   reader sees.
 - **The leader's line on the wall clock (#79):** a clock step during a run could move
   the new leader's line against the other marks. A run counts only if its two clocks
-  agree within 2 s, and `docs/results.md` states the limit beside the numbers. Fixing it
+  agree within 2 s, which bounds the error, and `docs/results.md` states that limit in its
+  list of limits. Fixing it
   means changing the failure test's report, and the published numbers would not change
   until the failover is measured again.
 - **The rest of #83, 5:** a signal between starting a run and recording its process ID
   (a window of one bash statement); INT and HUP untested (one trap handles all three, and
-  TERM is tested); the resume order after `attempt-started` and the mixed row untested;
+  TERM is tested); the resume order after `attempt-started` and the mixed row untested (these two are
+  checks without a known-bad input, recorded in #93);
   the copy into the repository not atomic (a call cut off there leaves a tree that is not
   clean, which the next call refuses: read from the code, not tried); the loose ISO-time
   pattern; and the wording of one comment. None changes a published number or what a

@@ -28,6 +28,11 @@ grep -qF "These are the attempts recorded in the default evidence folder" "$r/at
 commit="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["commit"][:12])' "$r/summary.json")"
 row="$(grep -E "^\| $commit \(reported here\) \|" "$r/attempts.md")" ||
   { echo "FAILED: the failover attempts list does not mark the summary's commit as the one reported"; exit 1; }
+# One row for the summary's commit: an unmarked second one would be taken out below as
+# another attempt's row, but summarize makes one row per commit.
+rows="$(grep -cE "^\| $commit( |\|)" "$r/attempts.md")"
+[ "$rows" = 1 ] ||
+  { echo "FAILED: the failover attempts list has $rows rows for the summary's commit $commit, not one"; exit 1; }
 # The reported row made again from the committed records, in a records folder of their own
 # named after the commit, as the runner's is.
 tmp="$(mktemp -d)" || { echo "FAILED: no temporary folder"; exit 1; }
