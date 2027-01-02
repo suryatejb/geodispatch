@@ -12,8 +12,9 @@
 # checked here.
 set -uo pipefail
 r=bench/results/phase1
-[ -f "$r/summary.json" ] && [ -f "$r/summary.md" ] ||
-  { echo "FAILED: the committed Phase 1 results have no summary"; exit 1; }
+if [ ! -f "$r/summary.json" ] || [ ! -f "$r/summary.md" ]; then
+  echo "FAILED: the committed Phase 1 results have no summary"; exit 1
+fi
 rm -f "$r/summary.json" "$r/summary.md"
 python3 bench/summarize_phase1.py "$r" > /dev/null; rc=$?
 [ "$rc" -le 1 ] || { echo "FAILED: bench/summarize_phase1.py failed (exit $rc)"; exit 1; }
