@@ -16,11 +16,13 @@
 #     the Go set-up changed or was refused around it (the runner stops there too), or one
 #     built from another commit (stopped before its Go set-up was checked); with no other
 #     run file, there is no Go version to compare. summarize labels such a run's figures
-#     with the commit and Go it was built with. The statuses are matched as
-#     bench/phase1.sh writes them. A run cut off after its result was copied and before
-#     its status was written keeps "started; did not finish" beside its file, and if that
-#     file names another commit or Go, the check fails although the attempt is right: it
-#     fails safe there;
+#     with the commit it was built from, its Go version when that is not the set-up's, and
+#     a Go stop's status (the set-up covers more than the version). The statuses are
+#     matched as bench/phase1.sh writes them (a file's commit whose printed form has
+#     whitespace in it is not matched, and the check fails safe on it). A run cut off
+#     after its result was copied and before its status was written keeps "started; did
+#     not finish" beside its file, and if that file names another commit or Go, the check
+#     fails although the attempt is right: it fails safe there;
 #   - the committed start time (attempt-started) is a UTC time as the runner writes it,
 #     no later than the earliest run's start in the run files, and at most 10 minutes
 #     before it (the runner writes it just before the first run, whose build, group start

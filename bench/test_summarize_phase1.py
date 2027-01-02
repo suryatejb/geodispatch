@@ -497,9 +497,69 @@ class Summary(unittest.TestCase):
             s = p1.summarize(tmp)
         self.assertFalse(s["mixed"])
         [p] = [p for p in s["problems"] if p.startswith("batch-on-2000 run 1: ")]
-        self.assertIn("ms, not counted (measured on commit 0123456789ab, built with go1.26.11, replicas on CPUs", p)
+        self.assertIn("ms, not counted (measured on commit 0123456789ab, built with go1.26.11, the Go set-up changed "
+                      "during the run, replicas on CPUs", p)
         [p] = [p for p in s["problems"] if p.startswith("batch-on-2000 run 2: ")]
         self.assertNotIn("measured on commit", p)
+
+    def test_a_not_counted_run_stopped_for_its_go_set_up_is_labelled_with_the_status(self):
+        # The Go set-up covers more than the version (GOFLAGS, GOAMD64 and others), so a run
+        # the runner stopped on for it is labelled even when its version is the attempt's.
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            for d in runs.values():
+                d["go_version"] = "go1.26.12"
+            for n in (1, 2, 3):
+                runs[("batch-on-2000", n)]["valid"] = False
+            changed = "exit 3; the Go set-up changed during the run"
+            refused = ("exit 3; the Go set-up after the run was refused or could not be read; "
+                       "see go-after-batch-on-2000-run2 in the evidence folder")
+            self.write(tmp, runs, statuses={("batch-on-2000", 1): changed, ("batch-on-2000", 2): refused})
+            with open(os.path.join(tmp, "go-setup"), "w", encoding="utf-8") as f:
+                f.write("go version go1.26.12 linux/amd64\n")
+            s = p1.summarize(tmp)
+        self.assertFalse(s["mixed"])
+        [p] = [p for p in s["problems"] if p.startswith("batch-on-2000 run 1: ")]
+        self.assertIn("(measured on commit 0123456789ab, the Go set-up changed during the run, replicas on CPUs", p)
+        self.assertNotIn("built with", p)
+        [p] = [p for p in s["problems"] if p.startswith("batch-on-2000 run 2: ")]
+        self.assertIn("(measured on commit 0123456789ab, the Go set-up after the run was refused or could not be "
+                      "read; see go-after-batch-on-2000-run2 in the evidence folder, replicas on CPUs", p)
+        [p] = [p for p in s["problems"] if p.startswith("batch-on-2000 run 3: ")]
+        self.assertNotIn("measured on commit", p)
+
+    def test_a_not_counted_run_on_another_machine_set_up_is_labelled_though_not_mixed(self):
+        # "mixed" is worked out from the counted runs only, so a not-counted run from another
+        # machine set-up (a first call before a kernel update, say) must be labelled itself.
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            other = runs[("batch-on-2000", 1)]
+            other["valid"] = False
+            other["config"]["note"] = other["config"]["note"].replace("16 CPUs", "12 CPUs")
+            runs[("batch-on-2000", 2)]["valid"] = False
+            self.write(tmp, runs)
+            s = p1.summarize(tmp)
+        self.assertFalse(s["mixed"])
+        [p] = [p for p in s["problems"] if p.startswith("batch-on-2000 run 1: ")]
+        self.assertIn("ms, not counted (measured on commit 0123456789ab, replicas on CPUs", p)
+        self.assertIn("12 CPUs)", p)
+        [p] = [p for p in s["problems"] if p.startswith("batch-on-2000 run 2: ")]
+        self.assertNotIn("measured on commit", p)
+
+    def test_a_not_counted_run_with_no_go_version_says_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = self.all_runs()
+            for d in runs.values():
+                d["go_version"] = "go1.26.12"
+            other = runs[("batch-on-2000", 1)]
+            other["valid"] = False
+            del other["go_version"]
+            self.write(tmp, runs)
+            with open(os.path.join(tmp, "go-setup"), "w", encoding="utf-8") as f:
+                f.write("go version go1.26.12 linux/amd64\n")
+            s = p1.summarize(tmp)
+        [p] = [p for p in s["problems"] if p.startswith("batch-on-2000 run 1: ")]
+        self.assertIn("(measured on commit 0123456789ab, Go not recorded, replicas on CPUs", p)
 
     def test_with_no_run_counted_every_not_counted_run_is_labelled(self):
         with tempfile.TemporaryDirectory() as tmp:

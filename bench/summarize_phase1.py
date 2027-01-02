@@ -80,6 +80,12 @@ def read_status(path):
         return None
 
 
+# How bench/phase1.sh writes the status of a run it stopped on because the Go set-up changed
+# during it or was refused after it (bench/check_phase1_results.sh matches the same form).
+GO_STOP = re.compile(r"exit -?\d+; (the Go set-up (?:changed during the run|after the run was refused or could "
+                     r"not be read; see \S+ in the evidence folder))")
+
+
 def memory_problem(path):
     """Why the memory figure recorded before the run whose result is at <path> can't stand
     for the machine's, or None: it must come from /proc/meminfo."""
@@ -217,7 +223,7 @@ def summarize(results):
         except OSError:
             out[key] = ""
     notes, commits = set(), set()
-    measured_on = {}  # a not-counted run's problem, by its start, to the commit and machine it ran on
+    measured_on = {}  # a not-counted run's problem, by its start, to the commit, machine, Go and Go stop it ran with
     for setting in settings():
         runs, counted, problems = [], [], []
         for run in range(1, RUNS + 1):
@@ -248,8 +254,10 @@ def summarize(results):
                 if isinstance(d, dict) and "not counted" in problem:
                     note = d.get("config", {}).get("note", "") if isinstance(d.get("config"), dict) else ""
                     full = str(d.get("git_commit") or "not recorded")
+                    go_stop = GO_STOP.fullmatch(status or "")
                     measured_on[f"{setting} run {run}: "] = (full[:12], note_machine(note) if isinstance(note, str) and note else "",
-                                                              full, str(d.get("go_version") or "not recorded"))
+                                                              full, str(d.get("go_version") or ""),
+                                                              go_stop.group(1) if go_stop else "")
                 problems.append(f"{setting} run {run}: {problem}")
             else:
                 notes.add(note_machine(d["config"].get("note", "")))
@@ -295,17 +303,23 @@ def summarize(results):
     # The figures of runs that did not count stay in the problems. Each is labelled with the
     # commit and machine set-up it was measured on when the runs are mixed, so that none is
     # read beside another as if they came from the same one; and, mixed or not, when it was
-    # built from another commit than the counted runs (or no run counted), or with another
-    # Go than the attempt's set-up (with that Go): the runner leaves such a run in the
-    # attempt when it stops on it, and its figures must not be read as the attempt's.
+    # built from another commit than the counted runs (or no run counted), ran on another
+    # machine set-up than theirs, was built with another Go version than the attempt's
+    # set-up (with that version), or has the status of a run the runner stopped on for its
+    # Go set-up (with that status, as the set-up may differ in more than the version): the
+    # runner leaves such a run in the attempt when it stops on it, and its figures must not
+    # be read as the attempt's.
     setup_go = (out.get("go_setup") or "").split()[2:3]
     for i, p in enumerate(out["problems"]):
-        for start, (commit, machine, full, go) in measured_on.items():
+        for start, (commit, machine, full, go, go_stop) in measured_on.items():
             if not p.startswith(start):
                 continue
             other_go = bool(setup_go) and go != setup_go[0]
-            if out["mixed"] or full not in commits or other_go:
-                out["problems"][i] = p + (f" (measured on commit {commit}" + (f", built with {go}" if other_go else "")
+            other_machine = bool(machine) and machine not in notes
+            if out["mixed"] or full not in commits or other_machine or other_go or go_stop:
+                out["problems"][i] = p + (f" (measured on commit {commit}"
+                                          + ((f", built with {go}" if go else ", Go not recorded") if other_go else "")
+                                          + (f", {go_stop}" if go_stop else "")
                                           + f", {machine or 'machine set-up not recorded'})")
     out["commits"] = sorted(commits)
     # The highest rate at which every run counts and has its assign p99 under the latency

@@ -106,15 +106,21 @@ this entry records the run itself, what the AI tool decided, and what is not kno
   each kind pass. A run file with no commit, no committed Go set-up, no committed start
   time, and a start time that is not a real date each now fail with a reason, not a
   crash. An attempt with no readable run file fails with "the run files do not all name
-  one commit: []": the fail-safe limit above. So does a run cut off after its result was
-  copied and before its status was written, if its file names another commit or Go.
+  one commit: []": the fail-safe limit above. A run cut off after its result was copied
+  and before its status was written also fails, safe, if its file names another commit
+  or Go (with the commit or Go message).
 - **The figures of a run from another commit or Go are labelled** (after the second
   final-diff review). Such a run can also be invalid, as the runs at 2,000 a second were,
   and summarize labelled a run's figures with its commit only when the counted runs were
   mixed, so its figures would have been listed under the attempt's commit and Go. It now
   labels them whenever the run was built from another commit than the counted runs (or
-  none counted), or with another Go than the attempt's set-up, with that Go. The
-  committed summary is unchanged by this: every run file names the one commit and Go.
+  none counted), or with another Go version than the attempt's set-up, with that version.
+  After the third final-diff review, it also labels them when the run's status says the
+  runner stopped on it for its Go set-up, with that status (the set-up covers more than
+  the version: GOFLAGS, GOAMD64 and others), and when the run ran on another machine
+  set-up than the counted runs ("mixed" is worked out from the counted runs only). The
+  committed summary is unchanged by this: every run file names the one commit, Go and
+  machine set-up, and no status is a Go stop.
 - **The charts' lone points.** After the second and third reviews, on both latency charts,
   a series with one point (batching off, which counted only at 250 a second) is labelled
   above or under its marker, on the side away from the other series, whose line crossed
@@ -128,7 +134,8 @@ this entry records the run itself, what the AI tool decided, and what is not kno
 ### The known-bad inputs
 
 Planted faults, to be run three times each on the commit that merges, from a clean copy
-(the pull request gives the result), all for `bench/check_phase1_results.sh`:
+(the pull request gives the result), all for `bench/check_phase1_results.sh` except the
+last ones, which are for summarize's unit tests:
 - a summary edited; a summary never committed; a file in the folder not committed;
 - a summarize that stops before writing, with an exit status the check accepts; one that
   crashes with a Python traceback; one that exits with 2;
@@ -149,8 +156,11 @@ Planted faults, to be run three times each on the commit that merges, from a cle
   attempt's own; a run with another Go whose status is near the runner's for a Go set-up
   that changed, but not it; no committed start time;
 - summarize labelling a not-counted run from another commit only when the runs are
-  mixed, not labelling one built with another Go, and not labelling them when no run
-  counted (each fails its own test in `bench/test_summarize_phase1.py`).
+  mixed, not labelling one built with another Go, not labelling them when no run
+  counted, not labelling one the runner stopped on for its Go set-up with the same Go
+  version, not labelling one from another machine set-up when the runs are not mixed,
+  and writing "built with" and nothing for a run file with no Go version (each fails its
+  own test in `bench/test_summarize_phase1.py`).
 
 Known-good inputs, which the check must pass, run the same way once, with the summaries
 made again by summarize as the runner makes them: a run the runner found built from
