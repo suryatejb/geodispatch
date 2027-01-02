@@ -48,7 +48,7 @@ changed="$(git status --porcelain --untracked-files=all -- "$r")" || fail "git s
 grep -qF "These are the attempts recorded in the default evidence folder" "$r/attempts.md" ||
   fail "the Phase 1 attempts list does not cover the default evidence folder"
 # The summary's own checks, then the row the list must have for its commit, made from it.
-want="$(python3 - "$r" <<'EOF'
+want="$(python3 - "$r" 2> "$err" <<'EOF'
 import datetime, glob, json, os, sys
 sys.path.insert(0, "bench")
 import summarize_phase1 as p1
@@ -69,7 +69,7 @@ if not 0 <= gap <= 600:
     sys.exit(f"the committed start time {started} is not within 10 minutes before the first run's start, {first}")
 print(f"| {s['commits'][0][:12]} (reported here) | {started} | {n} of {p1.RUNS * len(p1.settings())} | {verdict} |")
 EOF
-)" 2> "$err"; rc2=$?
+)"; rc2=$?
 if grep -q "^Traceback (most recent call last):" "$err"; then
   fail "the Phase 1 summary's own checks crashed (exit $rc2):" "$(tail -n 3 "$err")"
 fi

@@ -88,7 +88,9 @@ this entry records the run itself, what the AI tool decided, and what is not kno
   cannot check the other attempts' rows, whose run files are not committed; it says so.
   After the second review it also checks the committed start time against the first
   run's start in the run files (at most 10 minutes before it), so that the start time and
-  the row can't be edited together, and reports a crash of its own checks as a crash.
+  the row can't be edited together, and reports a crash of its own checks as a crash. Its planted fault caught a bug in the
+  first try at that: the error output was redirected outside the command substitution,
+  so the check never saw the traceback.
 - **The chart's lone point.** After the second review, a series with one point (batching
   off, which counted only at 250 a second) is labelled under its marker, where the other
   series' line no longer crosses the label, and the round tick values run every 100 ms up
