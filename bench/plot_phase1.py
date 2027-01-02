@@ -37,6 +37,12 @@ plt.rcParams.update({
 })
 
 
+# The values a latency axis may be labelled at, in ms: every 100 ms or so over a range of
+# less than twice its bottom, and sparser over a wider one.
+NICE_MS = [10, 20, 50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500,
+           1700, 2000, 2500, 3000, 4000, 5000]
+SPARSE_MS = [10, 20, 50, 100, 200, 300, 500, 700, 1000, 1500, 2000, 3000, 5000]
+
 def hollow(ax, summary, mode, key, color, marker):
     """Draws hollow the points at which a run's assign p99 was not shown to be under the
     latency limit (over it, or only a lower bound: p1.over_limit())."""
@@ -150,15 +156,21 @@ def assign_latency(summary, machine):
         ax.set_yscale("log")
         ax.set_xticks(p1.RATES, [f"{r:,}" for r in p1.RATES])
         ax.minorticks_off()
-        # Ticks at 1, 2 and 5 times each power of ten, so a short range still has labels.
-        ax.yaxis.set_major_locator(matplotlib.ticker.LogLocator(subs=(1, 2, 5)))
-        ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
         ax.set_title(f"assign latency, {title}", fontsize=10, loc="left")
         ax.set_xlabel("assigns sent per second")
         ax.set_ylabel("ms")
     axes[1].axhline(limit, color=MUTED, linewidth=1, linestyle="--")
     axes[1].annotate(f"limit, {limit:g} ms (provisional)", (p1.RATES[0], limit), xytext=(0, 4),
                      textcoords="offset points", fontsize=8, color=MUTED)
+    # Round values as ticks, from each panel's own range once everything is drawn: a log
+    # axis's own ticks, over less than a power of ten, label one value or fall back to
+    # evenly spaced ones.
+    for ax in axes:
+        lo, hi = ax.get_ylim()
+        ticks = NICE_MS if hi < 2 * lo else SPARSE_MS
+        ax.yaxis.set_major_locator(matplotlib.ticker.FixedLocator([v for v in ticks if lo <= v <= hi]))
+        ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+        ax.yaxis.set_minor_locator(matplotlib.ticker.NullLocator())
     legend_above(fig, axes[0])
     fig.suptitle("Phase 1: assign latency against the rate sent, with and without batching", x=0.01, ha="left", fontsize=12)
     caption(fig, f"Medians of {p1.RUNS} runs per point, from the generator, from each assign's scheduled send "

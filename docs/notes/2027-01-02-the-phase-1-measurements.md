@@ -1,7 +1,7 @@
 ## 2027-01-02: the Phase 1 measurements, and a target not met
 
-An AI tool ran the measurements, wrote this change and these notes; I have not reviewed
-them. The numbers and how they were made are in
+An AI tool ran the measurements and every check listed here, and wrote this change and
+these notes; I have not reviewed them. The numbers and how they were made are in
 [the results](../results.md#commit-latency-assignments-per-second-and-snapshot-time);
 this entry records the run itself, what the AI tool decided, and what is not known yet.
 
@@ -10,11 +10,10 @@ this entry records the run itself, what the AI tool decided, and what is not kno
 - `bench/phase1.sh` from `main` at 51ca73f, in a fresh clone in WSL, started at
   23:57:56 UTC on 2027-01-01 and took 35 minutes (the maximum resident set size
   `/usr/bin/time -v` reported for the call was 2,372,260 kB). The sleep check (`tools/timed.sh`)
-  said VALID. Before it, WSL had 6.4 GB available and a load average of 0.08; Windows had
-  2.1 GB free.
+  said VALID. Before it, WSL had 6,426 MiB available and a load average of 0.07.
 - Not quite an idle machine: while it ran, the AI tool worked on Windows. It ran git
-  commands, CI watches that poll once a minute, and, around 00:00 UTC (the third or fourth
-  run), a two-second Python self-test of another pull request. It ran nothing in WSL.
+  commands, CI watches that poll once a minute, and, between 23:59 and 00:00 UTC (the second or
+  third run: batching on at 500 or at 1,000 a second, run 1), a two-second Python self-test of another pull request. It ran nothing in WSL.
 - The script ended with exit 1, as it should when runs do not count: 12 of the 24 runs
   count. It copied the run files into its clone's `bench/results/phase1`, and the AI tool
   copied them from there into the evidence folder at once (rule change 6), then into this
@@ -39,18 +38,26 @@ this entry records the run itself, what the AI tool decided, and what is not kno
 
 ### Looking for the cause (#90)
 
-- Not the disk: a 4 KiB write plus `fsync` on the same ext4 virtual disk took 0.74 ms at
-  the median and 1.43 ms at the most, in 100 tries (run by the AI tool after the
-  measurement, in a scratch folder; not a measurement). No replica logged a log write and
-  sync slower than a tick in any of the 24 runs (72 replica logs).
-- Not a backlog: at 250 a second the answers kept pace with the sends from the first
-  second.
+- Probably not the disk: a 4 KiB write plus `fsync` on the same ext4 virtual disk took
+  0.74 ms at the median and 1.43 ms at the most, in 100 tries one after another on an idle
+  machine (run by the AI tool after the measurement, in a scratch folder; not a
+  measurement). No replica logged a log write and sync slower than a tick (100 ms) in any
+  of the 24 runs (72 replica logs). Three replicas syncing at once beside snapshot writes
+  were not measured, so syncs of tens of milliseconds under that load are not ruled out.
+- A backlog that builds up and then holds: at 250 a second, each run answered fewer
+  assigns than it sent over its first ten seconds or so (about 180 fewer with batching,
+  about 220 without, close to the rate times the median latency), and kept pace after
+  that. So the latency rose during the warm-up and then held, while the group kept up.
+  What sets the level it holds at is not known.
 - Snapshots stall the loop. Each replica takes one every 10,000 entries, on its loop. The
   state grows through a run, since every idempotency key and ended assignment is kept for
   a day by default, so the snapshots grow: 23 MB, 44 MB and 65 MB at the end of the 250,
-  500 and 1,000 a second runs. The longest gaps between two ticks grow with them: 434 ms,
-  573 ms, 784 ms, and 1.65 s at 2,000 a second. That explains part of the tail, not the
-  median.
+  500 and 1,000 a second runs. The longest gaps between two ticks were 434 ms, 573 ms,
+  784 ms, and 1.65 s at 2,000 a second. Likely, not tested, the snapshots cause some of
+  them: nothing here lines them up, the 434 ms gap is longer than any snapshot the leader
+  recorded at 250 a second (at most about 344 ms), and the gap at 2,000 a second is twice
+  the one at 1,000 with snapshots of about the same size. Either way they come once every
+  10,000 entries, so they are unlikely to make the median.
 - The ~0.7 s at the median is not explained. The next step is a profile of a trial run. It
   is not a measurement and must not replace one: the numbers here stand until a fix is
   measured again from `main`.
@@ -60,24 +67,47 @@ this entry records the run itself, what the AI tool decided, and what is not kno
 - **The charts' layout.** Drawn from the real summary for the first time, the captions ran
   into the axis labels, the legend sat on a direct label, and the log-scale latency axis
   had one labelled tick. `bench/plot_phase1.py` now sizes each figure to its caption, puts
-  one legend above both panels, and labels the log axis at 1, 2 and 5 times each power of
-  ten. The numbers drawn are unchanged.
+  one legend above both panels, and labels each latency panel's log axis at round values chosen from its
+  own range (after the first review: 1, 2 and 5 times each power of ten had left the p99
+  panel with two labels). The numbers drawn are unchanged.
 - **A check of the committed results in CI**, `bench/check_phase1_results.sh`, as the
   failover results have: the summary is written again from the run files (after removing
   it, so a failing summary cannot pass as unchanged) and must match, and the list of
   attempts must cover the default evidence folder and mark the summary's commit.
 - **The README, the decisions and the results** now say that Phase 1 is measured and not
   met. They had said nothing of Phase 1 was measured.
+- **The runner's tests start from no committed results.** `bench/test_phase1.sh` works in
+  a throwaway clone, and one of its cases assumed the repository had no Phase 1 results;
+  with this change it has them, so the clone now removes them before its cases start. No
+  case's assertion changed.
+- **The check of the committed results, made stricter after the first review.** It now
+  also fails on a summarize that crashes, on runs from a test folder or from more than one
+  commit, and on any row for the summary's commit other than exactly the one the summary
+  gives (marked, with the committed start time, the runs that count and the verdict). It
+  cannot check the other attempts' rows, whose run files are not committed; it says so.
 - **The measurements are published as they came out.** No run was repeated, and no rule
   was changed after the numbers were seen.
 
 ### The known-bad inputs
 
-Planted faults, each run three times on the commit that merges, from a clean copy:
-- `bench/check_phase1_results.sh`:
-  - a summary edited, and a summary never committed;
-  - a summarize that crashes before writing;
-  - a list of attempts from a test folder, and one whose reported row is not marked.
+Planted faults, to be run three times each on the commit that merges, from a clean copy
+(the pull request gives the result), all for `bench/check_phase1_results.sh`:
+- a summary edited; a summary never committed; a file in the folder not committed;
+- a summarize that stops before writing, with an exit status the check accepts; one that
+  crashes with a Python traceback; one that exits with 2;
+- runs from a test folder, with the summaries made to agree with them;
+- a list of attempts from a test folder; and its row for the summary's commit unmarked,
+  with other runs that count and another verdict, with another start time, or twice.
 
 The charts' layout has no test (CI has no matplotlib); the AI tool looked at each chart
 after drawing it.
+
+### Left as they are
+
+From the first review, as not changing a number or what a reader is told:
+- on the assigns-per-second chart, the hollow square of batching off at 250 a second sits
+  on the hollow circle of batching on there (the two values are the same, 250);
+- no case of `bench/test_phase1.sh` runs the script over committed results (recorded in
+  an issue for the next measurement);
+- the check does not show that the summary's commit is on `main`, which needs the whole
+  history in CI; the pull request that commits the results shows it.

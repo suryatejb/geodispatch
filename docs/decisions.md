@@ -44,8 +44,9 @@ on CI, followers installing a snapshot showed gaps of 980 ms, 1.28 s and 2.36 s
 ([results](results.md#phase-1-one-replicated-assignment-shard-in-progress)): a leader
 killed under load left the group writable again within 1.88 s in all 10 runs, almost all
 of it the election timeout the library draws; but a commit took about 0.75 s at the median
-even at 250 assigns a second. The disk syncs in about 1 ms, so the time goes elsewhere,
-and whether in the library's use or in the replica's own loop is not known yet
+even at 250 assigns a second. One fsync on the idle disk takes about 1 ms, and no replica
+logged a sync over 100 ms, so the disk is not the likely cause, though the disk under the
+runs' own load was not measured; where the time goes is not known yet
 ([#90](https://github.com/suryatejb/geodispatch/issues/90)). So whether this choice held
 is open.
 

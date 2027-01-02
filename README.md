@@ -65,7 +65,7 @@ flowchart LR
 | 0 | Nearest-k p99 1.47 ms, p99.9 1.82 ms at 2,000 queries/s, k = 10 (Phase 0's target: under 20 ms and 50 ms; revised to 10 ms and 25 ms through the gateway) | Local, one process |
 | 0 | One process kept up with 1,280,000 updates/s (target: 10,000) | Local, one process |
 | 1 | Leader killed under load: writable again within 1.88 s in all 10 runs (target: 2 s) | Local, three replicas |
-| 1 | 500 assignments/s answered, but with an assign p99 of 1.55 s (target: 500/s with p99 under 500 ms, not met) | Local, three replicas |
+| 1 | 500 assignments/s answered, but with an assign p99 of at least 1.55 s (target: 500/s with p99 under 500 ms, not met) | Local, three replicas |
 
 More in [docs/results.md](docs/results.md).
 

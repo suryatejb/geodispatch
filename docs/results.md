@@ -12,7 +12,7 @@ produced. Nothing here ran on AWS.
 | 0 | One index process kept up with 1,280,000 updates/s; at 2,560,000 it no longer did | Same | Phase 0's: 10,000 updates/s (revised after Phase 0: the index tier keeps up with 100,000) |
 | 0 | The single index lock stays: updates were not slower with queries (ratio 0.31; the rule needed above 3 and above 5 ms) | Same, on 2 and 4 server CPUs | A rule written before the runs |
 | 1 | Leader killed under load: writable again in 1.66 s at the median, 1.88 s at the longest, of 10 runs at production's timing; every client within 2 s in every run | Three replicas and four clients, local (WSL), CPUs 0–7 | Affected shard writable again within 2 s: met |
-| 1 | 500 and 1,000 assignments/s answered with batching, but with an assign p99 of 1.55 s and 1.80 s (median of three runs); commit p50 0.75 s already at 250/s | Three replicas and one generator, local (WSL), CPUs 0–9 | 500 assignments/s with every run's assign p99 under 500 ms (a provisional limit): not met |
+| 1 | 500 and 1,000 assignments/s answered with batching, but with an assign p99 of at least 1.55 s and 1.80 s (median of three runs); commit p50 0.75 s already at 250/s | Three replicas and one generator, local (WSL), CPUs 0–9 | 500 assignments/s with every run's assign p99 under 500 ms (a provisional limit): not met |
 
 ## Phase 0: skeleton and baseline
 
@@ -90,7 +90,7 @@ acknowledged assignment again with its idempotency key (it must come back the sa
 checks the recorded run (`check/history`).
 
 **Status:** not met. The failover target is met; the assignment target is not: the group
-answered 500 assignments a second, but far too slowly, with an assign p99 of 1.55 s
+answered 500 assignments a second, but far too slowly, with an assign p99 of at least 1.55 s
 against the 500 ms limit (below). Why a commit takes about 0.75 s even at 250 a second is
 not known yet ([#90](https://github.com/suryatejb/geodispatch/issues/90)).
 
@@ -106,7 +106,7 @@ OK was followed by its ride's complete, so the group committed about twice the a
 rate. The replicas ran on CPUs 0–5 (two each) and the generator on CPUs 6–9, under WSL on
 one laptop (13th Gen Intel Core i7-13620H, 16 virtual CPUs, 6.8 GiB of memory for WSL),
 over 127.0.0.1, with the replicas' logs on one ext4 virtual disk. The sleep check said
-VALID. Before the runs, WSL had 6.4 GB of memory available and a load average of 0.08;
+VALID. Before the runs, WSL had 6,426 MiB of memory available and a load average of 0.07;
 during them, the AI tool did light work on Windows (git, CI watches, and one two-second
 Python test), and none in WSL. The rules, including what counts as a run, the latency
 limit and the target, were written before the runs ([the
@@ -123,33 +123,41 @@ bound):
 | Batching on, 250/s | 250 | ≥ 0.73 / ≥ 0.98 / ≥ 1.01 s | 0.75 / 0.98 s | 3, 189 / 288 ms |
 | Batching on, 500/s | 500 | ≥ 0.95 / ≥ 1.55 / ≥ 1.61 s | 0.94 / 1.55 s | 6, 290 / 485 ms |
 | Batching on, 1,000/s | 1,000 | ≥ 1.15 / ≥ 1.80 / ≥ 1.86 s | 1.13 / 1.91 s | 8, 410 / 577 ms |
-| Batching on, 2,000/s | not counted: 1,855 to 1,955 answered OK a second, but every run ran out of free vehicles | p50 1.50 to 1.53 s, p99 2.18 to 2.33 s (not counted) | | |
+| Batching on, 2,000/s | not counted: 1,855 to 1,955 answered OK a second, but every run ran out of free vehicles | p50 1.50 to ≥ 1.53 s, p99 ≥ 2.18 to ≥ 2.33 s (not counted) | | |
 | Batching off, 250/s | 250 | ≥ 0.89 / ≥ 1.32 / ≥ 1.34 s | 0.91 / 1.25 s | 3, 189 / 288 ms |
-| Batching off, 500/s | not counted: completes timed out, so vehicles were never freed; 69 to 182 answered OK a second | p99 3.27 to 3.36 s (not counted) | | |
-| Batching off, 1,000/s and 2,000/s | not counted: no assign answered OK in the window; every one found no free vehicle | | | |
+| Batching off, 500/s | not counted: completes timed out, so vehicles were never freed; 69 to 182 answered OK a second | p99 3.27 to ≥ 3.36 s (not counted) | | |
+| Batching off, 1,000/s and 2,000/s | not counted: no assign answered OK in the window; every one answered found no free vehicle | | | |
 
 - **Assignments per second:** with batching, every rate up to 1,000 a second was
   answered, all of it, in every run. At 2,000 a second the runs did not count, because
   some assigns found no free vehicle. Likely (from Little's law, not tested): each vehicle
-  is busy from its assign until its complete is answered, and at about 1.5 s for each of
-  the two, 2,000 rides a second need about as many vehicles as the 8,000 there are. Without
+  is busy from its assign until its complete is answered, so at 2,000 rides a second and
+  about 1.5 s for each of the two at the median, about 6,000 vehicles are busy on average,
+  and with the tails (up to 2.3 s at p99) more than that: too close to the 8,000 there are. Without
   batching, 500 a second was already too much: the completes waited past their deadline,
   the vehicles stayed assigned, and the run ran out of them.
 - **Latency:** no setting kept the assign p99 under the 500 ms limit, not even 250 a
   second, so the throughput figure under the limit is none of the rates, with batching or
   without, and the target (500 a second, every run's p99 under 500 ms) is not met. At
-  250 a second the answers kept pace with the sends from the first second, so the number
-  waiting stayed level: it is not a backlog building up. Each commit takes about 0.75 s
-  even when the group keeps up.
+  250 a second, fewer assigns were answered than sent in each of the first ten seconds or
+  so of every run (about 180 fewer in all with batching, about 220 without, close to the
+  rate times the median latency); after that the answers kept pace with the sends, so the
+  number waiting, once built up, stayed level through the measured window (the last 60 of
+  the 70 s). The latency rose during that warm-up and then held at about 0.75 s a commit,
+  although the group kept up with the rate.
 - **Batching** made commits faster at 250 a second (0.75 s against 0.91 s at the median,
   0.98 s against 1.25 s at p99). With it, every rate up to 1,000 a second counted; without
   it, 500 a second already did not.
 - **Snapshot time** rose with the state's size: each replica snapshots every 10,000
   entries, and the state grows through a run (about 0.7 MB per 1,000 entries: every
-  idempotency key and ended assignment is kept for a day, by default), so a faster run takes more snapshots of a bigger state: up
-  to 577 ms at p99 at 1,000 a second, with snapshots of up to 65 MB. A snapshot is taken on
-  the replica's loop, which neither ticks nor answers meanwhile: the longest gaps between
-  two ticks, with batching, were 434 ms at 250 a second, 573 ms at 500 and 784 ms at 1,000.
+  idempotency key and ended assignment is kept for a day, by default), so a faster run takes more snapshots of a bigger state: a
+  median p99 of 577 ms at 1,000 a second (684 ms in one run), with snapshots of up to 65 MB.
+  A snapshot is taken on the replica's loop, which neither ticks nor answers meanwhile. The
+  longest gaps between two ticks, with batching, were 434 ms at 250 a second, 573 ms at 500,
+  784 ms at 1,000 and 1.65 s at 2,000. Likely, not tested, the snapshots cause some of them:
+  nothing here lines the gaps up with the snapshots, the 434 ms gap at 250 a second is longer
+  than any snapshot the leader recorded there, and the 2,000 a second gap is twice the
+  1,000 a second one with snapshots of about the same size.
 
 ![Two panels of commit latency against the rate sent: batching on rises from 0.75 s at 250/s to 1.13 s at 1,000/s at p50, and from 0.98 s to 1.91 s at p99; batching off is one point at 250/s, above it](../bench/charts/phase1-commit-latency.png)
 
@@ -161,7 +169,7 @@ committed summary.*
 *Assignments answered per second; a hollow point is over the latency limit. Drawn on
 2027-01-02 by `bench/plot_phase1.py` from the committed summary.*
 
-![Two panels of assign latency against the rate sent, on a log scale: every point above the 500 ms limit line, batching on rising from about 0.73 s to 1.15 s at p50 and 0.98 s to 1.80 s at p99](../bench/charts/phase1-assign-latency.png)
+![Two panels of assign latency against the rate sent, on a log scale: every point above 500 ms, the limit drawn as a line on the p99 panel, batching on rising from about 0.73 s to 1.15 s at p50 and 0.98 s to 1.80 s at p99](../bench/charts/phase1-assign-latency.png)
 
 *The latency-versus-rate curve, as far as runs counted; the summary lists the latency of
 every run that did not count. Drawn on 2027-01-02 by `bench/plot_phase1.py` from the
@@ -169,12 +177,14 @@ committed summary.*
 
 **What these numbers don't show:**
 
-- Why a commit takes about 0.75 s. It is not the disk: on the same virtual disk, a 4 KiB
-  write and `fsync` took 0.74 ms at the median and 1.43 ms at the most, in 100 tries
-  (a check the AI tool ran after the runs, not part of the measurement), and no replica
-  logged a log write and sync slower than a tick (100 ms) in any of the 24 runs. The
-  snapshots' stalls add to the tail, but they come once every 10,000 entries, so they
-  cannot make the median. The cause is being looked for in [#90](https://github.com/suryatejb/geodispatch/issues/90); until
+- Why a commit takes about 0.75 s. The disk is not the likely cause: on the same virtual
+  disk, a 4 KiB write and `fsync` took 0.74 ms at the median and 1.43 ms at the most, in
+  100 tries one after another on an otherwise idle machine (a check the AI tool ran after
+  the runs, not part of the measurement), and no replica logged a log write and sync slower
+  than a tick (100 ms) in any of the 24 runs. But three replicas syncing at once, with
+  snapshots written beside them, were not measured, so syncs of tens of milliseconds under
+  the runs' own load are not ruled out. The snapshots come once every 10,000 entries, so
+  they are unlikely to make the median. The cause is being looked for in [#90](https://github.com/suryatejb/geodispatch/issues/90); until
   it is found, these numbers are what the code does on this machine, not what a Raft
   group can do.
 - One group on one machine, as for the failover: no network between replicas, CPUs
