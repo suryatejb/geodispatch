@@ -142,8 +142,19 @@ def main() -> int:
     command_lines = [redact(l, values, numberer) for l in shown_command.strip().split("\n")]
     redacted_output = [redact(l, values, numberer) for l in output_lines]
     title = redact(args.title, values, numberer)
+    # The marker (--shown) and the stamp (--recorded-at) are drawn too, so they are
+    # redacted and leak-checked like the title, the command and the output.
+    if marker:
+        marker = redact(marker, values, numberer)
+    if args.cmd:
+        stamp = f"captured {captured_at.strftime('%Y-%m-%d %H:%M UTC')}"
+    elif args.recorded_at:
+        stamp = redact(f"recorded {args.recorded_at}", values, numberer)
+    else:
+        stamp = f"saved output, rendered {captured_at.strftime('%Y-%m-%d %H:%M UTC')}"
+    full_title = f"{title}  ·  rendered from real terminal output  ·  {stamp}"
 
-    everything = "\n".join([title, *command_lines, *redacted_output])
+    everything = "\n".join([full_title, *([marker] if marker else []), *command_lines, *redacted_output])
     leaks = find_leaks(everything, values)
     if leaks:
         print("REDACTION CHECK FAILED - nothing was written to the output folder:", file=sys.stderr)
@@ -156,13 +167,6 @@ def main() -> int:
         lines.append(Line("marker", marker))
     lines += [Line("output", l) for l in redacted_output]
 
-    if args.cmd:
-        stamp = f"captured {captured_at.strftime('%Y-%m-%d %H:%M UTC')}"
-    elif args.recorded_at:
-        stamp = f"recorded {args.recorded_at}"
-    else:
-        stamp = f"saved output, rendered {captured_at.strftime('%Y-%m-%d %H:%M UTC')}"
-    full_title = f"{title}  ·  rendered from real terminal output  ·  {stamp}"
     out_dir = args.out_dir if args.out_dir.is_absolute() else (Path.cwd() / args.out_dir)
     png = out_dir / f"{args.name}.png"
     render(lines, full_title, png, None if args.no_svg else out_dir / f"{args.name}.svg", max_cols=args.max_cols,

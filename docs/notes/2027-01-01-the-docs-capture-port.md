@@ -20,18 +20,23 @@ This change brings over its terminal half, for the Phase 1 visuals' terminal out
   from. GeoPulse kept Terraform under `infra/terraform/aws`; the outline puts it under
   `deploy/`, so the tool now looks in `deploy/terraform`. Those files do not exist yet, so
   the paths are placeholders until Phase 8 lays Terraform out. Until then only the
-  generic rules apply: a 12-digit number or a public address refuses a capture instead of
-  being redacted.
+  generic rules apply: a 12-digit number refuses a capture instead of being redacted, and
+  a public address is replaced like any other.
 - Added: Linux and WSL user paths are redacted and flagged, whatever the name: a home
   folder under `/home`, the Windows users folder seen from WSL or Git Bash, and WSL home
-  folders as Windows shows them (`\\wsl.localhost\...` and the like) and as VS Code's WSL
-  URIs do. GeoPulse redacted only Windows user paths, but this repository's runs are in
+  folders as Windows shows them (`\\wsl.localhost\...`, `\\wsl$\...`, the long-path
+  `\\?\UNC\...` form, or with forward slashes) and as VS Code's WSL URIs do (encoded or
+  not). GeoPulse redacted only Windows user paths, but this repository's runs are in
   WSL, where the user name can differ from the Windows one. For the same reason a new
   variable, `DOCS_CAPTURE_USERNAMES`, adds user names the environment does not give: run
   from PowerShell, the tool knows only the Windows name, so a bare WSL name (in `ls -l`,
   `whoami` or a prompt) is neither redacted nor refused unless it is set. A password in a
-  URL with no user name before it is now redacted and flagged too, and IDs next to an
-  underscore are found.
+  URL with no user name before it is now redacted and flagged too, and IAM and resource
+  IDs next to an underscore are found (the UUID, node and request ID rules still need a
+  word boundary, as in GeoPulse). The `--shown` note and the `--recorded-at` stamp, which
+  are drawn in the image, are now redacted and leak-checked like the title; in GeoPulse
+  they were not. Not covered, as known limits: the Windows users folder under Cygwin's
+  `/cygdrive`, or reached through the WSL share.
 
 ### The self-test
 
@@ -53,8 +58,14 @@ This change brings over its terminal half, for the Phase 1 visuals' terminal out
     path, the Windows users folder seen from WSL and from Git Bash, a WSL home folder as
     Windows and VS Code show it, and a URL password with an empty user are each redacted,
     and flagged before redaction;
+  - each other form of those WSL and users folders (`\\wsl$`, forward slashes, the
+    PowerShell prompt's `FileSystem::` form, the long-path form, an encoded VS Code URI,
+    and repeated slashes) is redacted, with its own made-up name, and flagged on its own;
   - the names in `DOCS_CAPTURE_USERNAMES` are read into the user names;
-  - an IAM ID and a resource ID between underscores are redacted.
+  - an IAM ID and a resource ID between underscores are redacted, and IAM IDs with each
+    prefix the rule knows;
+  - a public address in the `--shown` note and the `--recorded-at` stamp is taken out of
+    every written file, and an unknown 12-digit number in either refuses the capture.
 - **The made-up values are built at run time.** My answer of 2027-01-01 asked for this for
   the 12-digit ID and the user path, and for addresses from the documentation ranges.
   "Your IP" and the node host names are documentation addresses. The AI tool built the
@@ -68,27 +79,32 @@ This change brings over its terminal half, for the Phase 1 visuals' terminal out
 ### An open question for me
 
 My answer approved two things for the self-test: addresses from the documentation ranges,
-and building its 12-digit ID and its user path at run time. The AI tool went further,
-on its own decision. These values are built at run time too:
-- the email address, the ARN, the AWS resource IDs, the IAM ID, the passwords in the
-  URLs, and an image tag that gitleaks read as a key (the tag is not private: the
-  self-test keeps it);
-- two addresses outside the documentation ranges: a public one, for the rule that takes
-  public addresses out, and a private one (`10.x`), for the rule that keeps private
-  addresses. No documentation address is public, so the first check needs its address.
-  The second goes through the same code path as the documentation addresses, but it also
-  catches a rule that took out every address outside the documentation ranges, which the
-  documentation addresses cannot.
+and building its 12-digit ID and its user path at run time. The AI tool went further.
 
-For each, the choices are to keep the value built at run time, or to drop the check that
-uses it (which weakens that check). The AI tool did not wait for my answer: my rules let
-it decide what is not on the list of things it must not decide alone, record why, and
-carry on, and dropping a check is on that list. If I choose otherwise, a later change
-undoes it.
-- The self-test passes on the commit that merges on Windows with Python 3.11, with Pillow
-  13.0.0 installed with `--require-hashes`, and on Linux (WSL) with Python 3.12. There the
-  same Linux wheel CI installs was unpacked by hand, since WSL's Python has no pip; CI is
-  the first pip install on Linux.
+First, it built other made-up values at run time too: the email address, the ARN, the AWS
+resource IDs, the IAM IDs, the passwords in the URLs, some of the user paths, and an image
+tag that gitleaks read as a key (the tag is not private: the self-test keeps it). For the
+same reason, `redaction.py` builds the start of its ARN pattern (`ARN_START`) at run time.
+Nothing on the list of what it must not decide alone covers this, so it decided, and
+records it here.
+
+Second, the self-test has two addresses from outside the documentation ranges, built at
+run time: a public one, for the rule that takes public addresses out, and a private one
+(`10.x`, RFC 1918), for the rule that keeps private addresses. This goes against my answer
+("the self-test uses addresses from those ranges") and against my rule that nothing
+committed names an IP address other than 127.0.0.1 and the documentation ranges. The only
+other way out is to drop the checks, which would weaken them: also against my rules. So
+this is mine to decide. The choices:
+- keep both addresses, built at run time (as now);
+- replace the private one with 127.0.0.1, which I approved: it is not a public address
+  either, so it still catches a rule that took out every address outside the
+  documentation ranges, but it no longer tests an RFC 1918 address (the documentation
+  addresses take the same path through that rule, and so would 127.0.0.1);
+- drop the check that public addresses are taken out, which no documentation address can
+  test, since none is public.
+
+This pull request waits for my answer: its last review left this as a should-fix item,
+and my merge gate keeps a pull request open while one stands.
 
 ### The leak scan, and the proof that it still catches real values
 
@@ -117,6 +133,8 @@ scans on it:
   alone, which is not private. gitleaks, which runs in CI, caught none of the 28 on their
   own; the leak scan is the one that covers them.
 - The leak scan's 31 tests pass, and 39 of its 39 planted faults are caught.
+- Still to be run again: the proof with the values added in the second and third reviews
+  (see the pull request's gate evidence).
 
 ### Pillow, and the CI job
 
@@ -149,8 +167,13 @@ commit that merges; each run must fail with the message named for it:
 - a capture written despite a leak; a title not redacted (the failure must name the
   hostname rule);
 - Windows, Linux and WSL user paths kept, and not flagged (WSL home folders as Windows and
-  VS Code show them included); URL passwords kept, and those with an empty user;
-  `DOCS_CAPTURE_USERNAMES` not read; IDs next to an underscore not found;
+  VS Code show them included); the Git Bash form kept; each alternative of the WSL rules
+  (`\\wsl$`, forward slashes, the long-path form, an encoded URI, the prompt's trailing
+  `>`, repeated slashes) dropped; URL passwords kept, those with an empty user, and URL
+  credentials not flagged; `DOCS_CAPTURE_USERNAMES` not read; IDs next to an underscore not
+  found, at either end; the IAM prefixes beyond the first not known;
+- the `--shown` note or the `--recorded-at` stamp not redacted, and the note not
+  leak-checked;
 - a public address planted in `docs/results.md`, which `check_files.py` must catch, run
   as the CI step runs it.
 

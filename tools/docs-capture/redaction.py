@@ -106,7 +106,7 @@ AWS_HOST_RE = re.compile(r"(?<![\w.<>-])(?:[A-Za-z0-9-]+\.)+amazonaws\.com\b")
 HEX_SUFFIX_RE = re.compile(r"(?<=[a-z])-([0-9a-f]{20,40})\b")
 QUOTA_REQUEST_RE = re.compile(r"\b[0-9a-f]{32}[A-Za-z0-9]{8}\b")
 HEX32_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
-IAM_ID_RE = re.compile(r"(?<![A-Za-z0-9])(?:AIDA|AROA|AKIA|ASIA|ANPA|AGPA|AIPA)[A-Z0-9]{12,20}(?![A-Za-z0-9])")
+IAM_ID_RE = re.compile(r"(?<![A-Za-z0-9])(?:AIDA|AROA|AKIA|ASIA|ANPA|AGPA|AIPA|ASCA|APKA|ANVA)[A-Z0-9]{12,20}(?![A-Za-z0-9])")
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 IPV4_RE = re.compile(r"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])")
 # The user may be empty (a password with no user name before it).
@@ -123,9 +123,10 @@ HOME_PATH_RE = re.compile(r"(?<![\w.~-])(/home/+)(?!<user>)[^/\s\"'`:;,)]+")
 # mount (under /<drive>).
 WSL_USERS_RE = re.compile(r"(?i)(?<![\w.-])((?:/mnt)?/[a-z]/Users/+)(?!<user>)[^/\s\"'`:;,)]+")
 # WSL home folders as Windows shows them: \\wsl.localhost\<distro>\home\<name>,
-# \\wsl$\..., the same with forward slashes, and VS Code's vscode-remote://wsl+<distro>/home/<name>.
-WSL_UNC_RE = re.compile(r"(?i)((?:\\\\|//)wsl(?:\.localhost|\$)[\\/]+[^\\/\s]+[\\/]+home[\\/]+)(?!<user>)[^\\/\s\"'`:;,)>]+")
-WSL_REMOTE_RE = re.compile(r"(?i)(wsl\+[a-z0-9._-]+/+home/+)(?!<user>)[^/\s\"'`:;,)]+")
+# \\wsl$\..., the same with forward slashes, the long-path form \\?\UNC\wsl..., and VS
+# Code's vscode-remote://wsl+<distro>/home/<name> (wsl%2B<distro> where the URI is encoded).
+WSL_UNC_RE = re.compile(r"(?i)((?:[\\/]{2}\?[\\/]UNC[\\/]|\\\\|//)wsl(?:\.localhost|\$)[\\/]+[^\\/\s]+[\\/]+home[\\/]+)(?!<user>)[^\\/\s\"'`:;,)>]+")
+WSL_REMOTE_RE = re.compile(r"(?i)(wsl(?:\+|%2B)[a-z0-9._-]+/+home/+)(?!<user>)[^/\s\"'`:;,)]+")
 PASSWORD_ASSIGN_RE = re.compile(r"(?i)password[\"']?\s*[:=]\s*[\"']?(?![<$\[(@])[^\s\"',]{6,}")
 PUBLIC_AWS_HOSTS = {"checkip.amazonaws.com"}
 
@@ -262,7 +263,7 @@ def find_leaks(text: str, values: PrivateValues | None = None) -> list[Leak]:
                     leaks.append(Leak(label, line_no, _mask(item)))
         for user in values.usernames:
             if re.search(rf"(?i)(?<![\w<]){re.escape(user)}(?![\w>])", line):
-                leaks.append(Leak("your Windows username", line_no, _mask(user)))
+                leaks.append(Leak("your user name", line_no, _mask(user)))
         for name in values.computer_names:
             if re.search(rf"(?i)(?<![\w-]){re.escape(name)}(?![\w-])", line):
                 leaks.append(Leak("your computer name", line_no, _mask(name)))

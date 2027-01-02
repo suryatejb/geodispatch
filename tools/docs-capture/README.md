@@ -22,10 +22,14 @@ service.
   - UUIDs, request IDs and IAM IDs;
   - credentials in URLs (a password with no user name too);
   - user paths: a Windows user's folder, Linux and WSL home folders (under `/home`), the
-    Windows users folder seen from WSL or Git Bash, and WSL home folders as Windows and
-    VS Code show them. A placeholder is exactly `<user>`: any other name is taken out, `runner`
-    or `ubuntu` included. Templated passwords in URLs (`${...}`) are refused too; that
-    errs on the side of refusing.
+    Windows users folder seen from WSL or Git Bash, and WSL home folders as Windows
+    (`\\wsl.localhost\`, `\\wsl$\`, `\\?\UNC\wsl...`, or with forward slashes) and VS Code
+    (`wsl+<distro>`, or `wsl%2B<distro>` in an encoded URI) show them. A placeholder is exactly
+    `<user>`: any other name is taken out, `runner` or `ubuntu` included. A password in a URL
+    written as a template (`${...}`) is replaced in a capture like any other, and refused by
+    `check_files.py`; that errs on the side of refusing.
+  - Not covered (known limits): the Windows users folder under Cygwin's `/cygdrive/<drive>`, or
+    reached through the WSL share (`\\wsl.localhost\<distro>\mnt\<drive>\...`).
 
   Private addresses (such as `10.x`) and the IPv4 documentation ranges are kept.
 - **Leak check after redaction.** If anything private-looking remains (including any
@@ -39,24 +43,27 @@ service.
 - **No silent editing.** `--tail`, `--head` and `--grep` add a plain-English note to the image,
   for example `[showing only the final summary line (1 of 219)]`. `--grep` requires
   `--shown` for that description.
-- **Titles are redacted too.** For example, an ALB address becomes `<alb-dns-name>` in the
-  title bar.
+- **Titles, notes and stamps are redacted and checked too.** For example, an ALB address
+  becomes `<alb-dns-name>` in the title bar; the `--shown` note and the `--recorded-at`
+  stamp, which are drawn too, go through the same redaction and leak check.
 - **Private values are read at run time, never stored here.** They come from git-ignored
   files under `deploy/terraform` (`backend.hcl`, `terraform.tfvars`,
   `bootstrap/terraform.tfvars`), from `git config user.email`, and from the user and
   computer names in the environment. The Terraform paths are placeholders: no such files
   exist until Phase 8, whose layout may name them differently (update `redaction.py`
   then). Until then the account ID, your IP and the budget email are not known to the
-  tool, and only its generic rules apply: a 12-digit number or a public address refuses
-  the capture instead of being redacted. More can be given with `DOCS_CAPTURE_ACCOUNT_IDS`,
+  tool, and only its generic rules apply: a 12-digit number refuses the capture instead of
+  being redacted, and a public address is replaced like any other. More can be given with `DOCS_CAPTURE_ACCOUNT_IDS`,
   `DOCS_CAPTURE_IPS`, `DOCS_CAPTURE_EMAILS` and `DOCS_CAPTURE_USERNAMES`.
 - **Capturing WSL output from PowerShell:** the environment gives only the Windows user
   name. If the WSL user name differs, set `DOCS_CAPTURE_USERNAMES` to it, or a bare WSL
   name (in `ls -l`, `whoami`, a bash prompt) is neither redacted nor refused.
 - **Made-up private-looking values are built at run time.** The self-test never writes
   out whole a value that the repository's leak scan or secret scan refuses, so those scans
-  keep refusing real ones. Its addresses come from the documentation ranges, except a
-  public and a private one that the rules under test need from outside them.
+  keep refusing real ones. Its addresses come from the documentation ranges, except two:
+  a public one, which the rule that takes public addresses out needs (no documentation
+  address is public), and a private one (RFC 1918), for the rule that keeps private
+  addresses. Whether to keep them is an open question for the owner (see the notes).
 
 ## Setup
 

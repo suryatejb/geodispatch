@@ -7,9 +7,11 @@ ARN, a resource ID, a key or password, an image tag, the two addresses below) is
 run time from short pieces, so none of them appears whole in this file: the repository's
 leak scan and secret scan would refuse the file, and they must keep refusing such values
 when they are real. Addresses, node host names included, come from the documentation
-ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24), except two that a rule under test
-needs from outside them: a public address (the rule that takes public addresses out) and
-a private one (the rule that keeps private addresses). No documentation address is either.
+ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24), except two from outside them. The
+rule that takes public addresses out needs a public one, and no documentation address is
+public. The rule that keeps private addresses is tested with a private (RFC 1918) one; the
+documentation addresses take the same path through that rule, and 127.0.0.1 would too.
+Whether to keep these two is a question for the owner (the notes, "An open question for me").
 """
 
 from __future__ import annotations
@@ -55,6 +57,22 @@ GITBASH_USER = "gitbashuser"
 UNC_USER = "uncuser"                            # a WSL home folder as Windows shows it
 REMOTE_USER = "remoteuser"                      # and as VS Code's WSL URI shows it
 ENV_USERS = ("wslname1", "wslname2")            # names given in DOCS_CAPTURE_USERNAMES
+# Each other form of a WSL home folder or a users folder, with its own made-up name, and
+# the leak rule that must flag it on its own.
+WSL_FORMS = [
+    (_cat("\\\\wsl$", "\\Ubuntu\\home\\", "dollaruser", "\\work"), "dollaruser", "WSL home path seen from Windows"),
+    ("//wsl.localhost/Ubuntu/home/fwduser/work", "fwduser", "WSL home path seen from Windows"),
+    ("PS Microsoft.PowerShell.Core\\FileSystem::\\\\wsl.localhost\\Ubuntu\\home\\promptuser>", "promptuser",
+     "WSL home path seen from Windows"),
+    ("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\longpathuser\\work", "longpathuser", "WSL home path seen from Windows"),
+    ("vscode-remote://wsl%2Bubuntu/home/encodeduser/geodispatch", "encodeduser", "WSL home path in a VS Code URI"),
+    ("/home//dbluser/work", "dbluser", "Linux user path"),
+    (_cat("/c", "/Users//", "dblwinuser", "/bin"), "dblwinuser", "WSL user path"),
+]
+# IAM unique IDs with each prefix the ID rule knows beyond AIDA (made up).
+IAM_IDS = [_cat(p, "EXAMPLE", "EXAMPLE", "5678") for p in ("AROA", "AKIA", "ASIA", "ANPA", "AGPA", "AIPA", "ASCA", "APKA", "ANVA")]
+WSL_FORM_LINES = "\n".join(form for form, _, _ in WSL_FORMS)
+IAM_ID_LINE = " ".join(IAM_IDS)
 EMAIL = _cat("someone", "@", "example", ".com")
 USER = "testuser"
 COMPUTER = "DESKTOP-TEST01"
@@ -107,6 +125,8 @@ budget_email = "{EMAIL}"
 {GITBASH_USERS_DIR}{GITBASH_USER}/bin and \\\\wsl.localhost\\Ubuntu\\home\\{UNC_USER}\\work
 vscode-remote://wsl+ubuntu/home/{REMOTE_USER}/geodispatch
 ref_{IAM_ID}_end x_{SUBNET}_y
+{WSL_FORM_LINES}
+{IAM_ID_LINE}
 {USERS_DIR}{USER}\\AppData\\Local\\Temp\\x.txt
 {USERS_DIR}{USER}\\.kube\\config and {USERS_DIR_FWD}{USER}/AppData/Local/Temp/tool/s/{OTHER_NUMBER}/work
 """
@@ -116,14 +136,16 @@ MUST_NOT_REMAIN = [
     "elb.amazonaws.com", "eks.amazonaws.com", "ec2.us-east-1", VPC[:8], VOL[:8],
     "ip-192-0-2", "cefc6708", "5f6ab62a", "6ad13b44", "1bf8d89f", "947c11e9", "0123456789abcdef0123",
     IAM_ID[:11], PASSWORD, USER, OTHER_NUMBER, LINUX_USER, OTHER_USER, WSL_WIN_USER,
-    GITBASH_USER, UNC_USER, REMOTE_USER, SUBNET,
+    GITBASH_USER, UNC_USER, REMOTE_USER, SUBNET, *[name for _, name, _ in WSL_FORMS], *IAM_IDS,
 ]
 MUST_APPEAR = [
     "<arn>", "<account-id>.dkr.ecr.us-east-1.amazonaws.com", "<alb-dns-name>", "<eks-endpoint>",
     "<aws-endpoint>", "<vpc-id-1>", "<volume-id-1>", "<node-1>", "<node-2>", "<my-ip>",
     "<public-ip>", "<email>", "<user>:<password>@", "core-<suffix>", "pvc-<uuid-", "<request-id>",
     "<iam-id>", PRIVATE_IP, USERS_DIR + "<user>", "<temp-dir>", "redis://<user>:<password>@cache",
-    "/home/<user>/geodispatch-work", WSL_USERS_DIR + "<user>/AppData",
+    "/home/<user>/geodispatch-work", WSL_USERS_DIR + "<user>/AppData", GITBASH_USERS_DIR + "<user>/bin",
+    "\\\\wsl.localhost\\Ubuntu\\home\\<user>\\work", "wsl+ubuntu/home/<user>/geodispatch",
+    "FileSystem::\\\\wsl.localhost\\Ubuntu\\home\\<user>>", "wsl%2Bubuntu/home/<user>/geodispatch",
 ]
 
 FAKE_ALB = "k8s-geodispatch-xxxx-1234567890.us-east-1.elb.amazonaws.com"
@@ -170,6 +192,36 @@ def terminal_capture_checks(keep: Path | None) -> list[str]:
                             f"check (exit {proc.returncode}): {_one_line(proc.stderr)}")
         if refused_out.exists() and any(refused_out.iterdir()):
             failures.append("terminal capture: a refused capture still wrote files")
+
+        # The marker (--shown) and the stamp (--recorded-at) are drawn too: a public address
+        # in them is taken out, and a value no rule can take out is refused.
+        two = Path(tmp) / "two.txt"
+        two.write_text("first line\nsecond line\n", encoding="utf-8")
+        marked_out = Path(tmp) / "marked"
+        proc = subprocess.run([sys.executable, str(HERE / "capture_cmd.py"), "--name", "selftest-marked",
+                               "--out-dir", str(marked_out), "--title", "marked", "--from-file", str(two),
+                               "--display-cmd", "cat two.txt", "--tail", "1",
+                               "--shown", f"the line from {PUBLIC_IP}", "--recorded-at", f"2027-01-01 from {PUBLIC_IP}"],
+                              capture_output=True, text=True, env=env)
+        if proc.returncode != 0:
+            failures.append(f"terminal capture with a marker failed: {_one_line(proc.stderr)}")
+        for name in ("selftest-marked.txt", "selftest-marked.svg"):
+            path = marked_out / name
+            content = html.unescape(path.read_text(encoding="utf-8")) if path.exists() else ""
+            if PUBLIC_IP in content or content.count("<public-ip>") < 2:
+                failures.append(f"{name}: a public address in the marker or the stamp was not taken out")
+        for flag, value in (("--shown", f"the line for {UNKNOWN_ACCOUNT}"), ("--recorded-at", f"run {UNKNOWN_ACCOUNT}")):
+            refused2 = Path(tmp) / f"refused{flag}"
+            args = ["--tail", "1", "--shown", "one line"] if flag == "--recorded-at" else ["--tail", "1"]
+            proc = subprocess.run([sys.executable, str(HERE / "capture_cmd.py"), "--name", "selftest-leaky2",
+                                   "--out-dir", str(refused2), "--title", "leaky", "--from-file", str(two),
+                                   "--display-cmd", "cat two.txt", *args, flag, value],
+                                  capture_output=True, text=True, env=env)
+            if proc.returncode != 2 or "12-digit number" not in proc.stderr:
+                failures.append(f"terminal capture: an unknown 12-digit number in {flag} was not refused "
+                                f"(exit {proc.returncode}): {_one_line(proc.stderr)}")
+            if refused2.exists() and any(refused2.iterdir()):
+                failures.append(f"terminal capture: a capture refused for {flag} still wrote files")
     return failures
 
 
@@ -191,10 +243,14 @@ def main() -> int:
     leaks_before = {l.rule for l in find_leaks(SAMPLE, FAKE)}
     for rule in ("ARN", "account ID", "your IP", "your email", "resource ID", "node hostname", "UUID",
                  "amazonaws.com hostname", "public IPv4 address", "credentials in URL", "IAM ID or access key",
-                 "your Windows username", "Windows user path", "Linux user path", "WSL user path",
+                 "your user name", "Windows user path", "Linux user path", "WSL user path",
                  "WSL home path seen from Windows", "WSL home path in a VS Code URI"):
         if rule not in leaks_before:
             failures.append(f"leak check missed: {rule}")
+    # Each other form of a WSL home folder or a users folder is flagged on its own.
+    for form, _, rule in WSL_FORMS:
+        if rule not in {l.rule for l in find_leaks(form, FAKE)}:
+            failures.append(f"leak check missed: {rule}, in {form}")
     if not find_leaks(f"unknown account {UNKNOWN_ACCOUNT} appears here", FAKE):
         failures.append("leak check missed an unknown 12-digit number")
     # 13-digit epoch milliseconds (as in a dashboard URL's time range) are not an account ID.
@@ -234,7 +290,7 @@ def main() -> int:
     # The rule matches the CLIXML header and <Objs Version=, whatever the version.
     clixml = f'#< CLIXML\n<Objs Version="1.1"><S N="User">{COMPUTER}\\{USER}</S></Objs>'
     rules = {l.rule for l in find_leaks(clixml, FAKE)}
-    for rule in ("PowerShell CLIXML (serialized objects)", "your Windows username", "your computer name"):
+    for rule in ("PowerShell CLIXML (serialized objects)", "your user name", "your computer name"):
         if rule not in rules:
             failures.append(f"leak check missed: {rule}")
     plain = redact(f"signed in as {COMPUTER}\\{USER} on {COMPUTER}", FAKE, _Numberer())
