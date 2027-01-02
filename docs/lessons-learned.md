@@ -328,8 +328,8 @@ Each problem or decision has a status: **Encountered**, **Caught before it happe
   time from a Propose to its reply (after the entry is applied) at 500 commands a second
   fell from 708 ms to 7.8 ms (a probe, not a measurement).
 - **Prevention:** a test holds a follower's log sync while 41 entries commit, then counts
-  its syncs as it catches up: 2 with the fix, 82 or 83 without. It runs in CI, with batching on
-  and off. The Phase 1 measurement is to be run again from `main`.
+  its syncs as it catches up: 2 with the fix, 82 or 83 without. It runs in CI, with
+  batching on and off. The Phase 1 measurement is to be run again from `main`.
 - **Who did what:** an AI tool found the cause, wrote the change, its test and its planted
   faults, ran the trials, probes and faults, and changed the notes and comments after
   automated reviews (which also prompted the planted fault for the limit). None of these

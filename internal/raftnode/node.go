@@ -85,8 +85,8 @@ type Config struct {
 	// NoBatch turns off only this: the Raft messages waiting when the replica takes an
 	// event are always stepped together before its Ready (see run), so a follower can put
 	// several proposals' appends, and a leader several forwarded proposals, in one sync
-	// either way. Numbers measured with NoBatch
-	// before that (#94) are not comparable with later ones.
+	// either way. Numbers measured with NoBatch before that (#94) are not comparable
+	// with later ones.
 	NoBatch bool
 	Logf    func(format string, args ...any)
 	RaftLog *log.Logger // etcd Raft's own log; nil: discarded
