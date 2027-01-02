@@ -97,13 +97,22 @@ this entry records the run itself, what the AI tool decided, and what is not kno
   so that an attempt in which no run counts is not refused; it checks that the start time
   is a UTC time as the runner writes it, that the Go set-up names the Go the run files
   were built with, and that exactly one row is marked as reported; and it skips an
-  unreadable run file (summarize lists it) instead of crashing on it.
+  unreadable run file (summarize lists it) instead of crashing on it. After the final-diff
+  review, the commit and Go rules leave out the runs the runner itself stopped on, which
+  stay in the attempt's folder for a later call at the same commit to go on from: a run
+  whose status says it was built from another commit (that status must name the commit
+  its file names, and the attempt's commit), and, for the Go rule, one whose status says
+  the Go set-up changed or was refused around it. Known-good inputs of each kind pass. A
+  run file with no commit, no committed Go set-up and a start time that is not a real date
+  now fail with a reason, not a crash. An attempt with no readable run file fails with
+  "the run files do not all name one commit: []": the fail-safe limit above.
 - **The charts' lone points.** After the second and third reviews, on both latency charts,
   a series with one point (batching off, which counted only at 250 a second) is labelled
   above or under its marker, on the side away from the other series, whose line crossed
   the label when it sat to the right. The latency axes are labelled at round values, with
   a step of 1 ms to 50 s chosen to give two to six labels when too few round values fall
-  in a panel's range.
+  in a panel's range; a panel spanning less than about 2 ms would get no label, which no
+  committed chart has.
 - **The measurements are published as they came out.** No run was repeated, and no rule
   was changed after the numbers were seen.
 
@@ -121,9 +130,19 @@ Planted faults, to be run three times each on the commit that merges, from a cle
   with other runs that count and another verdict, with another start time, twice, or
   missing (the row given another commit);
 - the committed start time edited with the row, to an hour before the first run, to
-  after it, and to a time that is not UTC as the runner writes it;
-- a run file that did not count naming another commit; the Go set-up edited with the
-  summaries; a second row marked as reported.
+  after it, to a time that is not UTC as the runner writes it, and to one in that form
+  that is not a real date; a run's start time that is not UTC;
+- a run file that did not count naming another commit, or no commit; the Go set-up
+  edited with the summaries, or missing; a second row marked as reported;
+- a summary that names another commit than its run files, with summarize made to agree;
+- a run's status saying the runner found it built from another commit when its file
+  names the attempt's, when it names another attempt's commit, or when it names the
+  attempt's own; a run with another Go whose status is near the runner's for a Go set-up
+  that changed, but not it.
+
+Known-good inputs, which the check must pass, run the same way once: a run the runner
+found built from another commit, with the same Go or another, and a run with another Go
+whose status says the Go set-up changed during it, or was refused after it.
 
 The charts' layout has no test (CI has no matplotlib); the AI tool looked at each chart
 after drawing it.
