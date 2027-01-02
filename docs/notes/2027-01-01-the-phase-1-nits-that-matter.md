@@ -37,20 +37,21 @@ which those are. Its reasons are below.
     have run.
     `docs/results.md` and `docs/fault-report.md` said "a passing run ran batched" and now
     say this too.
-- **The failover charts' text (#84, 6).** No leak check of it had been recorded. The AI
-  tool checked the charts' text chunks and the committed files they are drawn from (the
-  scripts and their output are kept with the evidence): after the second review, for the
-  Windows and WSL user and computer names (given to the script at run time, never
-  written down), home, Windows and WSL paths, emails, dotted quads and runs of 12 or more
-  digits. Nothing was found: the text chunks hold only Matplotlib's Software tag, the
-  only dotted quad is the WSL kernel version, and every run of 12 or more digits is in a
-  decimal fraction. The third review found that the Windows path pattern matched only a
-  path written with doubled backslashes, as in JSON, and that only the name search had
-  a known-bad run. The pattern was fixed and the check made again on the committed files,
-  with the same result, and a known-bad file with one line for each kind (a name, a home
-  path, a Windows drive from WSL, a Windows path with one backslash and with a forward
-  slash, a Users folder, an email, a WSL share, a quad before a full stop, a standalone
-  12-digit run) had each found once, and a decimal fraction and a URL not flagged.
+- **The failover charts' text (#84, 6).** No leak check of it had been recorded. After the
+  fourth review, the AI tool's check (the script and its output are kept with the
+  evidence) searches the charts' text chunks, the committed results they are drawn from
+  (`bench/results/phase1-failover`) and `bench/plot_failover.py`, whose strings the charts
+  draw, each for the Windows and WSL user and computer names (given to the script at run
+  time, never written down), home, Windows and WSL paths, emails, WSL shares, dotted quads
+  and runs of 12 or more digits. Nothing was found: the text chunks hold only
+  Matplotlib's Software tag, the dotted quads are 127.0.0.1 in the script and the WSL
+  kernel version in the results, and every run of 12 or more digits is in a decimal
+  fraction. A known-bad run had every kind found: a file with one line for each, a script
+  with a home path, and a chart with a planted text chunk; a decimal fraction and a URL
+  were not flagged. The charts' pixels were not read: their labels come from the files
+  searched. (The second and third reviews found the earlier versions narrower than the
+  notes said: the Windows path pattern matched only doubled backslashes, the charts' text
+  was not searched for quads or digits, and only the name search had a known-bad run.)
 - **`tools/e2e_assign.sh`'s header (#72, 1)** names the range `E2E_TIMEOUT` must be in.
 - **The Phase 1 runner (#83):**
   - a run that ended cleanly but that a check after it refused (its status starts

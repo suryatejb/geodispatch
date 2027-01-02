@@ -306,7 +306,8 @@ reset
 ev="../ev-relative"
 # A relative evidence folder is taken from the repository's root, not from the folder the
 # script is called from, though the runs are made from cmd/assignd: called from cmd/,
-# ../ev-relative is beside the clone, not in it.
+# ../ev-relative is beside the clone, not in it. The call repeats run()'s settings (which
+# calls the script by a path from the root): keep the two the same.
 s=$(cd cmd && TMPDIR="$work/t" FAILOVER_EVIDENCE=$ev FAILOVER_CPUS=0 timeout 120 bash ../bench/failover.sh > "$work/relative.txt" 2>&1; echo $?)
 [ "$s" = 0 ] && [ "$(ran relative)" = 10 ] && [ -d "$work/ev-relative/phase1-failover-results" ] &&
   [ ! -e "$work/repo/ev-relative" ] && [ ! -e cmd/ev-relative ]
