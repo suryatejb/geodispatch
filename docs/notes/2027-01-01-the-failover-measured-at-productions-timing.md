@@ -225,8 +225,10 @@ number of runs are as first written. Everything else in the revision:
     refused, so a runner that set it on its own run line fails the test, even in a case
     that expects failed runs (anticipated from the test's code; the planted fault that
     sets it, run on the commit that merges, is to show it);
-  - a relative evidence folder is taken from where the script was called, not from
-    `cmd/assignd`;
+  - a relative evidence folder is taken from the repository's root, not from the folder
+    the script is called from or from `cmd/assignd` (since #89, the case calls it from
+    `cmd/`; before, it called it from the root, and said the folder was taken from where
+    the script was called, which the runner does not do);
   - a data folder a run leaves in the home folder is listed;
   - runs whose memory figure came from the tests' hook do not count;
   - without `FAILOVER_EVIDENCE` outside WSL, nothing is written;

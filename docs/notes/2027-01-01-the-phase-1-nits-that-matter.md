@@ -22,7 +22,8 @@ which those are. Its reasons are below.
   test. After the second review, the fake also records every refusal, and the test fails
   at its end if there was one: a refused run could otherwise pass a case that expects
   failed runs (the second review found, from the test's code, that the case `cut` would
-  have).
+  have). That the test now fails is read from its code; the planted fault that sets the
+  switch is to show it.
 - **A test folder's list of attempts (#81, 4)** is no longer titled as the measurement's.
 - **The notes of the failover runner and results (#81, 2 and 3; #84, 1 to 3):**
   - the known-bad list names the switches the tests unset and the `batchmode` case;
@@ -43,8 +44,13 @@ which those are. Its reasons are below.
   written down), home, Windows and WSL paths, emails, dotted quads and runs of 12 or more
   digits. Nothing was found: the text chunks hold only Matplotlib's Software tag, the
   only dotted quad is the WSL kernel version, and every run of 12 or more digits is in a
-  decimal fraction. A run with a word known to be in the files as the name showed the
-  name search finds it.
+  decimal fraction. The third review found that the Windows path pattern matched only a
+  path written with doubled backslashes, as in JSON, and that only the name search had
+  a known-bad run. The pattern was fixed and the check made again on the committed files,
+  with the same result, and a known-bad file with one line for each kind (a name, a home
+  path, a Windows drive from WSL, a Windows path with one backslash and with a forward
+  slash, a Users folder, an email, a WSL share, a quad before a full stop, a standalone
+  12-digit run) had each found once, and a decimal fraction and a URL not flagged.
 - **`tools/e2e_assign.sh`'s header (#72, 1)** names the range `E2E_TIMEOUT` must be in.
 - **The Phase 1 runner (#83):**
   - a run that ended cleanly but that a check after it refused (its status starts
@@ -66,7 +72,10 @@ which those are. Its reasons are below.
     ignored file would first need a committed change that git sees;
   - the case for a relative evidence folder could not fail: the tests call the runner from
     the repository's root, where the runner works from too. It is now called from
-    `cmd/`, and the folder must be the one beside the clone, not inside it (#83, 5).
+    `cmd/`, and the folder must be the one beside the clone, not inside it (#83, 5). The
+    failover runner's case had the same gap, and its verdict and the failover notes said
+    the folder is taken from where the script was called, which the runner does not do;
+    after the third review, it is called from `cmd/` too, and both say the root.
 
 ### The known-bad inputs
 
@@ -80,7 +89,9 @@ which those are. Its reasons are below.
   another attempt's. Before, these cases were tried only by a script outside the
   repository.
 - `bench/test_failover.sh`: the fake test binary refuses `GEODISPATCH_TEST_BATCH`, records
-  each refusal, and the test fails at its end if any run was refused.
+  each refusal, and the test fails at its end if any run was refused (read from the code;
+  the planted fault is to show it); a relative evidence folder, with the runner called
+  from `cmd/`, is taken from the repository's root.
 - `bench/test_summarize_failover.py`: a test folder's list of attempts has its own title,
   and the default folder's keeps the measurement's.
 - `bench/test_summarize_phase1.py`: a status `exit 0; <why>` is reported as "the run does
@@ -89,7 +100,7 @@ which those are. Its reasons are below.
   them, is not clean, and is named (a failure names each part that failed); a relative
   evidence folder, with the runner called from `cmd/`, is taken from the repository's
   root.
-- 13 planted faults, to be run three times each on the commit that merges, from a clean
+- 14 planted faults, to be run three times each on the commit that merges, from a clean
   copy (the pull request gives the result): the results check back on `git diff`; no
   `attempt-started` check; only the reported row compared; other attempts' rows kept; a
   looser pattern for them; a second row for the summary's commit let through; a runner
@@ -97,7 +108,7 @@ which those are. Its reasons are below.
   fake's refusal); a test folder's list titled as the measurement's; a refused run
   reported as not ending cleanly; a bare `exit 0;` taken for a refusal; `.syso` files
   left out of the check; `.s` files left out of it; and a relative folder taken from the
-  caller's folder.
+  caller's folder, by the Phase 1 runner and by the failover runner.
 
 ### Left as they are
 
@@ -121,3 +132,5 @@ which those are. Its reasons are below.
   after `attempt-started`, and the mixed row. Both feed the list of attempts a reader is
   shown, so they are not nits; they are left for #93 because the reported attempt has
   runs from one commit and machine set-up, so the mixed row reaches no published number.
+  Whether the resume order could have changed the reported attempt's row is not known:
+  #93's test is to show it.

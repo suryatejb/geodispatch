@@ -451,7 +451,7 @@ done
   ignfails="$ignfails skip-worktree"
 { [ "$s4" = 1 ] && grep -q 'the tree is not clean (ignored Go files: a_ignored.go)' "$work/biglist.txt" && [ "$(ran biglist)" = 0 ]; } ||
   ignfails="$ignfails long-listing"
-[ -z "$ignfails" ] || { echo "not refused as not clean, or not named:$ignfails" > "$work/ignored.txt"; false; }
+[ -z "$ignfails" ] || { echo "not refused as not clean, or not named:$ignfails" >> "$work/ignored.txt"; false; }
 verdict "an ignored Go file, .syso object or other Go build file, or a tracked file marked assume-unchanged or skip-worktree, is not clean" $? ignored
 
 ev="$work/ev-gitfail"
