@@ -1,0 +1,100 @@
+## 2027-01-01: the Phase 1 nits that matter
+
+An AI tool wrote this change and these notes, and I have not reviewed them. I asked for
+one pull request for the nits left in issues #72, #74, #79, #81, #83 and #84, with only
+those that affect correctness, privacy or a reader's understanding. The AI tool chose
+which those are. Its reasons are below.
+
+### Fixed
+
+- **The failover results check (#84, 4 and 5).** `bench/check_failover_results.sh` used
+  `git diff`, which does not see a file that was never committed: a summary left
+  untracked passed. It now uses `git status` on the results folder, so an untracked or
+  deleted file fails it. It also requires `attempt-started`, and it compares the whole
+  attempts list with what the committed records give, apart from the rows of other
+  attempts, whose records are not committed. Before, only the reported row was compared,
+  so a deleted start time, with the row's time set to "unknown", passed, and so did an
+  edit to any other line.
+- **The batching switch (#81, 1).** The fake test binary in `bench/test_failover.sh` now
+  refuses to run when `GEODISPATCH_TEST_BATCH` is set. Before, only the runner's own
+  check refused it, so a runner that set it on its own run line would have passed every
+  case.
+- **A test folder's list of attempts (#81, 4)** is no longer titled as the measurement's.
+- **The notes of the failover runner and results (#81, 2 and 3; #84, 1 to 3):**
+  - the known-bad list names the switches the tests unset and the `batchmode` case;
+  - the rule revisions made after the first three reviews are dated as such;
+  - the gaps between ticks are compared within each run: 23 to 35 ms, worked out again
+    from the saved logs;
+  - the stopped follower's first start ended before the leader's log was compacted past
+    it, not before "the compaction", which goes on throughout;
+  - the batch check is known to have run only for the replicas that reported. The
+    replica that was never stopped never reports, so its check is not known to have run.
+    `docs/results.md` and `docs/fault-report.md` said "a passing run ran batched" and now
+    say this too.
+- **The failover charts' text (#84, 6).** No leak check of it had been recorded. The AI
+  tool checked the charts' text chunks and the strings they draw from the committed
+  files. The only dotted quads are the WSL kernel version and 127.0.0.1.
+- **`tools/e2e_assign.sh`'s header (#72, 1)** names the range `E2E_TIMEOUT` must be in.
+- **The Phase 1 runner (#83):**
+  - a run that ended cleanly but that a check after it refused (its status starts
+    `exit 0; `) is now reported as "the run does not count: <why>". Before, the summary
+    said `tools/assigntest.sh` did not end cleanly, and then quoted "exit 0" (#83, 1);
+  - the comment on the Go set-up check says it runs after every run that leaves a result,
+    not after every run (#83, 2);
+  - the runner's notes claimed that a later call's checks cover a run that left no result
+    at the end of a call. They cover only a set-up that is still refused, or another
+    set-up at the same commit and in the same folder. The notes now say so (#83, 3);
+  - the notes' list of known-bad inputs now names two checks of the refused-set-up case:
+    the run's log holds the refusal, and its status names that log with no local path
+    (#83, 4);
+  - the check for ignored files now also refuses the other files a Go build takes from a
+    package's folder: C, C++, Objective-C, assembly, Fortran and SWIG sources and headers,
+    and `.syso` objects, which are linked in as they are. A new case plants an ignored
+    `.syso` file (#83, 5). No Go file in the repository uses `//go:embed`, so an embedded
+    ignored file would first need a committed change that git sees;
+  - the case for a relative evidence folder could not fail: the tests call the runner from
+    the repository's root, where the runner works from too. It is now called from
+    `cmd/`, and the folder must be the one beside the clone, not inside it (#83, 5).
+
+### The known-bad inputs
+
+- `bench/test_check_failover_results.sh` (new; CI runs it in the bench job): the
+  committed failover results pass, and so do they with another attempt's row added. Each
+  of these, committed in a throwaway clone, fails the check with its own message: the
+  summary never committed, the summary edited, no `attempt-started`, a list that says it
+  covers a test folder, the reported row unmarked or edited, the list's text edited, and a
+  row that is not another attempt's. Before, these cases were tried only by a script
+  outside the repository.
+- `bench/test_failover.sh`: the fake test binary refuses `GEODISPATCH_TEST_BATCH`.
+- `bench/test_summarize_failover.py`: a test folder's list of attempts has its own title,
+  and the default folder's keeps the measurement's.
+- `bench/test_summarize_phase1.py`: a status `exit 0; <why>` is reported as "the run does
+  not count: <why>", and a bare `exit 0;` still as a run that did not end cleanly.
+- `bench/test_phase1.sh`: an ignored `.syso` file is not clean; a relative evidence
+  folder, with the runner called from `cmd/`, is taken from the repository's root.
+- 11 planted faults, each run three times on the commit that merges, from a clean copy:
+  the results check back on `git diff`; no `attempt-started` check; only the reported row
+  compared; other attempts' rows kept; a looser pattern for them; a runner that sets the
+  batching switch on the test binary's line; a test folder's list titled as the
+  measurement's; a refused run reported as not ending cleanly; a bare `exit 0;` taken for
+  a refusal; `.syso` files left out of the check; and a relative folder taken from the
+  caller's folder.
+
+### Left as they are
+
+- **Line wrapping only** (#72, 2; #74; #81, 5; #84, 7): the rendered Markdown and the
+  scripts' behaviour are the same.
+- **An unused `label=` in `bench/plot_failover.py` (#84, 8):** it changes nothing a
+  reader sees.
+- **The leader's line on the wall clock (#79):** a clock step during a run could move
+  the new leader's line against the other marks. A run counts only if its two clocks
+  agree within 2 s, and `docs/results.md` states the limit beside the numbers. Fixing it
+  means changing the failure test's report, and the published numbers would not change
+  until the failover is measured again.
+- **The rest of #83, 5:** a signal between starting a run and recording its process ID
+  (a window of one bash statement); INT and HUP untested (one trap handles all three, and
+  TERM is tested); the resume order after `attempt-started` and the mixed row untested;
+  the copy into the repository not atomic (a call cut off there leaves a tree that is not
+  clean, which the next call refuses: read from the code, not tried); the loose ISO-time
+  pattern; and the wording of one comment. None changes a published number or what a
+  reader is told.

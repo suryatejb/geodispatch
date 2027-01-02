@@ -425,11 +425,16 @@ printf 'a_ignored.go\nzz_ignored/\n' >> .git/info/exclude && touch a_ignored.go 
   (cd zz_ignored && seq -f 'file-with-a-long-name-%05g' 6000 | xargs touch)
 s4=$(run biglist batch-on-250)
 rm -rf a_ignored.go zz_ignored && sed -i '/^a_ignored.go$/d; /^zz_ignored\/$/d' .git/info/exclude
+# An ignored .syso object in a package's folder (a Go build links it in): not clean.
+echo stray_ignored.syso >> .git/info/exclude && touch cmd/assignd/stray_ignored.syso
+s5=$(run ignoredsyso batch-on-250)
+rm -f cmd/assignd/stray_ignored.syso && sed -i '/^stray_ignored.syso$/d' .git/info/exclude
 [ "$s" = 1 ] && grep -q 'the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.go)' "$work/ignored.txt" && [ "$(ran ignored)" = 0 ] &&
+  [ "$s5" = 1 ] && grep -q 'the tree is not clean (ignored Go files: cmd/assignd/stray_ignored.syso)' "$work/ignoredsyso.txt" && [ "$(ran ignoredsyso)" = 0 ] &&
   [ "$s2" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/unchanged.txt" && [ "$(ran unchanged)" = 0 ] &&
   [ "$s3" = 1 ] && grep -q 'the tree is not clean (files marked assume-unchanged or skip-worktree: README.md)' "$work/skipped.txt" && [ "$(ran skipped)" = 0 ] &&
   [ "$s4" = 1 ] && grep -q 'the tree is not clean (ignored Go files: a_ignored.go)' "$work/biglist.txt" && [ "$(ran biglist)" = 0 ]
-verdict "an ignored Go file, or a tracked file marked assume-unchanged or skip-worktree, is not clean" $? ignored
+verdict "an ignored Go file or .syso object, or a tracked file marked assume-unchanged or skip-worktree, is not clean" $? ignored
 
 ev="$work/ev-gitfail"
 # A git that fails any of clean's three listings (a wrapper first on PATH that fails the
@@ -466,11 +471,11 @@ verdict "runs that count on their own, but not together, fail a whole call" $? m
 git checkout -q -- . && git clean -qfd bench/results
 
 ev="../ev-relative"
-# A relative evidence folder is taken from the repository's root (where the tests call
-# the script from, so this case shows only that such a folder works).
-s=$(run relative batch-on-250)
-[ "$s" = 0 ] && [ "$(ran relative)" = 3 ] && [ -d "$work/ev-relative/phase1-trials" ]
-verdict "a relative evidence folder, from the repository's root, works" $? relative
+# A relative evidence folder is taken from the repository's root, not from the folder the
+# script is called from: called from cmd/, ../ev-relative is beside the clone, not in it.
+s=$(cd cmd && PHASE1_EVIDENCE=$ev timeout 300 bash ../bench/phase1.sh batch-on-250 > "$work/relative.txt" 2>&1; echo $?)
+[ "$s" = 0 ] && [ "$(ran relative)" = 3 ] && [ -d "$work/ev-relative/phase1-trials" ] && [ ! -e "$work/repo/ev-relative" ]
+verdict "a relative evidence folder is taken from the repository's root" $? relative
 
 [ "$fails" = 0 ] || { echo "$fails case(s) failed"; exit 1; }
 echo "all cases passed"
