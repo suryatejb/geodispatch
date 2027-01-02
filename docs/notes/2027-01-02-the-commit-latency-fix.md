@@ -36,12 +36,13 @@ the 1.2 proposals a take as the entries of a message, about 300 entries; the pro
 ### The change
 
 After the event it takes, the loop now steps every Raft message already in its inbox (at
-most the inbox's size, 4,096, so that the ticks are held off for at most one turn: that
-many messages stepped, and the Readys they make) before the Ready, so that they share
-one log write and sync. Stepping several messages before a Ready is what etcd's own
-`raft.Node` does while the application is busy with the last Ready. Raft's rules for
-what is made durable before a message is sent are unchanged, as each Ready is still
-handled in full (made durable, then sent, then applied).
+most the inbox's size, 4,096, so that one turn stays bounded: that many messages stepped,
+and the Readys they make; a tick can still lose the loop's select to other ready events
+for more than one turn) before the Ready, so that they share one log write and sync.
+Stepping several messages before a Ready is what etcd's own `raft.Node` does while the
+application is busy with the last Ready. Raft's rules for what is made durable before a
+message is sent are unchanged, as each Ready is still handled in full (made durable,
+then sent, then applied).
 
 The same probe with a trial patch that does this, timing each Propose to its reply (after
 the entry is applied; 708 ms at the median before): p50 7.8 ms and p99 16 ms at 500
@@ -75,9 +76,9 @@ change: 2 syncs, with batching on and off. With the change taken out: 82 or 83, 
 test fails, in both modes. The raftnode and assignd packages' tests pass in both modes.
 The test bounds the limit only from below: a limit of 8 fails it (11 syncs), and by those
 counts a limit somewhat above 20, or none at all, would likely pass too (not tried). The
-test does not check the upper bound, which is there so that the ticks wait at most one
-turn: with no limit, one turn could step more than the inbox's size, as the transport
-keeps filling it while the loop drains it.
+test does not check the upper bound, which is there so that one turn, and so how long a
+tick waits behind it, stays bounded: with no limit, one turn could step more than the
+inbox's size, as the transport keeps filling it while the loop drains it.
 
 Known-bad inputs, planted faults run three times each from a clean copy (in a trial on
 the change, and on the commit that merges; the pull request gives the result), each

@@ -739,8 +739,9 @@ func (n *Node) run() {
 		// log for each take and for each acknowledgement that moved its commit index
 		// (about 800 times a second in a probe at 500 commands a second), its loop spent
 		// nearly all its time syncing, and the entries waited to commit (#90). At most the
-		// inbox's size, so that the ticks are held off for at most one turn: that many
-		// messages stepped, and the Readys they make.
+		// inbox's size, so that one turn stays bounded (that many messages stepped, and the
+		// Readys they make) and so how long a tick waits behind it; a tick can still lose
+		// the select above to other ready events for more than one turn.
 		n.stepWaiting(cap(n.recvc))
 		for n.rn.HasReady() {
 			if err := n.ready(); err != nil {
