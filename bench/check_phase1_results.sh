@@ -114,8 +114,8 @@ fi
 commit="${want:2:12}"
 rows="$(grep -cE "^\| $commit( |\|)" "$r/attempts.md")"
 [ "$rows" = 1 ] || fail "the Phase 1 attempts list has $rows rows for the summary's commit $commit, not one"
-marks="$(grep -cF "(reported here)" "$r/attempts.md")"
-[ "$marks" = 1 ] || fail "the Phase 1 attempts list marks $marks rows as reported here, not one"
 grep -qxF "$want" "$r/attempts.md" ||
   fail "the Phase 1 attempts list's row for the summary's commit is not the one the summary gives:" "want: $want"
+marks="$(grep -cF "(reported here)" "$r/attempts.md")"
+[ "$marks" = 1 ] || fail "the Phase 1 attempts list marks $marks rows as reported here, not one"
 echo "the committed Phase 1 results check out (summarize exit $rc: 1 means some runs did not count)"
